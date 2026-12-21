@@ -1,0 +1,18 @@
+[package]
+name                   = "toolkeeper"
+description            = "One manifest for a project's check tools: which run, on which files, at which version, in which tier."
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+globset.workspace = true
+rustix.workspace  = true
+serde.workspace   = true
+toml.workspace    = true
+
+[lints]
+workspace = true

@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to toolkeeper are documented in this file. The format
+follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) with the
+project's own entry form, stated in
+[CONTRIBUTING.md](CONTRIBUTING.md#changelog-entries), and the project adheres
+to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the public
+API stated in [CONTRIBUTING.md](CONTRIBUTING.md#versioning). While the major
+version is 0, minor releases may contain breaking changes; each one is an
+entry that begins with **Breaking:**.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- `toolkeeper.toml`, one manifest that names a project's check tools, the
+  version of each, the files each reads and the tiers each runs in, over a
+  built-in catalogue of 29 tools.
+- `toolkeeper run`, which runs one tool, several, or a tier, with `--fix`,
+  `--staged`, extra arguments for a single tool after `--`, a JSON report
+  (`--report`) and a Markdown summary (`--summary`).
+- `toolkeeper list`, `files` and `doctor`, which show the selected tools,
+  the files each is given, and whether each is installed at the wanted
+  version.
+- `toolkeeper install-hooks` and `remove-hooks`, which write git hooks that
+  run a tier; with `--image` the hook runs in the tools image.
+- `toolkeeper image`, which writes a Dockerfile and a compose file for an
+  image that installs the manifest's tools, at the wanted version where the
+  tool's source can pin one, the distribution packages the manifest names,
+  and toolkeeper built from its repository at a chosen revision; `--check`
+  fails when they are stale.
+- `toolkeeper cmake` and `toolkeeper make`, which write a fragment with a
+  target per tool and per tier, and a `toolkeeper_init()` CMake function
+  for projects that fetch this repository.
+- Built-in checks that need no tool installed: `trailing-whitespace`,
+  `mixed-line-ending`, `check-added-large-files`, `check-merge-conflict`,
+  `check-symlinks`, `forbid-submodules` and `forbid-new-submodules`.
+
+[Unreleased]: https://github.com/apexedgesystems/toolkeeper/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/apexedgesystems/toolkeeper/releases/tag/v0.1.0

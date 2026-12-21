@@ -1,0 +1,749 @@
+//! Finding the tools, choosing the files and running the checks.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::io::{BufRead as _, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock, mpsc};
+use std::time::Instant;
+
+use crate::git;
+use crate::manifest::{OnFinding, Project, Recipe, Tool, globs};
+use crate::report::{Entry, Report};
+
+/* ----------------------------- Constants ----------------------------- */
+
+/// Every project file: tracked, plus untracked ones git does not ignore.
+const ALL: &[&str] = &[
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+];
+
+/// The index entries a commit is about to record: added, copied, modified or
+/// renamed.
+const STAGED: &[&str] = &[
+    "diff",
+    "--cached",
+    "--name-only",
+    "--relative",
+    "-z",
+    "--diff-filter=ACMR",
+];
+
+/// The most of a whole-project tool's output kept for the report and the
+/// summary, in bytes. What it prints beyond that still reaches the terminal.
+const KEPT_BYTES: usize = 1024 * 1024;
+
+/// The first failure to write output that is toolkeeper's own to deliver.
+static LOST: OnceLock<String> = OnceLock::new();
+
+/* ----------------------------- Types ----------------------------- */
+
+/// Where and how a run happens.
+pub struct Ctx {
+    pub root: PathBuf,
+    pub build_dir: Option<PathBuf>,
+    pub fix: bool,
+    /// Give tools only the files staged for commit.
+    pub staged: bool,
+    /// Arguments added to the one selected tool, ahead of its file list.
+    pub extra: Vec<String>,
+    /// Keep what tools without a file list print, for a report. They still
+    /// print as they go.
+    pub capture: bool,
+    pub jobs: usize,
+}
+
+/// What became of one tool in a run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Pass,
+    Findings,
+    /// The tool could not be run, or a built-in check did not complete; the
+    /// reason is kept.
+    Unusable(String),
+    /// Nothing for the tool to do, such as no matching file.
+    Skipped(&'static str),
+}
+
+/// Bounds how many tool processes run at once, across every tool.
+struct Slots {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    fn new(count: usize) -> Self {
+        Self {
+            free: Mutex::new(count),
+            freed: Condvar::new(),
+        }
+    }
+
+    /// Run `work` while holding one slot.
+    fn hold<T>(&self, work: impl FnOnce() -> T) -> T {
+        let mut free = self.free.lock().expect("no thread panics holding it");
+        while *free == 0 {
+            free = self.freed.wait(free).expect("no thread panics holding it");
+        }
+        *free -= 1;
+        drop(free);
+        let out = work();
+        *self.free.lock().expect("no thread panics holding it") += 1;
+        self.freed.notify_one();
+        out
+    }
+}
+
+/// The project's files that tools may be given: inside the manifest's
+/// `include` when it has one, outside its `exclude`.
+pub struct Scope {
+    files: Vec<String>,
+}
+
+/// One tool's part of a run.
+struct Done {
+    outcome: Outcome,
+    /// How many files the tool was given.
+    files: usize,
+    secs: f64,
+    /// What its failing batches printed.
+    output: Vec<u8>,
+}
+
+/* ----------------------------- Helpers ----------------------------- */
+
+/// Whether `path` is a file this process may execute, asked of the system
+/// for the effective user, so access lists and mount options count. Only a
+/// refusal of access says no: where the question cannot be put, starting the
+/// tool answers it.
+fn executable(path: &Path) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    path.is_file()
+        && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS) != Err(rustix::io::Errno::ACCESS)
+}
+
+/// The version of the Python package that installed the script `bin`, asked
+/// of the interpreter the script names on its first line.
+fn pip_version(bin: &Path, package: &str) -> Option<String> {
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(bin).ok()?)
+        .read_line(&mut line)
+        .ok()?;
+    let mut python = line.strip_prefix("#!")?.split_whitespace();
+    let name = package.split(['=', '{', '[']).next()?;
+    let out = Command::new(python.next()?)
+        .args(python)
+        .args([
+            "-c",
+            "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
+            name,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
+}
+
+fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
+    let build = ctx
+        .build_dir
+        .as_deref()
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_default();
+    let mut args = Vec::with_capacity(template.len() + ctx.extra.len() + files.len());
+    let mut extra = Some(&ctx.extra);
+    for a in template {
+        if a == "{files}" {
+            // Options go ahead of the paths: some tools stop reading them at
+            // the first path.
+            args.extend(extra.take().into_iter().flatten().cloned());
+            // A path is never read as an option: `-x` is passed as `./-x`.
+            args.extend(files.iter().map(|f| {
+                if f.starts_with('-') {
+                    format!("./{f}")
+                } else {
+                    f.clone()
+                }
+            }));
+        } else {
+            args.push(
+                a.replace("{build_dir}", &build)
+                    .replace("{root}", &ctx.root.to_string_lossy())
+                    .replace("{config}", tool.config.as_deref().unwrap_or_default()),
+            );
+        }
+    }
+    args.extend(extra.take().into_iter().flatten().cloned());
+    args
+}
+
+/// The usable binary for `tool`, or why it cannot be run here.
+fn usable(tool: &Tool, ctx: &Ctx) -> Result<PathBuf, String> {
+    let bin = tool
+        .locate(&ctx.root)
+        .ok_or_else(|| format!("`{}` is not installed, or not executable", tool.bin))?;
+    if let Some(wanted) = tool.version.as_deref() {
+        match tool.installed_version(&bin) {
+            Some(found) if version_ok(wanted, &found) => {}
+            Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
+            None => return Err("version unknown".to_owned()),
+        }
+    }
+    let db = ctx
+        .build_dir
+        .as_ref()
+        .map(|d| d.join("compile_commands.json"));
+    if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
+        return Err("needs compile_commands.json: pass --build-dir".to_owned());
+    }
+    Ok(bin)
+}
+
+/// Whether a tool that ran passed. A built-in check exits 0 or 1; any other
+/// end means it did not complete, which is an error of the run and not a
+/// finding, and its last line says why. Another program's exit codes are
+/// its own.
+fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<bool, String> {
+    if tool.recipe == Recipe::Builtin && !matches!(status.code(), Some(0 | 1)) {
+        let said = String::from_utf8_lossy(said);
+        let why = said.trim().lines().last().unwrap_or_default();
+        return Err(match why.strip_prefix("toolkeeper: ").unwrap_or(why) {
+            "" => "the check did not complete".to_owned(),
+            why => why.to_owned(),
+        });
+    }
+    Ok(status.success())
+}
+
+/// Run `bin` over `files` in parallel batches, each process holding a slot.
+/// Returns whether all passed, and the failing batches' output in file order;
+/// an error when a batch could not be started or a built-in check did not
+/// complete. A serial tool is given every file in one invocation, and when
+/// they do not fit one command line the error is the system's.
+fn run_batches(
+    bin: &Path,
+    template: &[String],
+    tool: &Tool,
+    ctx: &Ctx,
+    slots: &Slots,
+    files: &[String],
+) -> Result<(bool, Vec<u8>), String> {
+    let batches: Vec<&[String]> = if tool.serial {
+        vec![files]
+    } else {
+        // One batch per job: a tool's start-up, an interpreter's above all,
+        // costs more than an uneven share of the files does.
+        let size = files.len().div_ceil(ctx.jobs).clamp(4, 1000);
+        files.chunks(size).collect()
+    };
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(vec![None; batches.len()]);
+    std::thread::scope(|s| {
+        for _ in 0..ctx.jobs.min(batches.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(batch) = batches.get(i) else { break };
+                    let out = slots.hold(|| {
+                        Command::new(bin)
+                            .args(expand(template, tool, ctx, batch))
+                            .current_dir(&ctx.root)
+                            .stdin(Stdio::null())
+                            .output()
+                    });
+                    // A passing batch's output is dropped here: only a failing
+                    // one is shown.
+                    let cell = out
+                        .map_err(|e| format!("{}: {e}", bin.display()))
+                        .and_then(|o| {
+                            if o.status.success() {
+                                return Ok((true, Vec::new()));
+                            }
+                            let said = [o.stdout, o.stderr].concat();
+                            Ok((passed(tool, o.status, &said)?, said))
+                        });
+                    results.lock().expect("no thread panics holding it")[i] = Some(cell);
+                }
+            });
+        }
+    });
+
+    let (mut clean, mut shown) = (true, Vec::new());
+    for cell in results
+        .into_inner()
+        .expect("threads have joined")
+        .into_iter()
+        .flatten()
+    {
+        let (ok, mut text) = cell?;
+        clean &= ok;
+        shown.append(&mut text);
+    }
+    Ok((clean, shown))
+}
+
+/// Run a tool that takes no file list, once, in the project root. Its output
+/// goes to the terminal as it is produced. With `ctx.capture` it is also
+/// kept: both streams go into one pipe, so their order is the tool's.
+/// Returns an error when the tool could not be started, or is a built-in
+/// check that did not complete.
+fn run_whole(
+    bin: &Path,
+    tool: &Tool,
+    args: &[String],
+    ctx: &Ctx,
+) -> Result<(bool, Vec<u8>), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", bin.display());
+    if !ctx.capture {
+        let status = Command::new(bin)
+            .args(args)
+            .current_dir(&ctx.root)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(failed)?;
+        return Ok((passed(tool, status, &[])?, Vec::new()));
+    }
+    let (mut pipe, writer) = std::io::pipe().map_err(failed)?;
+    // The command holds copies of the pipe's writing end; it goes out of
+    // scope once the child is started, so the pipe ends when the child does.
+    let mut child = Command::new(bin)
+        .args(args)
+        .current_dir(&ctx.root)
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().map_err(failed)?)
+        .stderr(writer)
+        .spawn()
+        .map_err(failed)?;
+    let mut kept = Vec::new();
+    let mut terminal = std::io::stdout();
+    let mut buffer = [0u8; 8192];
+    let read = loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break Ok(()),
+            Ok(n) => {
+                deliver("standard output", &mut terminal, &buffer[..n]);
+                let room = KEPT_BYTES.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..n.min(room)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
+        }
+    };
+    // The child is waited for even when reading failed, with the pipe closed
+    // so a child still writing ends: none outlives its check.
+    drop(pipe);
+    let status = child.wait().map_err(failed)?;
+    read.map_err(failed)?;
+    Ok((passed(tool, status, &kept)?, kept))
+}
+
+/// Run one tool, or say why it was not run.
+fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done, String> {
+    let start = Instant::now();
+    let done = |outcome, files, output| Done {
+        outcome,
+        files,
+        secs: start.elapsed().as_secs_f64(),
+        output,
+    };
+    let template = match (ctx.fix, &tool.fix) {
+        (false, _) => &tool.check,
+        (true, Some(fix)) => fix,
+        (true, None) => return Ok(done(Outcome::Skipped("no fix mode"), 0, Vec::new())),
+    };
+    if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
+        let why = "a built-in check takes no extra arguments".to_owned();
+        return Ok(done(Outcome::Unusable(why), 0, Vec::new()));
+    }
+    // A tool with nothing to read is skipped before it is looked for: a
+    // commit that touches none of its files does not pay for its start-up,
+    // and does not need it installed.
+    let matched = scope.files_for(tool)?;
+    if !tool.files.is_empty() && matched.is_empty() {
+        return Ok(done(Outcome::Skipped("no matching files"), 0, Vec::new()));
+    }
+    // Asking a tool its version starts a process too, so it takes a slot.
+    let bin = match slots.hold(|| usable(tool, ctx)) {
+        Ok(bin) => bin,
+        Err(why) => return Ok(done(Outcome::Unusable(why), 0, Vec::new())),
+    };
+    // A tool that takes no file list runs once with the terminal attached, so
+    // a long project command shows its progress as it goes. Only a tool that
+    // ran to its end can have findings: one that could not be started, or a
+    // built-in check that did not complete, is unusable.
+    let ran = if tool.files.is_empty() {
+        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
+    } else {
+        run_batches(&bin, template, tool, ctx, slots, &matched)
+    };
+    Ok(match ran {
+        Ok((true, output)) => done(Outcome::Pass, matched.len(), output),
+        Ok((false, output)) => done(Outcome::Findings, matched.len(), output),
+        Err(why) => done(Outcome::Unusable(why), 0, Vec::new()),
+    })
+}
+
+/* ----------------------------- API ----------------------------- */
+
+/// Write `bytes` to `stream`, which a failure's message calls `name`. A
+/// reader that has gone, such as `head`, is no failure. Any other is, and
+/// the first is remembered while the work goes on: the command finishes,
+/// writes the report it was asked for, and then fails, see [`lost`].
+pub fn deliver(name: &str, mut stream: impl std::io::Write, bytes: &[u8]) {
+    if let Err(e) = stream.write_all(bytes).and_then(|()| stream.flush())
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        let _ = LOST.set(format!("could not write to {name}: {e}"));
+    }
+}
+
+/// Why output could not be delivered, when any could not.
+pub fn lost() -> Option<&'static str> {
+    LOST.get().map(String::as_str)
+}
+
+/// Locate the executable `name`, as an absolute path: on `PATH`, or when it
+/// holds a `/`, at that path taken from `root`, so a project command such as
+/// `./check.sh` is the same file wherever toolkeeper is started. A `PATH`
+/// entry that is relative or empty is taken from the directory toolkeeper
+/// was started in, here, once: the file whose version is asked is then the
+/// file that is run, though a tool runs in the project root.
+pub fn which(name: &str, root: &Path) -> Option<PathBuf> {
+    if name.contains('/') {
+        return Some(root.join(name)).filter(|p| executable(p));
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter_map(|dir| std::path::absolute(dir.join(name)).ok())
+        .find(|p| executable(p))
+}
+
+/// The first part of `path`, taken from `root`, that is a symlink.
+pub fn symlink_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let mut at = root.to_path_buf();
+    path.components().find_map(|part| {
+        at.push(part);
+        at.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+            .then(|| at.clone())
+    })
+}
+
+/// What is at `path`, following a final symlink when `follow`: `None` when
+/// nothing is there, and an error when it cannot be examined. The two are
+/// kept apart because a check may pass over what is absent, and may not
+/// pass over what it could not look at.
+pub fn examine(path: &Path, follow: bool) -> std::io::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let found = if follow {
+        path.metadata()
+    } else {
+        path.symlink_metadata()
+    };
+    match found {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `file`, taken from `root`, is a regular file reached through no
+/// symlink: a tool given it reads and writes inside the project. A file the
+/// working tree does not hold is not one; a file that cannot be examined is
+/// an error, since leaving it out would pass a check that never read it.
+/// `real` holds the directories already seen to be no symlink, so each is
+/// looked at once however many files it holds.
+pub fn regular(root: &Path, file: &str, real: &mut HashSet<String>) -> Result<bool, String> {
+    for (end, _) in file.match_indices('/') {
+        let dir = &file[..end];
+        if real.contains(dir) {
+            continue;
+        }
+        match root.join(dir).symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
+            Ok(_) => _ = real.insert(dir.to_owned()),
+            Err(_) => {}
+        }
+    }
+    examine(&root.join(file), false)
+        .map(|found| found.is_some_and(|meta| meta.is_file()))
+        .map_err(|e| format!("{file}: {e}"))
+}
+
+/// The first dotted number in `text`: `21.1.8` from a version banner. A
+/// leading `v` and a suffix such as `-rc1` are not part of it.
+pub fn version_in(text: &str) -> Option<&str> {
+    text.split(|c: char| c.is_whitespace() || "(),;".contains(c))
+        .find_map(|token| {
+            let token = token.strip_prefix('v').unwrap_or(token);
+            let end = token
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(token.len());
+            let found = token[..end].trim_end_matches('.');
+            (found.starts_with(|c: char| c.is_ascii_digit()) && found.contains('.'))
+                .then_some(found)
+        })
+}
+
+/// Whether an installed version satisfies a wanted one: equal, or the wanted
+/// one is a prefix on a component boundary (`21` accepts `21.1.8`).
+pub fn version_ok(wanted: &str, found: &str) -> bool {
+    found == wanted
+        || found
+            .strip_prefix(wanted)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+impl Tool {
+    /// The installed binary: `<bin>-<major>` when a version is wanted and such
+    /// a binary exists, as distributions name side-by-side installs, else
+    /// `<bin>`. A tool of the Rust toolchain is `<bin>` alone: a toolchain is
+    /// one directory, and the first on the path is the one meant. A built-in
+    /// check is this executable.
+    pub fn locate(&self, root: &Path) -> Option<PathBuf> {
+        if self.recipe == Recipe::Builtin {
+            return std::env::current_exe().ok();
+        }
+        let major = match self.recipe {
+            Recipe::Rustup(_) => None,
+            _ => self.version.as_deref().and_then(|v| v.split('.').next()),
+        };
+        major
+            .and_then(|m| which(&format!("{}-{m}", self.bin), root))
+            .or_else(|| which(&self.bin, root))
+    }
+
+    /// The version the installed binary reports, when it reports one. A
+    /// query that fails says nothing about the version, whatever it prints.
+    pub fn installed_version(&self, bin: &Path) -> Option<String> {
+        if let (true, Recipe::Pip(package)) = (self.probe_pip, &self.recipe) {
+            return pip_version(bin, package);
+        }
+        let reporter = match &self.version_bin {
+            Some(name) => bin.with_file_name(name),
+            None => bin.to_path_buf(),
+        };
+        let out = Command::new(reporter)
+            .args(&self.version_args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let text = [out.stdout, out.stderr].concat();
+        version_in(&String::from_utf8_lossy(&text)).map(str::to_owned)
+    }
+}
+
+/// The staged files whose working copy differs from what is staged.
+///
+/// The tools read the working copy, so for these files a check would judge
+/// content the commit does not record.
+pub fn partly_staged(root: &Path) -> Result<Vec<String>, String> {
+    let unstaged = git::paths(root, &["diff", "--name-only", "--relative", "-z"])?;
+    let mut both = git::paths(root, STAGED)?;
+    both.retain(|f| unstaged.binary_search(f).is_ok());
+    Ok(both)
+}
+
+impl Scope {
+    /// The project's files under `root`, or only the staged ones, narrowed
+    /// by the manifest's `include` and `exclude`. Paths are relative to
+    /// `root`, so a manifest below the repository's top works.
+    pub fn of(project: &Project, root: &Path, staged: bool) -> Result<Self, String> {
+        let include = globs(&project.include)?;
+        let exclude = globs(&project.exclude)?;
+        // A symlink, or a file below one, is not given to a tool: a fixer
+        // would write through it, possibly outside the project.
+        // `check-symlinks` reads them from the index.
+        let (mut files, mut real) = (Vec::new(), HashSet::new());
+        for f in git::paths(root, if staged { STAGED } else { ALL })? {
+            if (project.include.is_empty() || include.is_match(&f))
+                && !exclude.is_match(&f)
+                && regular(root, &f, &mut real)?
+            {
+                files.push(f);
+            }
+        }
+        Ok(Self { files })
+    }
+
+    /// The files `tool` is given, in path order.
+    pub fn files_for(&self, tool: &Tool) -> Result<Vec<String>, String> {
+        let want = globs(&tool.files)?;
+        let skip = globs(&tool.exclude)?;
+        Ok(self
+            .files
+            .iter()
+            .filter(|f| want.is_match(f) && !skip.is_match(f))
+            .cloned()
+            .collect())
+    }
+}
+
+/// Run `tools` and print a summary. The report's code is the process exit
+/// code: 0 clean, 1 a failing tool had findings, 2 a tool could not be run
+/// or output could not be delivered.
+///
+/// The tools that read files run at the same time when checking, sharing
+/// `ctx.jobs` processes, and one at a time when fixing, since two fixers may
+/// write the same file. Their output is shown in the order of their names. The tools
+/// without a file list then run one at a time with the terminal attached.
+pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
+    let start = Instant::now();
+    let (reading, whole): (Vec<usize>, Vec<usize>) =
+        (0..tools.len()).partition(|&i| !tools[i].files.is_empty());
+    let scope = if reading.is_empty() {
+        Scope { files: Vec::new() }
+    } else {
+        Scope::of(project, &ctx.root, ctx.staged)?
+    };
+    let slots = Slots::new(ctx.jobs);
+
+    let mut done: Vec<Option<Result<Done, String>>> = tools.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel();
+        for &i in &reading {
+            let (tx, scope, slots) = (tx.clone(), &scope, &slots);
+            let worker = s.spawn(move || {
+                let _ = tx.send((i, run_tool(tools[i], ctx, scope, slots)));
+            });
+            if ctx.fix {
+                let _ = worker.join();
+            }
+        }
+        drop(tx);
+        let mut shown = 0;
+        for (i, result) in rx {
+            done[i] = Some(result);
+            while let Some(Some(next)) = reading.get(shown).map(|&j| &done[j]) {
+                if let Ok(d) = next {
+                    deliver("standard output", std::io::stdout(), &d.output);
+                }
+                shown += 1;
+            }
+        }
+    });
+    for i in whole {
+        done[i] = Some(run_tool(tools[i], ctx, &scope, &slots));
+    }
+
+    let mut code = 0u8;
+    let width = tools.iter().map(|t| t.name.len()).max().unwrap_or(0);
+    let mut table = String::new();
+    let mut entries = Vec::with_capacity(tools.len());
+    for (tool, d) in tools.iter().zip(done) {
+        // A tool that could not be started is a result like any other, so the
+        // rest of the run and its report still stand.
+        let d = d.expect("every tool was run").unwrap_or_else(|why| Done {
+            outcome: Outcome::Unusable(why),
+            files: 0,
+            secs: 0.0,
+            output: Vec::new(),
+        });
+        let (result, reason, label) = match &d.outcome {
+            Outcome::Pass => ("pass", None, "pass".to_owned()),
+            Outcome::Findings if tool.on_finding == OnFinding::Report => {
+                ("reported", None, "findings (reported)".to_owned())
+            }
+            Outcome::Findings => {
+                code = code.max(1);
+                ("findings", None, "FINDINGS".to_owned())
+            }
+            Outcome::Unusable(why) => {
+                code = 2;
+                ("unusable", Some(why.clone()), format!("UNUSABLE: {why}"))
+            }
+            Outcome::Skipped(why) => (
+                "skipped",
+                Some((*why).to_owned()),
+                format!("skipped: {why}"),
+            ),
+        };
+        let files = if d.files == 0 {
+            "    - files".to_owned()
+        } else {
+            format!("{:>5} files", d.files)
+        };
+        let _ = writeln!(
+            table,
+            "{:<width$}  {files}  {:>7.2}s  {label}",
+            tool.name, d.secs
+        );
+        entries.push(Entry {
+            name: tool.name.clone(),
+            result,
+            reason,
+            files: d.files,
+            secs: d.secs,
+            output: String::from_utf8_lossy(&d.output).into_owned(),
+        });
+    }
+    let secs = start.elapsed().as_secs_f64();
+    let total = format!("{:<width$}  {:>11}  {secs:>7.2}s", "total", "");
+    deliver(
+        "standard error",
+        std::io::stderr(),
+        format!("\n{table}{total}\n").as_bytes(),
+    );
+    // Findings nobody could be shown are not a result to pass on as 0 or 1.
+    let lost = lost().map(str::to_owned);
+    Ok(Report {
+        code: if lost.is_some() { 2 } else { code },
+        secs,
+        entries,
+        lost,
+    })
+}
+
+/// The files each of `tools` would be given, as `tool<TAB>path` lines.
+pub fn files(
+    project: &Project,
+    tools: &[&Tool],
+    root: &Path,
+    staged: bool,
+) -> Result<String, String> {
+    let scope = Scope::of(project, root, staged)?;
+    let mut out = String::new();
+    for tool in tools.iter().filter(|t| !t.files.is_empty()) {
+        for f in scope.files_for(tool)? {
+            let _ = writeln!(out, "{}\t{f}", tool.name);
+        }
+    }
+    Ok(out)
+}
+
+/* ----------------------------- Tests ----------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::{version_in, version_ok};
+
+    /// @test The first dotted number of a version banner is the version.
+    #[test]
+    fn finds_the_version_in_a_banner() {
+        assert_eq!(
+            version_in("Ubuntu clang-format version 21.1.8 (++2025)"),
+            Some("21.1.8")
+        );
+        assert_eq!(version_in("Cppcheck 2.13.0"), Some("2.13.0"));
+        assert_eq!(version_in("v3.12.0"), Some("3.12.0"));
+        assert_eq!(version_in("black, 24.8.0 (compiled: yes)"), Some("24.8.0"));
+        assert_eq!(version_in("hadolint 2.14.0-no-git"), Some("2.14.0"));
+        assert_eq!(version_in("x86_64 build 7"), None);
+    }
+
+    /// @test A wanted version accepts itself and longer versions below it.
+    #[test]
+    fn a_wanted_version_matches_on_component_boundaries() {
+        assert!(version_ok("21", "21.1.8"));
+        assert!(version_ok("21.1.8", "21.1.8"));
+        assert!(!version_ok("2", "21.1.8"));
+        assert!(!version_ok("21.2", "21.1.8"));
+    }
+}

@@ -1,0 +1,342 @@
+//! Checks toolkeeper carries itself, which need no tool installed: whitespace
+//! hygiene on text files, and what git records about the tree (large added
+//! files, conflict markers during a merge, broken symlinks, submodules). They
+//! run in the project root.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::git;
+use crate::run::{deliver, examine, regular};
+
+/* ----------------------------- Constants ----------------------------- */
+
+/// Bytes read to decide whether a file is text.
+const SNIFF: usize = 8000;
+
+/// The size above which an added file is a finding, in kibibytes.
+const LARGE_KB: u64 = 500;
+
+/// What a line begins with when a merge left a conflict in the file.
+const CONFLICT: [&[u8]; 5] = [
+    b"<<<<<<< ",
+    b"======= ",
+    b"=======\r\n",
+    b"=======\n",
+    b">>>>>>> ",
+];
+
+/// How many links `leads_nowhere` reads; Linux follows no more than this in
+/// one lookup.
+const MAX_LINKS: usize = 40;
+
+/* ----------------------------- Helpers ----------------------------- */
+
+/// Whether `data` is a binary file's: a NUL in its first bytes, the test git
+/// applies.
+fn binary(data: &[u8]) -> bool {
+    data[..data.len().min(SNIFF)].contains(&0)
+}
+
+/// `data` with spaces, tabs, vertical tabs and form feeds removed from the
+/// end of each line. A line's ending, `\n` or `\r\n`, is kept.
+fn without_trailing_whitespace(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        let eol = if line.ends_with(b"\r\n") {
+            2
+        } else {
+            usize::from(line.ends_with(b"\n"))
+        };
+        let (text, ending) = line.split_at(line.len() - eol);
+        let kept = text
+            .iter()
+            .rposition(|b| !matches!(b, b' ' | b'\t' | 0x0b | 0x0c | b'\r'))
+            .map_or(0, |i| i + 1);
+        out.extend_from_slice(&text[..kept]);
+        out.extend_from_slice(ending);
+    }
+    out
+}
+
+/// `data` with every line ending made the file's most frequent one; `\n`
+/// when `\n` and `\r\n` are equally frequent. A lone `\r` is not an ending.
+fn with_one_line_ending(data: &[u8]) -> Vec<u8> {
+    let crlf = data.windows(2).filter(|w| w == b"\r\n").count();
+    let lf = data.split(|&b| b == b'\n').count() - 1 - crlf;
+    if crlf == 0 || lf == 0 {
+        return data.to_vec();
+    }
+    let mut out = Vec::with_capacity(data.len() + lf);
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        let Some(text) = line.strip_suffix(b"\n") else {
+            out.extend_from_slice(line);
+            continue;
+        };
+        out.extend_from_slice(text.strip_suffix(b"\r").unwrap_or(text));
+        out.extend_from_slice(if crlf > lf { b"\r\n" } else { b"\n" });
+    }
+    out
+}
+
+/// Run a text check over `files`: a file `clean` would change is a finding,
+/// or is rewritten when `fix`. Only regular files reached through no symlink
+/// are read, so a fix never writes through one.
+fn text(
+    clean: fn(&[u8]) -> Vec<u8>,
+    finding: &str,
+    fix: bool,
+    files: &[String],
+) -> Result<u8, String> {
+    let mut real = HashSet::new();
+    let mut code = 0;
+    for file in files {
+        if !regular(Path::new("."), file, &mut real)? {
+            continue;
+        }
+        let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+        if binary(&data) {
+            continue;
+        }
+        let wanted = clean(&data);
+        if wanted == data {
+            continue;
+        }
+        if fix {
+            std::fs::write(file, wanted).map_err(|e| format!("{file}: {e}"))?;
+        } else {
+            say(&format!("{file}: {finding}"));
+            code = 1;
+        }
+    }
+    Ok(code)
+}
+
+/// The paths the index holds with file mode `mode`, in path order: `120000`
+/// is a symlink, `160000` a submodule. A path in conflict is in the index
+/// once per side and is listed once.
+fn index_paths(mode: &str) -> Result<Vec<String>, String> {
+    let mut paths: Vec<String> = git::paths(Path::new("."), &["ls-files", "-s", "-z"])?
+        .into_iter()
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            meta.starts_with(mode).then(|| path.to_owned())
+        })
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// The paths the index adds relative to the last commit, in path order.
+fn staged_added() -> Result<Vec<String>, String> {
+    let added = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--relative",
+        "-z",
+        "--diff-filter=A",
+    ];
+    git::paths(Path::new("."), &added)
+}
+
+/// Whether a merge or a rebase is under way: only then is a line of equals
+/// signs a conflict marker and not a heading underline.
+fn merging() -> Result<bool, String> {
+    let dir = git::line(Path::new("."), &["rev-parse", "--git-dir"])?;
+    let has = |name: &str| Path::new(&dir).join(name).exists();
+    Ok(has("MERGE_MSG") && (has("MERGE_HEAD") || has("rebase-apply") || has("rebase-merge")))
+}
+
+/// The 1-based numbers of the lines in `data` that begin with a conflict marker.
+fn conflict_lines(data: &[u8]) -> Vec<usize> {
+    data.split_inclusive(|&b| b == b'\n')
+        .enumerate()
+        .filter(|(_, line)| CONFLICT.iter().any(|mark| line.starts_with(mark)))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// Print one line of findings on standard output.
+fn say(line: &str) {
+    deliver(
+        "standard output",
+        std::io::stdout(),
+        format!("{line}\n").as_bytes(),
+    );
+}
+
+/// Print one finding per item and return the exit code for the list.
+fn report(items: &[String], finding: &str) -> u8 {
+    for item in items {
+        say(&format!("{item}: {finding}"));
+    }
+    u8::from(!items.is_empty())
+}
+
+/// Whether reading the links from `link` one at a time reaches a path that
+/// is not there, or more than `MAX_LINKS` links in a row. Asked only of a
+/// link the system refused to follow; a step it cannot read answers no. A no
+/// does not make the link sound: each step is a lookup of its own, with the
+/// links in its directory part counted afresh, so every step can succeed
+/// where the one lookup of the whole path failed.
+fn leads_nowhere(link: &Path) -> bool {
+    let mut at = link.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Ok(target) = std::fs::read_link(&at) else {
+            return false;
+        };
+        // A target is taken from the directory its link is in. Its parts are
+        // added one by one, which leaves out a closing `/`: with one, the
+        // system would follow the link this step is meant to look at.
+        at.pop();
+        at.extend(target.components());
+        match examine(&at, false) {
+            Ok(None) => return true,
+            Ok(Some(meta)) if meta.file_type().is_symlink() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/* ----------------------------- API ----------------------------- */
+
+/// Run `builtin <check> [--fix] <file>...`: the check over the files,
+/// rewriting them with `--fix`. A file operand never begins with `-`;
+/// toolkeeper passes such a path as `./-name`. Returns the exit code: 0 clean
+/// or fixed, 1 findings. An error is a check that did not complete.
+pub fn main(args: &[String]) -> Result<u8, String> {
+    let Some((name, rest)) = args.split_first() else {
+        return Err("builtin needs a check name".to_owned());
+    };
+    let fix = rest.first().is_some_and(|a| a == "--fix");
+    let files = &rest[usize::from(fix)..];
+    if let Some(f) = files.iter().find(|f| f.starts_with('-')) {
+        return Err(format!(
+            "builtin: `{f}` is not a file operand; write it as ./{f}"
+        ));
+    }
+    match name.as_str() {
+        "trailing-whitespace" => text(
+            without_trailing_whitespace,
+            "trailing whitespace",
+            fix,
+            files,
+        ),
+        "mixed-line-ending" => text(with_one_line_ending, "mixed line endings", fix, files),
+        "check-added-large-files" => {
+            let added = staged_added()?;
+            let mut code = 0;
+            for file in files {
+                // git names a path without the `./` an operand may begin with.
+                let name = file.strip_prefix("./").unwrap_or(file);
+                if added.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
+                    continue;
+                }
+                let size = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
+                let size = size.len().div_ceil(1024);
+                if size > LARGE_KB {
+                    say(&format!(
+                        "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
+                    ));
+                    code = 1;
+                }
+            }
+            Ok(code)
+        }
+        "check-merge-conflict" => {
+            let merging = merging()?;
+            let mut code = 0;
+            for file in files.iter().filter(|_| merging) {
+                let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+                for line in conflict_lines(&data) {
+                    say(&format!("{file}:{line}: merge conflict marker"));
+                    code = 1;
+                }
+            }
+            Ok(code)
+        }
+        "check-symlinks" => {
+            // A link the working tree does not hold has nothing to check.
+            // A link is sound when the system follows it, in one lookup of
+            // its own path, and broken when its target is not there. One
+            // the system refuses for another reason is broken only where
+            // the walk finds it so; otherwise the refusal stops the check.
+            let mut broken = Vec::new();
+            for link in index_paths("120000")? {
+                let at = Path::new(&link);
+                let failed = |e| format!("{link}: {e}");
+                let is_link = examine(at, false)
+                    .map_err(failed)?
+                    .is_some_and(|meta| meta.file_type().is_symlink());
+                if !is_link {
+                    continue;
+                }
+                match examine(at, true) {
+                    Ok(Some(_)) => {}
+                    Err(refused) if !leads_nowhere(at) => return Err(failed(refused)),
+                    _ => broken.push(link),
+                }
+            }
+            Ok(report(&broken, "broken symlink"))
+        }
+        "forbid-submodules" => Ok(report(
+            &index_paths("160000")?,
+            "submodules are not allowed",
+        )),
+        "forbid-new-submodules" => {
+            let added = staged_added()?;
+            let mut new = index_paths("160000")?;
+            new.retain(|s| added.binary_search(s).is_ok());
+            Ok(report(&new, "new submodules are not allowed"))
+        }
+        other => Err(format!("no built-in check `{other}`")),
+    }
+}
+
+/* ----------------------------- Tests ----------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::{binary, conflict_lines, with_one_line_ending, without_trailing_whitespace};
+
+    /// @test Conflict markers count only at the start of a line.
+    #[test]
+    fn conflict_markers_are_found_at_the_start_of_a_line() {
+        let text = b"a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\nb\n";
+        assert_eq!(conflict_lines(text), [2, 4, 6]);
+        assert_eq!(
+            conflict_lines(b"Title\n========\n x <<<<<<< y\n"),
+            [0usize; 0]
+        );
+    }
+
+    /// @test Trailing whitespace is removed and each line keeps its ending.
+    #[test]
+    fn trailing_whitespace_goes_and_line_endings_stay() {
+        assert_eq!(
+            without_trailing_whitespace(b"a \t\nb\r\n\t\n c\x0c"),
+            b"a\nb\r\n\n c"
+        );
+        assert_eq!(without_trailing_whitespace(b"a \r\r\n"), b"a\r\n");
+    }
+
+    /// @test Mixed line endings become the most frequent one, `\n` on a tie.
+    #[test]
+    fn mixed_line_endings_become_the_most_frequent() {
+        assert_eq!(with_one_line_ending(b"a\r\nb\nc\n"), b"a\nb\nc\n");
+        assert_eq!(with_one_line_ending(b"a\r\nb\r\nc\n"), b"a\r\nb\r\nc\r\n");
+        assert_eq!(with_one_line_ending(b"a\r\nb\n"), b"a\nb\n");
+        assert_eq!(with_one_line_ending(b"a\r\nb\r\n"), b"a\r\nb\r\n");
+        assert_eq!(with_one_line_ending(b"a\nb"), b"a\nb");
+    }
+
+    /// @test A NUL in the first bytes marks a file as binary.
+    #[test]
+    fn a_nul_marks_a_binary_file() {
+        assert!(binary(b"\x7fELF\x00\x01"));
+        assert!(!binary(b"plain text\n"));
+    }
+}

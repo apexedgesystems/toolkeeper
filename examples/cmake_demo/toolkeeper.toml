@@ -1,0 +1,27 @@
+[tiers]
+pr      = "every pull request"
+nightly = "scheduled, on the main branch"
+
+[tool.clang-format]
+version = "21"
+config  = ".clang-format"
+tiers   = ["pr"]
+
+[tool.clang-tidy]
+version = "21"
+tiers   = ["pr", "nightly"]
+
+[tool.cmake-format]
+tiers = ["pr"]
+
+[tool.cppcheck]
+tiers      = ["nightly"]
+on_finding = "report"
+
+[tool.shfmt]
+tiers = ["pr"]
+
+# A project's own command joins the same tiers.
+[tool.unit-tests]
+run   = "ctest --test-dir {build_dir} --output-on-failure"
+tiers = ["pr", "nightly"]

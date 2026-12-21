@@ -1,0 +1,42 @@
+# A project that takes its check tools from a generated image: Ubuntu
+# packages, LLVM's apt repository for a versioned clang-format, PyPI, and
+# four tools copied from their published images.
+
+[image]
+base = "ubuntu:24.04"
+name = "image-demo-toolkeeper"
+
+[tiers]
+pr      = "every pull request"
+nightly = "scheduled, on the main branch"
+
+[tool.clang-format]
+version = "18"
+tiers   = ["pr"]
+
+[tool.cppcheck]
+tiers = ["nightly"]
+
+[tool.shellcheck]
+version = "0.10.0"
+tiers   = ["pr"]
+
+[tool.shfmt]
+version = "3.12.0"
+tiers   = ["pr"]
+
+[tool.cmake-format]
+version = "0.6.13"
+tiers   = ["pr"]
+
+[tool.black]
+version = "24.8.0"
+tiers   = ["pr"]
+
+[tool.hadolint]
+version = "2.14.0"
+tiers   = ["pr"]
+
+[tool.gitleaks]
+version = "8.30.1"
+tiers   = ["nightly"]

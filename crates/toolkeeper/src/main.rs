@@ -1,0 +1,462 @@
+//! toolkeeper: one manifest for a project's check tools.
+
+mod builtin;
+mod emit;
+mod git;
+mod hook;
+mod manifest;
+mod report;
+mod run;
+
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use manifest::Project;
+
+/* ----------------------------- Constants ----------------------------- */
+
+const USAGE: &str = "\
+toolkeeper <command> [options]
+toolkeeper --version | --help
+
+Commands:
+  run            run the selected tools; exit 1 when a tool has findings it
+                 fails on, 2 when a tool cannot run
+  list           show the selected tools: version, policy, source, tiers
+  files          print the files each selected tool is given, as tool<TAB>path
+  doctor         check each selected tool is installed at the wanted version,
+                 and with --build-dir that the compile database it needs is
+                 there
+  cmake          print a CMake fragment with a target per tool and per tier
+  make           print a make fragment with a target per tool and per tier
+  image          write a Dockerfile and a compose file for an image of the tools
+  install-hooks  write the git hooks [hooks] names; each runs its tier
+  remove-hooks   remove the git hooks toolkeeper wrote
+
+Options:
+  --manifest <file>   the manifest (default: toolkeeper.toml)
+  --root <dir>        the project root (default: the manifest's directory)
+  --build-dir <dir>   run, doctor: the build directory, for tools that need the
+                      compile database
+  --tier <name>       run, list, files, doctor: select the tools in one tier
+  --tool <name>       run, list, files, doctor: select one tool; repeatable
+  --fix               run: apply each tool's fix mode instead of checking
+  --staged            run, files: give tools only the files staged for commit
+  --hook <name>       run: the tier [hooks] gives this git hook, so not with --tier;
+                      pre-commit implies --staged
+  --jobs <n>          run: tool processes at once, version queries included
+                      (default: all cores)
+  --report <file>     run: write the results as JSON
+  --summary <file>    run: append the results as Markdown (a CI job summary)
+  --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
+                      not beginning with - (default: check-)
+  --check             image: write nothing; exit 1 when a file is missing or stale
+  --image             install-hooks: the hooks run their tier in the tools image
+  -- <args>           run: arguments added to the one tool --tool selects
+";
+
+/* ----------------------------- Types ----------------------------- */
+
+struct Opts {
+    command: String,
+    manifest: PathBuf,
+    root: Option<PathBuf>,
+    build_dir: Option<PathBuf>,
+    tier: Option<String>,
+    tools: Vec<String>,
+    /// The options given that take no value: `--fix`, `--staged`, `--check`,
+    /// `--image`.
+    switches: Vec<String>,
+    hook: Option<String>,
+    extra: Vec<String>,
+    report: Option<PathBuf>,
+    summary: Option<PathBuf>,
+    jobs: Option<usize>,
+    prefix: String,
+}
+
+impl Opts {
+    fn on(&self, switch: &str) -> bool {
+        self.switches.iter().any(|s| s == switch)
+    }
+}
+
+/* ----------------------------- Helpers ----------------------------- */
+
+/// The commands an option belongs to, which are the commands it changes
+/// the result of. An empty list is every command: each reads the manifest
+/// and has a project root. The generators and the hook commands work from
+/// the whole manifest, so a selection is not theirs.
+fn commands_of(option: &str) -> &'static [&'static str] {
+    match option {
+        "--tier" | "--tool" => &["run", "list", "files", "doctor"],
+        "--build-dir" => &["run", "doctor"],
+        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--" => &["run"],
+        "--staged" => &["run", "files"],
+        "--prefix" => &["cmake", "make"],
+        "--check" => &["image"],
+        "--image" => &["install-hooks"],
+        _ => &[],
+    }
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
+    let command = args.next().ok_or("no command given")?;
+    let mut o = Opts {
+        command,
+        manifest: PathBuf::from("toolkeeper.toml"),
+        root: None,
+        build_dir: None,
+        tier: None,
+        tools: Vec::new(),
+        switches: Vec::new(),
+        hook: None,
+        extra: Vec::new(),
+        report: None,
+        summary: None,
+        jobs: None,
+        prefix: "check-".to_owned(),
+    };
+    while let Some(flag) = args.next() {
+        let commands = commands_of(&flag);
+        if !commands.is_empty() && !commands.contains(&o.command.as_str()) {
+            return Err(format!("{flag} does not apply to `{}`", o.command));
+        }
+        if flag == "--" {
+            o.extra = args.collect();
+            break;
+        }
+        let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--report" => o.report = Some(value()?.into()),
+            "--summary" => o.summary = Some(value()?.into()),
+            "--manifest" => o.manifest = value()?.into(),
+            "--root" => o.root = Some(value()?.into()),
+            "--build-dir" => o.build_dir = Some(value()?.into()),
+            "--tier" => o.tier = Some(value()?),
+            "--tool" => o.tools.push(value()?),
+            "--prefix" => o.prefix = value()?,
+            "--jobs" => {
+                let n: usize = value()?.parse().map_err(|_| "--jobs needs a number")?;
+                o.jobs = Some(n.max(1));
+            }
+            "--hook" => o.hook = Some(value()?),
+            "--fix" | "--staged" | "--check" | "--image" => o.switches.push(flag),
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    // A hook and a tier would each name the tier to run, and running one
+    // would pass or fail in place of the other.
+    if o.hook.is_some() && o.tier.is_some() {
+        return Err("--hook and --tier each name the tier to run; give one of them".to_owned());
+    }
+    // The prefix begins every target's name, so it is held to what a name
+    // may be, and to a first character the build tools do not read as an
+    // option. Without a prefix a target would take the name of a tool or a
+    // tier: `all` is CMake's own, and a make target named after the
+    // project's own would call itself for ever.
+    if !manifest::target_name(&o.prefix) || o.prefix.starts_with('-') {
+        return Err(
+            "--prefix takes letters, digits and . _ + - only, and does not begin with -".to_owned(),
+        );
+    }
+    Ok(o)
+}
+
+/// Print `text` on standard output.
+fn show(text: &str) {
+    run::deliver("standard output", std::io::stdout(), text.as_bytes());
+}
+
+/// Print a diagnostic on standard error.
+fn complain(why: &str) {
+    let line = format!("toolkeeper: {why}\n");
+    run::deliver("standard error", std::io::stderr(), line.as_bytes());
+}
+
+/// Write the generated files into `dir` under `root`, or with `check`
+/// compare them with what is there and return 1 when any differs. A path
+/// through a symlink is refused, so the files land under the root.
+fn write_or_check(
+    root: &Path,
+    dir: &Path,
+    files: &[(&str, String)],
+    check: bool,
+) -> Result<u8, String> {
+    let mut stale = false;
+    for (name, text) in files {
+        let path = root.join(dir).join(name);
+        if let Some(link) = run::symlink_in(root, &dir.join(name)) {
+            return Err(format!(
+                "{} is a symlink; the image files are written under the project root only",
+                link.display()
+            ));
+        }
+        if !check {
+            write_file(&path, text, false)?;
+            show(&format!("wrote {}\n", path.display()));
+        } else if std::fs::read_to_string(&path).ok().as_ref() != Some(text) {
+            complain(&format!(
+                "{} is missing or stale; run `toolkeeper image`",
+                path.display()
+            ));
+            stale = true;
+        }
+    }
+    Ok(u8::from(stale))
+}
+
+/// Write `text` to `path`, creating its directory. With `append` the file's
+/// earlier content stays, which is what a CI job summary file expects.
+fn write_file(path: &Path, text: &str, append: bool) -> Result<(), String> {
+    use std::io::Write as _;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(failed)
+}
+
+/// The file `path` will be written as. Each name and each `..` is resolved
+/// by the system as the write would reach it, links included, so a link met
+/// after `..` has left a directory that is not there yet is still followed,
+/// and `..` after a name that is no directory leads nowhere. A name not
+/// there until the write creates it is taken as written, and `..` leaves
+/// it. `None` for a path the system cannot look up; the write reports that
+/// itself.
+fn destination(path: &Path) -> Option<PathBuf> {
+    let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let mut real = PathBuf::new();
+    for part in std::path::absolute(path).ok()?.components() {
+        match part {
+            // The system is asked whether `..` can be taken from here: not
+            // from a file, nor from a directory that may not be searched.
+            // With nothing by the last name the write makes the directory;
+            // a link there that leads nowhere is not one it can make.
+            Component::ParentDir => match real.join("..").metadata() {
+                Ok(_) => _ = real.pop(),
+                Err(e) if absent(&e) && real.symlink_metadata().is_err() => _ = real.pop(),
+                Err(_) => return None,
+            },
+            Component::Normal(name) => {
+                real.push(name);
+                match real.canonicalize() {
+                    Ok(found) => real = found,
+                    Err(e) if absent(&e) => {}
+                    Err(_) => return None,
+                }
+            }
+            other => real.push(other),
+        }
+    }
+    Some(real)
+}
+
+/// The `run` command: run `tools`, write the report and the summary when
+/// asked, and return the exit code.
+fn run_tools(
+    o: Opts,
+    project: &Project,
+    tools: &[&manifest::Tool],
+    manifest: &Path,
+    root: PathBuf,
+    tier: Option<&str>,
+    staged: bool,
+) -> Result<u8, String> {
+    // A run of nothing would pass, and a gate that checks nothing must not
+    // look like one that passed.
+    if tools.is_empty() {
+        return Err("no tools are selected".to_owned());
+    }
+    if !o.extra.is_empty() && o.tools.len() != 1 {
+        return Err("arguments after `--` need exactly one --tool".to_owned());
+    }
+    // One file cannot hold both: the report replaces what the summary is
+    // appended to. Refused before anything runs.
+    if let (Some(report), Some(summary)) = (&o.report, &o.summary)
+        && let (Some(report), Some(summary)) = (destination(report), destination(summary))
+        && report == summary
+    {
+        return Err("--report and --summary name the same file".to_owned());
+    }
+    // A check of the staged files reads the working copy. Where the two
+    // differ it would pass or refuse content the commit does not record, so
+    // the run stops instead. A fixing run writes the working copy and is
+    // restaged by the caller, so it goes ahead.
+    let fix = o.on("--fix");
+    if staged && !fix {
+        let partly = run::partly_staged(&root)?;
+        if !partly.is_empty() {
+            let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
+            let more = partly.len() - shown.len();
+            return Err(format!(
+                "{} staged file(s) also have unstaged changes, and the checks read the working \
+                 copy: {}{}. Stage or stash those changes, then commit again",
+                partly.len(),
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    let jobs = o
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let ctx = run::Ctx {
+        root,
+        build_dir: o.build_dir,
+        fix,
+        staged,
+        extra: o.extra,
+        capture: o.report.is_some() || o.summary.is_some(),
+        jobs,
+    };
+    let mut report = run::run(project, tools, &ctx)?;
+    let request = report::Request {
+        manifest: &manifest.to_string_lossy(),
+        root: &ctx.root.to_string_lossy(),
+        tier,
+        staged,
+        fix,
+    };
+    // The summary is written first, so that the report can say what became
+    // of it: a summary that could not be written fails the command, and the
+    // report's exit code is the command's. A report that cannot be written
+    // leaves the summary as the run's record.
+    if let Some(path) = &o.summary
+        && let Err(why) = write_file(path, &report.markdown(&request), true)
+    {
+        let why = format!("could not write the summary: {why}");
+        complain(&why);
+        report.code = 2;
+        report.lost.get_or_insert(why);
+    }
+    if let Some(path) = &o.report {
+        write_file(path, &report.json(&request), false)?;
+    }
+    Ok(report.code)
+}
+
+/// Paths on the command line are taken from the directory toolkeeper is
+/// started in, once, here; the commands then use them as given. Paths in the
+/// manifest are taken from the project root.
+fn dispatch(mut o: Opts) -> Result<u8, String> {
+    let absolute = |p: &PathBuf| {
+        p.canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    o.build_dir = o
+        .build_dir
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|e| format!("--build-dir: {e}"))?;
+    let manifest = absolute(&o.manifest)?;
+    let project = Project::load(&manifest)?;
+    let root = match &o.root {
+        Some(r) => absolute(r)?,
+        None => manifest
+            .parent()
+            .expect("a file that was read has a parent")
+            .to_path_buf(),
+    };
+    // A git hook runs the tier the manifest gives it; the commit hook reads
+    // only what is being committed.
+    let tier = match &o.hook {
+        Some(hook) => Some(project.hook_tier(hook)?.to_owned()),
+        None => o.tier.clone(),
+    };
+    let staged = o.on("--staged") || o.hook.as_deref() == Some("pre-commit");
+    let tools = project.select(tier.as_deref(), &o.tools)?;
+
+    let (text, code) = match o.command.as_str() {
+        "run" => {
+            return run_tools(
+                o,
+                &project,
+                &tools,
+                &manifest,
+                root,
+                tier.as_deref(),
+                staged,
+            );
+        }
+        "image" => {
+            let files = emit::image(&project)?;
+            return write_or_check(&root, emit::image_dir(&project)?, &files, o.on("--check"));
+        }
+        "list" => (emit::list(&tools), 0),
+        "files" => (run::files(&project, &tools, &root, staged)?, 0),
+        "doctor" => {
+            let (report, healthy) = emit::doctor(&tools, &root, o.build_dir.as_deref());
+            (report, if healthy { 0 } else { 2 })
+        }
+        "cmake" => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            (emit::cmake(&project, &exe, &manifest, &root, &o.prefix)?, 0)
+        }
+        "make" => {
+            let root = o.root.as_ref().map(|r| r.to_string_lossy());
+            let manifest = o.manifest.to_string_lossy();
+            (
+                emit::make(&project, &manifest, root.as_deref(), &o.prefix)?,
+                0,
+            )
+        }
+        "install-hooks" => (
+            hook::install(&project, &manifest, &root, o.on("--image"))?,
+            0,
+        ),
+        "remove-hooks" => (hook::remove(&root)?, 0),
+        other => return Err(format!("unknown command `{other}`")),
+    };
+    show(&text);
+    Ok(code)
+}
+
+/* ----------------------------- API ----------------------------- */
+
+fn main() -> ExitCode {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string);
+    let Ok(args) = args.collect::<Result<Vec<_>, _>>() else {
+        complain("an argument is not UTF-8, and toolkeeper takes only UTF-8");
+        return ExitCode::from(2);
+    };
+    let result = match args.first().map(String::as_str) {
+        None | Some("--help" | "-h" | "help") => {
+            show(USAGE);
+            Ok(0)
+        }
+        Some("--version") => {
+            show(concat!("toolkeeper ", env!("CARGO_PKG_VERSION"), "\n"));
+            Ok(0)
+        }
+        // What a built-in catalogue tool runs.
+        Some("builtin") => builtin::main(&args[1..]),
+        _ => parse(args.into_iter()).and_then(dispatch),
+    };
+    let code = result.unwrap_or_else(|why| {
+        complain(&why);
+        2
+    });
+    // Output that could not be written fails the command whatever its
+    // result: what it had to say did not arrive.
+    ExitCode::from(match run::lost() {
+        Some(why) => {
+            complain(why);
+            2
+        }
+        None => code,
+    })
+}

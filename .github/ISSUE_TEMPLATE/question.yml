@@ -1,0 +1,37 @@
+name: Question
+description: Ask how to use or extend toolkeeper
+labels: [question]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you are trying to do
+      description: The goal, not only the step that is failing.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you have tried
+      description: Commands, code, and the documentation you have already read.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or commit SHA you are working from.
+      placeholder: v0.1.0, or a commit SHA
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Manifest and catalogue
+        - Running tools (run, files, doctor)
+        - Reports
+        - Git hooks
+        - CMake and make targets
+        - Image generation
+        - Documentation
+        - Other
+    validations:
+      required: true

@@ -1,0 +1,75 @@
+# toolkeeper's own checks. `format` runs in the tools image, which holds the
+# document and shell tools at these versions; `commit` is the same tools on
+# the staged files; `build` runs where cargo is; `audit` needs cargo-audit
+# and the network.
+exclude = ["LICENSE"]
+
+[image]
+name = "toolkeeper-tools"
+dir  = "docker"
+
+[tiers]
+commit = "at each commit, on the staged files"
+format = "formatting and lint of every file"
+build  = "compile-time checks, tests and the edge cases"
+audit  = "the locked dependencies against the advisory database"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.cargo-fmt]
+version = "1.89"
+tiers   = ["commit", "format"]
+
+[tool.trailing-whitespace]
+tiers = ["commit", "format"]
+
+[tool.mixed-line-ending]
+tiers = ["commit", "format"]
+
+[tool.check-merge-conflict]
+tiers = ["commit", "format"]
+
+[tool.check-added-large-files]
+tiers = ["commit", "format"]
+
+[tool.prettier]
+version = "3.1.0"
+tiers   = ["commit", "format"]
+
+[tool.markdownlint]
+version = "0.42.0"
+config  = ".markdownlint.yaml"
+tiers   = ["commit", "format"]
+
+[tool.shfmt]
+version = "3.12.0"
+tiers   = ["commit", "format"]
+
+[tool.shellcheck]
+version = "0.10.0"
+tiers   = ["commit", "format"]
+
+[tool.hadolint]
+version = "2.14.0"
+tiers   = ["commit", "format"]
+
+[tool.clippy]
+run   = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+tiers = ["build"]
+
+[tool.test]
+run   = ["cargo", "test", "--workspace", "--locked"]
+tiers = ["build"]
+
+[tool.doc]
+run   = ["sh", "-c", "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked"]
+tiers = ["build"]
+
+[tool.edge]
+run   = ["bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge"]
+tiers = ["build"]
+
+[tool.advisories]
+run   = ["cargo", "audit"]
+tiers = ["audit"]

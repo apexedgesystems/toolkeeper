@@ -1,0 +1,10 @@
+# Line length is left to prettier's own wrapping rules for prose; tables and
+# command lines are longer than any limit worth setting.
+MD013: false
+# The changelog repeats "Added", "Changed" and "Fixed" under each release.
+MD024: false
+# The pull request template opens with a comment and second-level headings.
+MD041: false
+# A make recipe line begins with a tab, so a make example keeps its tabs.
+MD010:
+  ignore_code_languages: [make]

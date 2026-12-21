@@ -1,0 +1,232 @@
+# The tools toolkeeper knows how to run. A manifest entry whose name is not
+# here must give its own `run`.
+#
+# bin           the executable, when it is not the entry's name.
+# version_args  arguments that print the version; `--version` when omitted.
+# check / fix   arguments after the binary. `{files}` expands to the matched
+#               files, `{build_dir}` and `{config}` to the values in use.
+# files         globs matched against the project's files. Empty: the tool is
+#               run once, with no file list.
+# config_args   placed first when the manifest sets `config`.
+# needs         "compile-db": requires compile_commands.json in the build dir.
+# version_bin   the executable beside the tool that reports the version, for
+#               a tool versioned with the toolchain it belongs to.
+# serial        true: one invocation is given every file, for a tool that
+#               reads them as one program.
+# builtin       true: the check is part of toolkeeper; nothing is installed.
+# probe_pip     true: the executable reports no version, so the installed
+#               one is read from the Python package's metadata.
+# apt / pip / npm
+#               package for the generated image. `{major}` and `{version}`
+#               expand from the manifest's version, a partial one widened
+#               (`24` to `24.*`); with no version the text from the first
+#               `{` is dropped, and the `-`, `==` or `@` before it.
+# apt_key / apt_repo
+#               signing key and source line of the repository that carries
+#               the versioned apt package. `{codename}` is the base image's
+#               release name. Unused when the manifest gives no version.
+# rustup        component of the Rust toolchain that carries the tool. The
+#               manifest's version is the toolchain's.
+# image         a published image that carries the tool as one static
+#               executable, at `image_path`. The generated image copies it.
+#               `{version}` is the manifest's version as written; with none,
+#               the tag is dropped and the registry's default applies.
+
+[clang-format]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]
+check = ["--dry-run", "--Werror", "{files}"]
+fix   = ["-i", "{files}"]
+config_args = ["--style=file:{config}"]
+apt   = "clang-format-{major}"
+apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
+
+[clang-tidy]
+files = ["*.cc", "*.cpp", "*.cxx"]
+check = ["-p", "{build_dir}", "--quiet", "--warnings-as-errors=*", "{files}"]
+config_args = ["--config-file={config}"]
+needs = "compile-db"
+apt   = "clang-tidy-{major}"
+apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
+
+[cppcheck]
+files = ["*.cc", "*.cpp", "*.cxx"]
+check = ["--enable=warning,style,performance,portability", "--inline-suppr", "--quiet", "--error-exitcode=1", "{files}"]
+apt   = "cppcheck"
+
+[cmake-format]
+files = ["**/CMakeLists.txt", "*.cmake"]
+check = ["--check", "{files}"]
+fix   = ["-i", "{files}"]
+config_args = ["-c", "{config}"]
+pip   = "cmakelang[YAML]=={version}"
+
+[cmake-lint]
+files = ["**/CMakeLists.txt", "*.cmake"]
+check = ["{files}"]
+config_args = ["-c", "{config}"]
+pip   = "cmakelang[YAML]=={version}"
+
+[shfmt]
+files = ["*.sh", "*.bash"]
+check = ["-d", "{files}"]
+fix   = ["-w", "{files}"]
+image = "mvdan/shfmt:v{version}"
+image_path = "/bin/shfmt"
+
+[shellcheck]
+files = ["*.sh", "*.bash"]
+check = ["{files}"]
+image = "koalaman/shellcheck:v{version}"
+image_path = "/bin/shellcheck"
+
+# --diff names each file it would change; --quiet alone says nothing.
+[black]
+files = ["*.py"]
+check = ["--check", "--diff", "--quiet", "{files}"]
+fix   = ["--quiet", "{files}"]
+config_args = ["--config", "{config}"]
+pip   = "black=={version}"
+
+[isort]
+files = ["*.py", "*.pyi"]
+check = ["--check-only", "--diff", "{files}"]
+fix   = ["{files}"]
+config_args = ["--settings-path", "{config}"]
+pip   = "isort=={version}"
+
+[flake8]
+files = ["*.py"]
+check = ["{files}"]
+config_args = ["--config", "{config}"]
+pip   = "flake8=={version}"
+
+[mypy]
+files = ["*.py", "*.pyi"]
+check = ["{files}"]
+config_args = ["--config-file", "{config}"]
+serial = true
+pip   = "mypy=={version}"
+
+# Given every file; it skips the kinds it does not format.
+[prettier]
+files = ["*"]
+check = ["--check", "--ignore-unknown", "{files}"]
+fix   = ["--write", "--ignore-unknown", "--log-level", "warn", "{files}"]
+config_args = ["--config", "{config}"]
+npm   = "prettier@{version}"
+
+[markdownlint]
+files = ["*.md"]
+check = ["{files}"]
+fix   = ["--fix", "{files}"]
+config_args = ["--config", "{config}"]
+npm   = "markdownlint-cli@{version}"
+
+[hadolint]
+files = ["**/Dockerfile", "**/Dockerfile.*", "*.Dockerfile", "*.dockerfile"]
+check = ["{files}"]
+config_args = ["--config", "{config}"]
+image = "hadolint/hadolint:v{version}"
+image_path = "/bin/hadolint"
+
+[gitleaks]
+version_args = ["version"]
+check = ["dir", "--no-banner", "--redact", "{root}"]
+config_args = ["--config", "{config}"]
+image = "ghcr.io/gitleaks/gitleaks:v{version}"
+image_path = "/usr/bin/gitleaks"
+
+# --- From the Rust toolchain; the version is the toolchain's -------------
+
+# One invocation: a file's modules are formatted with it, so two could
+# write the same file.
+[rustfmt]
+files = ["*.rs"]
+check = ["--check", "{files}"]
+fix   = ["{files}"]
+config_args = ["--config-path", "{config}"]
+version_bin = "rustc"
+serial = true
+rustup = "rustfmt"
+
+# The packages of a workspace, found from its Cargo.toml.
+[cargo-fmt]
+bin   = "cargo"
+check = ["fmt", "--all", "--check"]
+fix   = ["fmt", "--all"]
+version_bin = "rustc"
+rustup = "rustfmt"
+
+# --- Syntax checks from the pre-commit-hooks Python package ---------------
+
+[check-json]
+files = ["*.json"]
+check = ["{files}"]
+probe_pip = true
+pip   = "pre-commit-hooks=={version}"
+
+[check-toml]
+files = ["*.toml", "**/Cargo.lock", "**/poetry.lock", "**/uv.lock"]
+check = ["{files}"]
+probe_pip = true
+pip   = "pre-commit-hooks=={version}"
+
+[check-xml]
+files = ["*.xml"]
+check = ["{files}"]
+probe_pip = true
+pip   = "pre-commit-hooks=={version}"
+
+[check-yaml]
+files = ["*.yaml", "*.yml", "**/.clang-format", "**/.clang-tidy"]
+check = ["{files}"]
+probe_pip = true
+pip   = "pre-commit-hooks=={version}"
+
+[check-docstring-first]
+files = ["*.py"]
+check = ["{files}"]
+probe_pip = true
+pip   = "pre-commit-hooks=={version}"
+
+# --- Built in: text files only, a file with a NUL byte is left alone ------
+
+[trailing-whitespace]
+builtin = true
+files = ["*"]
+check = ["builtin", "trailing-whitespace", "{files}"]
+fix   = ["builtin", "trailing-whitespace", "--fix", "{files}"]
+
+[mixed-line-ending]
+builtin = true
+files = ["*"]
+check = ["builtin", "mixed-line-ending", "{files}"]
+fix   = ["builtin", "mixed-line-ending", "--fix", "{files}"]
+
+# --- Built in: what git records -------------------------------------------
+# The first two are given files; the others read the index themselves.
+
+[check-added-large-files]
+builtin = true
+files = ["*"]
+check = ["builtin", "check-added-large-files", "{files}"]
+
+[check-merge-conflict]
+builtin = true
+files = ["*"]
+check = ["builtin", "check-merge-conflict", "{files}"]
+
+[check-symlinks]
+builtin = true
+check = ["builtin", "check-symlinks"]
+
+[forbid-submodules]
+builtin = true
+check = ["builtin", "forbid-submodules"]
+
+[forbid-new-submodules]
+builtin = true
+check = ["builtin", "forbid-new-submodules"]
+

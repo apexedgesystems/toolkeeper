@@ -1,0 +1,56 @@
+name: Bug report
+description: Something ran or behaved incorrectly
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or commit SHA where you observed the problem.
+      placeholder: v0.1.0, or a commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - x86_64 Linux
+        - aarch64 Linux
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Manifest and catalogue
+        - Running tools (run, files, doctor)
+        - Reports
+        - Git hooks
+        - CMake and make targets
+        - Image generation
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, starting from a clean checkout where possible.
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / output
+      description: The command's output, and the manifest when it matters.
+      render: shell

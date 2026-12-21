@@ -1,0 +1,455 @@
+//! The project manifest (`toolkeeper.toml`) and the built-in tool catalogue,
+//! merged into the list of tools a command works on.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde::Deserialize;
+
+/* ----------------------------- Constants ----------------------------- */
+
+/// The catalogue shipped in the binary.
+const CATALOGUE: &str = include_str!("catalogue.toml");
+
+/// The git hooks `[hooks]` may name.
+pub const HOOKS: [&str; 2] = ["pre-commit", "pre-push"];
+
+/* ----------------------------- Types ----------------------------- */
+
+/// What a finding does to the run's exit status.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFinding {
+    /// A finding fails the run.
+    #[default]
+    Fail,
+    /// A finding is printed and the run still passes.
+    Report,
+}
+
+/// A command given either as one string, split on whitespace, or as a list.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged, expecting = "a string or a list of strings")]
+enum Cmd {
+    Line(String),
+    Args(Vec<String>),
+}
+
+impl Cmd {
+    fn into_args(self) -> Vec<String> {
+        match self {
+            Cmd::Line(s) => s.split_whitespace().map(str::to_owned).collect(),
+            Cmd::Args(v) => v,
+        }
+    }
+}
+
+/// `toolkeeper.toml` as written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestFile {
+    /// Tier name to a one-line description. A tool may only name these.
+    #[serde(default)]
+    tiers: BTreeMap<String, String>,
+    /// Globs of the files tools may be given. Empty: every project file.
+    #[serde(default)]
+    include: Vec<String>,
+    /// Globs no tool is given, on top of what git already ignores.
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default)]
+    image: Image,
+    /// Git hook name to the tier it runs: `pre-commit` or `pre-push`.
+    #[serde(default)]
+    hooks: BTreeMap<String, String>,
+    #[serde(default, rename = "tool")]
+    tools: BTreeMap<String, ToolEntry>,
+}
+
+/// Settings for the generated image.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    /// Base image; Debian or Ubuntu, since recipes are apt and pip.
+    pub base: Option<String>,
+    /// Directory under the project root that holds the two generated files;
+    /// the root itself when omitted.
+    pub dir: Option<String>,
+    /// Repository name of the built image, without registry or tag.
+    pub name: Option<String>,
+    /// Tag of the official node image that node tools are installed with and
+    /// whose node runs them.
+    pub node: Option<String>,
+    /// Distribution packages installed beside the tools: what the project's
+    /// own commands call, such as `make`.
+    #[serde(default)]
+    pub packages: Vec<String>,
+    /// The git repository the image builds toolkeeper from; toolkeeper's own
+    /// when omitted.
+    pub toolkeeper_git: Option<String>,
+    /// The revision of that repository to build, best a commit id; the tag
+    /// of the generating version when omitted.
+    pub toolkeeper_rev: Option<String>,
+}
+
+/// One `[tool.<name>]` table.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolEntry {
+    version: Option<String>,
+    #[serde(default)]
+    tiers: Vec<String>,
+    #[serde(default)]
+    on_finding: OnFinding,
+    config: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    /// Packages installed beside the tool, such as its plugins.
+    #[serde(default)]
+    with: Vec<String>,
+    files: Option<Vec<String>>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    bin: Option<String>,
+    run: Option<Cmd>,
+    fix: Option<Cmd>,
+    needs: Option<String>,
+}
+
+/// One catalogue entry.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolDef {
+    bin: Option<String>,
+    version_args: Option<Vec<String>>,
+    version_bin: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    check: Vec<String>,
+    fix: Option<Vec<String>>,
+    #[serde(default)]
+    config_args: Vec<String>,
+    needs: Option<String>,
+    #[serde(default)]
+    serial: bool,
+    #[serde(default)]
+    builtin: bool,
+    #[serde(default)]
+    probe_pip: bool,
+    apt: Option<String>,
+    apt_key: Option<String>,
+    apt_repo: Option<String>,
+    pip: Option<String>,
+    npm: Option<String>,
+    rustup: Option<String>,
+    image: Option<String>,
+    image_path: Option<String>,
+}
+
+/// How a catalogue tool gets into the generated image.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recipe {
+    /// A distribution package, and when the distribution does not carry it,
+    /// the signing key and source line of the repository that does.
+    Apt {
+        package: String,
+        repo: Option<(String, String)>,
+    },
+    /// A Python package, installed into the image's one virtual environment.
+    Pip(String),
+    /// A node package, installed globally under one prefix.
+    Npm(String),
+    /// A component of the Rust toolchain. The tool's version is the
+    /// toolchain's, and every such tool in a manifest shares it.
+    Rustup(String),
+    /// One executable copied from a published image, at this path in it.
+    Copy { image: String, path: String },
+    /// Part of toolkeeper itself.
+    Builtin,
+    /// The project's own command: not in the catalogue, nothing to install.
+    Project,
+}
+
+/// A tool ready to run: the manifest entry laid over its catalogue entry.
+#[derive(Debug)]
+pub struct Tool {
+    pub name: String,
+    pub bin: String,
+    pub version: Option<String>,
+    pub version_args: Vec<String>,
+    /// The executable beside the tool that reports the version, for a tool
+    /// versioned with the toolchain it belongs to.
+    pub version_bin: Option<String>,
+    pub tiers: Vec<String>,
+    pub on_finding: OnFinding,
+    pub files: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Arguments after the binary, with `{...}` placeholders unexpanded.
+    pub check: Vec<String>,
+    pub fix: Option<Vec<String>>,
+    pub config: Option<String>,
+    pub needs_compile_db: bool,
+    /// Run once over all its files: the tool reads them as one program.
+    pub serial: bool,
+    /// The installed version comes from the Python package metadata, for a
+    /// tool whose executable does not report one.
+    pub probe_pip: bool,
+    pub recipe: Recipe,
+    /// Packages installed beside the tool, by the same installer.
+    pub with: Vec<String>,
+}
+
+/// The loaded project: tiers, file scope, image settings and tools.
+#[derive(Debug)]
+pub struct Project {
+    pub tiers: BTreeMap<String, String>,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub image: Image,
+    pub hooks: BTreeMap<String, String>,
+    pub tools: Vec<Tool>,
+}
+
+/* ----------------------------- Helpers ----------------------------- */
+
+/// The manifest entry `entry` laid over its catalogue entry, or made a
+/// project tool when the catalogue has none of that name.
+fn resolve(
+    name: String,
+    entry: ToolEntry,
+    catalogue: &mut BTreeMap<String, ToolDef>,
+) -> Result<Tool, String> {
+    let def = catalogue.remove(&name);
+    let custom = def.is_none();
+    let def = def.unwrap_or_default();
+
+    let (bin, mut check) = match entry.run.map(Cmd::into_args) {
+        Some(mut args) if !args.is_empty() => {
+            let bin = args.remove(0);
+            (entry.bin.unwrap_or(bin), args)
+        }
+        Some(_) => return Err(format!("tool `{name}`: `run` is empty")),
+        None if custom => {
+            return Err(format!(
+                "tool `{name}` is not in the catalogue; give it a `run`"
+            ));
+        }
+        None => (
+            entry.bin.or(def.bin).unwrap_or_else(|| name.clone()),
+            def.check,
+        ),
+    };
+    let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
+
+    // Config arguments lead; the manifest's extra arguments go ahead of the
+    // file list so tools that stop reading options at the first path see them.
+    let lead: Vec<String> = if entry.config.is_some() {
+        def.config_args
+    } else {
+        Vec::new()
+    };
+    let files = entry.files.unwrap_or(def.files);
+    for args in std::iter::once(&mut check).chain(fix.as_mut()) {
+        let at = args.iter().position(|a| a == "{files}");
+        // Without the placeholder a tool would be started once per batch of
+        // its files and given none of them.
+        if at.is_none() && !files.is_empty() {
+            return Err(format!(
+                "tool `{name}` has `files`, and no `{{files}}` in its command to take them"
+            ));
+        }
+        let at = at.unwrap_or(args.len());
+        args.splice(at..at, entry.args.iter().cloned());
+        args.splice(0..0, lead.iter().cloned());
+    }
+
+    let needs = entry.needs.or(def.needs);
+    match needs.as_deref() {
+        None | Some("compile-db") => {}
+        Some(other) => return Err(format!("tool `{name}`: unknown `needs = \"{other}\"`")),
+    }
+
+    let recipe = if custom {
+        Recipe::Project
+    } else if def.builtin {
+        Recipe::Builtin
+    } else if let Some((image, path)) = def.image.zip(def.image_path) {
+        Recipe::Copy { image, path }
+    } else if let Some(package) = def.apt {
+        Recipe::Apt {
+            package,
+            repo: def.apt_key.zip(def.apt_repo),
+        }
+    } else if let Some(package) = def.pip {
+        Recipe::Pip(package)
+    } else if let Some(package) = def.npm {
+        Recipe::Npm(package)
+    } else if let Some(component) = def.rustup {
+        Recipe::Rustup(component)
+    } else {
+        return Err(format!("catalogue `{name}` has no install recipe"));
+    };
+    if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
+        return Err(format!(
+            "tool `{name}`: `with` adds packages beside a pip or node tool only"
+        ));
+    }
+
+    Ok(Tool {
+        bin,
+        version: entry.version,
+        version_args: def
+            .version_args
+            .unwrap_or_else(|| vec!["--version".to_owned()]),
+        version_bin: def.version_bin,
+        tiers: entry.tiers,
+        on_finding: entry.on_finding,
+        files,
+        exclude: entry.exclude,
+        check,
+        fix,
+        config: entry.config,
+        needs_compile_db: needs.is_some(),
+        serial: def.serial,
+        probe_pip: def.probe_pip,
+        recipe,
+        with: entry.with,
+        name,
+    })
+}
+
+/* ----------------------------- API ----------------------------- */
+
+/// Whether `text` can be part of a target's name in both CMake and make:
+/// letters, digits and `. _ + -`, and at least one of them.
+pub fn target_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+/// `patterns` as one matcher, or the pattern that is not a glob.
+pub fn globs(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut set = GlobSetBuilder::new();
+    for p in patterns {
+        set.add(Glob::new(p).map_err(|e| e.to_string())?);
+    }
+    set.build().map_err(|e| e.to_string())
+}
+
+impl Project {
+    /// Read and validate the manifest at `path`.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let file: ManifestFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut catalogue: BTreeMap<String, ToolDef> =
+            toml::from_str(CATALOGUE).map_err(|e| format!("built-in catalogue: {e}"))?;
+
+        // A tool and a tier each become a target named <prefix><name> in the
+        // generated CMake and make fragments, beside all, fix and doctor.
+        for name in file.tiers.keys().chain(file.tools.keys()) {
+            if !target_name(name) {
+                return Err(format!(
+                    "`{name}`: a tool or tier name is letters, digits and . _ + - only"
+                ));
+            }
+            if matches!(name.as_str(), "all" | "fix" | "doctor") {
+                return Err(format!("`{name}` is a reserved name: pick another"));
+            }
+        }
+        if let Some(name) = file.tools.keys().find(|n| file.tiers.contains_key(*n)) {
+            return Err(format!("`{name}` is both a tool and a tier: rename one"));
+        }
+
+        let mut tools = Vec::with_capacity(file.tools.len());
+        for (name, entry) in file.tools {
+            for tier in &entry.tiers {
+                if !file.tiers.contains_key(tier) {
+                    return Err(format!("tool `{name}` names tier `{tier}`, not in [tiers]"));
+                }
+            }
+            tools.push(resolve(name, entry, &mut catalogue)?);
+        }
+        for (hook, tier) in &file.hooks {
+            if !HOOKS.contains(&hook.as_str()) {
+                return Err(format!(
+                    "[hooks] `{hook}`: only pre-commit and pre-push are supported"
+                ));
+            }
+            if !file.tiers.contains_key(tier) {
+                return Err(format!(
+                    "[hooks] `{hook}` names tier `{tier}`, not in [tiers]"
+                ));
+            }
+        }
+        // A pattern that is no glob is the manifest's error, whichever
+        // command reads it.
+        globs(&file.include)?;
+        globs(&file.exclude)?;
+        for t in &tools {
+            for patterns in [&t.files, &t.exclude] {
+                globs(patterns).map_err(|e| format!("tool `{}`: {e}", t.name))?;
+            }
+        }
+        Ok(Self {
+            tiers: file.tiers,
+            include: file.include,
+            exclude: file.exclude,
+            image: file.image,
+            hooks: file.hooks,
+            tools,
+        })
+    }
+
+    /// The tier `[hooks]` gives the git hook `name`.
+    pub fn hook_tier(&self, name: &str) -> Result<&str, String> {
+        self.hooks
+            .get(name)
+            .map(String::as_str)
+            .ok_or_else(|| format!("[hooks] has no `{name}`"))
+    }
+
+    /// The tools a command applies to: those in `tier` when one is given,
+    /// narrowed to `names` when any are given.
+    pub fn select(&self, tier: Option<&str>, names: &[String]) -> Result<Vec<&Tool>, String> {
+        if let Some(t) = tier
+            && !self.tiers.contains_key(t)
+        {
+            return Err(format!("tier `{t}` is not in [tiers]"));
+        }
+        for n in names {
+            if !self.tools.iter().any(|t| &t.name == n) {
+                return Err(format!("tool `{n}` is not in the manifest"));
+            }
+        }
+        Ok(self
+            .tools
+            .iter()
+            .filter(|t| tier.is_none_or(|x| t.tiers.iter().any(|y| y == x)))
+            .filter(|t| names.is_empty() || names.contains(&t.name))
+            .collect())
+    }
+}
+
+/* ----------------------------- Tests ----------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::{CATALOGUE, Project, ToolDef};
+    use std::collections::BTreeMap;
+
+    /// @test Every catalogue entry becomes a tool when a manifest names it.
+    #[test]
+    fn every_catalogue_entry_resolves() {
+        let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
+        let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
+        let project = Project::parse(&tables.join("\n")).unwrap();
+        assert_eq!(project.tools.len(), 29);
+    }
+}

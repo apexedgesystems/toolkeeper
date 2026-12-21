@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Each job runs toolkeeper on its own manifest. The pinned toolchain comes
+# from rust-toolchain.toml: the runner's rustup installs it on first use.
+jobs:
+  build:
+    name: Clippy, tests, docs and edge cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build
+        run: cargo build --release --locked
+      - name: Run the build tier
+        run: target/release/toolkeeper run --tier build --summary "$GITHUB_STEP_SUMMARY"
+
+  format:
+    name: Format and lint (tools image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check the generated image files are current
+        run: target/release/toolkeeper image --check
+      - name: Build the tools image
+        run: |
+          docker build -f dist.Dockerfile -t toolkeeper:dev .
+          docker compose -f docker/docker-compose.toolkeeper.yml build --build-arg TOOLKEEPER=toolkeeper:dev
+      # The service as generated, with its network taken away: the image
+      # holds every tool the tier runs, and one that reached for something
+      # at run time would fail here.
+      - name: Run the format tier without a network
+        run: |
+          export TOOLKEEPER_UID="$(id -u)" TOOLKEEPER_GID="$(id -g)"
+          printf 'services:\n  toolkeeper:\n    network_mode: none\n' >"$RUNNER_TEMP/offline.yml"
+          docker compose -f docker/docker-compose.toolkeeper.yml -f "$RUNNER_TEMP/offline.yml" run --rm -T toolkeeper run --tier format
+
+  audit:
+    name: Dependency advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build
+        run: cargo build --release --locked
+      # The project's own release archive, checked against its published
+      # SHA-256: building cargo-audit from source takes minutes.
+      - name: Install cargo-audit
+        env:
+          ARCHIVE: cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$ARCHIVE.tgz"
+          echo "$SHA256  $ARCHIVE.tgz" | sha256sum --check
+          tar -xzf "$ARCHIVE.tgz" -C "$HOME/.cargo/bin" --strip-components 1 "$ARCHIVE/cargo-audit"
+      - name: Run the audit tier
+        run: target/release/toolkeeper run --tier audit --summary "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,5 @@
+/target
+/examples/*/build
+# Generated per checkout by the examples; they name the toolkeeper version.
+/examples/*/toolkeeper.Dockerfile
+/examples/*/docker-compose.toolkeeper.yml
