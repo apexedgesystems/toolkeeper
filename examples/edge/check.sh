@@ -1953,5 +1953,43 @@ expect "and a whole-project tool runs in the root" 0 0 "^$PWD\$" "$out"
 out=$(cd "$W" && "$TK" run --manifest repo/w.toml --tool where --summary repo/s.md 2>&1)
 expect "with its output kept for a summary as well" 0 $? "^$PWD\$" "$out"
 
+# What a manifest may hold, and what its keys take from the catalogue.
+fresh
+bad_manifest "a needs that is not compile-db is refused" 'tool .x.: unknown .needs = "other".' $'[tool.x]\nrun = "true"\nneeds = "other"'
+bad_manifest "an empty run is refused" "tool .x.: .run. is empty" $'[tool.x]\nrun = []'
+bad_manifest "an on_finding that is neither fail nor report is refused" "unknown variant .warn." $'[tool.x]\nrun = "true"\non_finding = "warn"'
+for name in fix doctor; do
+	bad_manifest "a tool named $name is refused" ".$name. is a reserved name" "[tool.$name]"$'\nrun = "true"'
+done
+rm -f bad.toml
+printf '[tiers]\n"t.1_a+b-c" = "x"\n[tool."A.2_d+e-f"]\nrun = "true"\ntiers = ["t.1_a+b-c"]\non_finding = "report"\n' >names.toml
+out=$("$TK" list --manifest names.toml 2>&1)
+expect "a tool and a tier are named with letters, digits and . _ + -" 0 $? '^A\.2_d+e-f .* t\.1_a+b-c$' "$out"
+expect "list shows report for a tool whose findings are only reported" 0 0 '^A\.2_d+e-f  *any  *report  *custom ' "$out"
+printf '#!/bin/sh\necho "mine $*"\ntouch ran\n' >mine.sh
+chmod +x mine.sh
+printf '[tool.clippy]\nbin = "./mine.sh"\n[tool.deploy]\nrun = "./mine.sh"\n' >bin.toml
+out=$("$TK" run --manifest bin.toml --tool clippy 2>&1)
+expect "bin replaces the executable the catalogue names for a tool" 0 $? '^mine clippy --workspace --all-targets -- -D warnings$' "$out"
+rm ran
+out=$("$TK" doctor --manifest bin.toml --tool deploy 2>&1)
+expect "doctor does not start a project command that wants no version" 1 "$(code test -e ran)" "^deploy  *wanted any  *found -  *ok " "$out"
+# A command of the manifest's own under the name of a catalogue tool that has
+# a config flag and needs the compile database, and under a serial one's.
+cat >own.toml <<'T'
+[tool.clang-tidy]
+run    = ["sh", "-c", "echo own $*", "sh"]
+config = "c.yaml"
+
+[tool.mypy]
+run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
+files = ["*.py"]
+T
+out=$("$TK" run --manifest own.toml --tool clang-tidy 2>&1)
+expect "a catalogue name with its own run takes no config flag and no need of a compile database" 0 $? '^own$' "$out"
+for i in $(seq 9); do : >"$i.py"; done
+"$TK" run --manifest own.toml --tool mypy --jobs 4 >/dev/null 2>&1
+expect "and is given its files in batches, though the catalogue's tool takes them in one invocation" 0 "$(code cmp <(sort calls) <(printf '1\n4\n4\n'))"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
