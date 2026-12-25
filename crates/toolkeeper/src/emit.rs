@@ -546,38 +546,24 @@ pub fn make(
          TOOLKEEPER ?= toolkeeper\n\
          TOOLKEEPER_OPTS ?= {opts}\n\n"
     );
-    let mut names = vec!["all".to_owned(), "fix".to_owned(), "doctor".to_owned()];
-    names.extend(project.tiers.keys().cloned());
-    // A provided tool is not run, so it has no target.
-    let tools: Vec<&Tool> = project.tools.iter().filter(|t| t.check.is_some()).collect();
-    names.extend(tools.iter().map(|t| t.name.clone()));
-    let _ = writeln!(
-        out,
-        ".PHONY: {}\n",
-        names
-            .iter()
-            .map(|n| format!("{prefix}{n}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let _ = write!(
-        out,
-        "{prefix}all:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS)\n\
-         {prefix}fix:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --fix\n\
-         {prefix}doctor:\n\t@$(TOOLKEEPER) doctor $(TOOLKEEPER_OPTS)\n"
-    );
+    let run = "run $(TOOLKEEPER_OPTS)";
+    let mut rules = vec![
+        ("all", run.to_owned()),
+        ("fix", format!("{run} --fix")),
+        ("doctor", "doctor $(TOOLKEEPER_OPTS)".to_owned()),
+    ];
     for tier in project.tiers.keys() {
-        let _ = write!(
-            out,
-            "{prefix}{tier}:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --tier {tier}\n"
-        );
+        rules.push((tier, format!("{run} --tier {tier}")));
     }
-    for tool in tools {
-        let _ = write!(
-            out,
-            "{prefix}{0}:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --tool {0} $(if $(ARGS),-- $(ARGS))\n",
-            tool.name
-        );
+    // A provided tool is not run, so it has no target.
+    for tool in project.tools.iter().filter(|t| t.check.is_some()) {
+        let args = format!("{run} --tool {} $(if $(ARGS),-- $(ARGS))", tool.name);
+        rules.push((&tool.name, args));
+    }
+    let names: Vec<String> = rules.iter().map(|(n, _)| format!("{prefix}{n}")).collect();
+    let _ = writeln!(out, ".PHONY: {}\n", names.join(" "));
+    for (name, args) in rules {
+        let _ = writeln!(out, "{prefix}{name}:\n\t@$(TOOLKEEPER) {args}");
     }
     Ok(out)
 }
