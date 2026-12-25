@@ -88,6 +88,8 @@ $3
 S
 	chmod +x "$1"
 }
+# What a stand-in runs to write its arguments, one a line, to the file ARGS names.
+record_args="printf '%s\n' \"\$@\" >\"\$ARGS\""
 
 # --- extra arguments ---------------------------------------------------------
 fresh
@@ -240,11 +242,7 @@ out=$("$TK" install-hooks --image 2>&1)
 expect "then it is written" 0 $? "in the tools image" "$out"
 # The hook is run with a stand-in for docker that records what it is given.
 mkdir "$W/stub"
-cat >"$W/stub/docker" <<'S'
-#!/bin/sh
-printf '%s\n' "$@" >"$ARGS"
-S
-chmod +x "$W/stub/docker"
+stand_in "$W/stub/docker" "" "$record_args"
 printf 'more\n' >>a.txt
 ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
 expect "commit -a: the hook gives docker the compose file, the index git names as a path in the tree, and the hook's run" 0 $? \
@@ -924,12 +922,7 @@ expect "in a merge that left a conflict its markers are findings" 1 $? "^a.txt:1
 # The generated command is run by a shell, with a stand-in for cargo that
 # records the arguments it is given.
 mkdir "$W/stub"
-cat >"$W/stub/cargo" <<'S'
-#!/bin/sh
-printf '%s\n' "$@" >"$ARGS"
-exit 1
-S
-chmod +x "$W/stub/cargo"
+stand_in "$W/stub/cargo" "" "$record_args; exit 1"
 given() { # <argument>...: whether the Dockerfile's source stage gives cargo exactly these
 	rm -f "$W/args"
 	sed -n '/^RUN cargo install/,/^FROM/p' toolkeeper.Dockerfile | sed -e 's/^RUN //' -e '/^FROM/d' >"$W/stage.sh"
