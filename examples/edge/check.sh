@@ -2053,5 +2053,41 @@ out=$("$TK" run --manifest b.toml 2>&1)
 expect "in a rebase stopped where nothing conflicts a line of equals signs is no marker" 0 $? "^check-merge-conflict .*pass" "$out"
 git rebase --abort
 
+# Hooks.
+fresh
+git init -q --bare "$W/remote.git"
+git remote add origin "$W/remote.git"
+sed -i 's/^pre-commit = "commit"$/pre-push = "commit"/' toolkeeper.toml
+printf 'bad   \n' >b.txt
+git add -A
+git commit -q -m push
+"$TK" install-hooks >/dev/null
+out=$(git push -q origin main 2>&1)
+expect "a push runs the pre-push hook's tier over the project's files, with nothing staged, and a finding stops it" 1 $? "^b.txt: trailing whitespace$" "$out"
+"$TK" remove-hooks >/dev/null 2>&1
+expect "remove-hooks removes the pre-push hook as well" 1 "$(code test -e .git/hooks/pre-push)"
+rm -rf "$W/remote.git"
+fresh
+"$TK" install-hooks >/dev/null
+mv .git/hooks/pre-commit "$W/moved-hook"
+ln -s "$W/moved-hook" .git/hooks/pre-commit
+out=$("$TK" install-hooks 2>&1)
+expect "a symlink to a script toolkeeper wrote is not written through" 2 $? "not written by toolkeeper" "$out"
+"$TK" remove-hooks >/dev/null 2>&1
+expect "and remove-hooks leaves the symlink" 0 "$(code test -L .git/hooks/pre-commit)"
+rm -f .git/hooks/pre-commit "$W/moved-hook"
+"$TK" image >/dev/null
+"$TK" install-hooks --image >/dev/null
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+echo "$TOOLKEEPER_UID:$TOOLKEEPER_GID" >"$SEEN"
+S
+chmod +x "$W/stub/docker"
+printf 'more\n' >>a.txt
+SEEN="$W/seen" TOOLKEEPER_UID=other TOOLKEEPER_GID=other PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
+expect "the image hook gives docker the caller's user and group, whatever the environment held" 0 $? "^$(id -u):$(id -g)\$" "$(cat "$W/seen" 2>&1)"
+rm -rf "$W/stub" "$W/seen"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
