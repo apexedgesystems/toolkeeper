@@ -2311,5 +2311,34 @@ check-docstring-first||a.py|
 rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
 T
 
+# What else the catalogue says of a tool: that it needs the compile database,
+# the command of a workspace's formatter, that it takes its files in one
+# invocation, and where its version is asked.
+out=$(PATH="$CAT:$PATH" "$TK" run --tool clang-tidy 2>&1)
+expect "catalogue: clang-tidy without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+cp "$CAT/stand-in" "$CAT/cargo"
+printf '[tool.cargo-fmt]\n' >>toolkeeper.toml
+rm -f "$CAT/calls"
+PATH="$CAT:$PATH" "$TK" run --tool cargo-fmt --fix >/dev/null 2>&1
+expect "catalogue: cargo-fmt, to fix, has cargo format the workspace" 0 $? '^cargo fmt --all$' "$(cat "$CAT/calls" 2>&1)"
+for i in $(seq 9); do : >"$i.rs"; done
+rm -f "$CAT/calls"
+PATH="$CAT:$PATH" "$TK" run --tool rustfmt --jobs 2 >/dev/null 2>&1
+expect "catalogue: rustfmt is given its ten files in one invocation" 0 $? '^1$' "$(wc -l <"$CAT/calls")"
+# A syntax check's executable reports no version: its package's is asked of
+# the interpreter its script names, here a stand-in that answers.
+cat >"$CAT/interpreter" <<'S'
+#!/bin/sh
+[ "$1" = -c ] && echo 5.0.0
+exit 0
+S
+chmod +x "$CAT/interpreter"
+for name in check-toml check-xml check-yaml check-docstring-first; do
+	printf '#!%s/interpreter\n' "$CAT" >"$CAT/$name"
+	printf '[tool.%s]\nversion = "5.0.0"\n' "$name"
+done >python.toml
+out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
+expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
