@@ -629,8 +629,7 @@ tiers = ["nightly"]
 `toolkeeper image` writes `toolkeeper.Dockerfile` and
 `docker-compose.toolkeeper.yml` into `[image] dir`, a directory under the
 project root written without `.` or `..` and reached through no symlink. A
-project commits both and uses them the same way on a workstation and in CI;
-`image --check` exits 1 when either is stale.
+project commits both and uses them the same way on a workstation and in CI.
 
 - The Dockerfile installs each catalogue tool by its recipe. Python tools
   share one virtual environment. Node tools are installed in a stage on the
@@ -643,11 +642,10 @@ project commits both and uses them the same way on a workstation and in CI;
   executables copied from other images, and `python`, `node` and `rust`
   each have a `bin` of their own. The path names the four in one line,
   the same whatever the manifest holds. `bin` and the toolchain are ahead
-  of the base image's entries: toolkeeper looks `cargo` and `rustfmt` up
-  by those names alone, so the ones it runs, and the `rustc` it asks the
-  version of, are the recipe's on a base image that holds its own too.
-  The Python environment and node are behind them, so the base image's
-  `python3`, `pip` and `node` stay its own.
+  of the base image's entries, so the `cargo` and `rustfmt` toolkeeper
+  [finds by name](#files-and-results) are the recipe's on a base image
+  that holds its own too. The Python environment and node are behind
+  them, so the base image's `python3`, `pip` and `node` stay its own.
 - The distribution packages, a tool's own apt repository included, are
   installed by `/opt/toolkeeper/apt.sh`, which the image keeps.
 - `[image] packages` names distribution packages the image installs beside
@@ -729,26 +727,16 @@ docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.ym
   the copied tools load there, a `python3` for the environment and
   `libatomic1` for node. Without it the copied executables and the Rust
   toolchain run, and the Python, node and apt tools do not.
-- The path line is the tools image's own, and the image that copies the
-  directory decides where each entry sits: ahead of `${PATH}` it is found
-  before the image's own executables of the same name, behind it after
-  them. `/opt/toolkeeper/python/bin` holds the environment's `python3`
-  and `pip`, so it stays behind.
-- An image with its own Rust toolchain keeps it for its builds by moving
-  that entry behind `${PATH}`. toolkeeper then runs that image's `cargo`
-  and `rustfmt`, and `doctor` reports their version against the wanted
-  one:
-
-  ```dockerfile
-  ENV PATH="/opt/toolkeeper/bin:${PATH}:/opt/toolkeeper/rust/bin:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
-  ```
-
-- An image with its own `node` runs the node tools on it. Moving
-  `/opt/toolkeeper/node/bin` ahead of `${PATH}` runs them, and everything
-  else in the image, on the tools image's.
-- An image that runs no Rust tool leaves the toolchain behind, about
-  600 MB, with `COPY --from=tools --exclude=rust`; `doctor` then reports
-  the Rust tools as missing.
+- The path line is the tools image's own, and the copying image may move
+  an entry to the other side of `${PATH}`. With `/opt/toolkeeper/rust/bin`
+  behind, an image keeps its own Rust toolchain for its builds: toolkeeper
+  then runs that image's `cargo` and `rustfmt`, and `doctor` reports their
+  version against the wanted one. With `/opt/toolkeeper/node/bin` ahead,
+  the node tools, and everything else in the image, run on the tools
+  image's `node` and not on the image's own.
+- An image that runs no Rust tool leaves the toolchain behind with
+  `COPY --from=tools --exclude=rust`; `doctor` then reports the Rust
+  tools as missing.
 
 CI pulls the tag, and builds and pushes only when the pull finds nothing.
 `TOOLKEEPER_IMAGE` names the repository; unset, the image is local under
