@@ -2119,5 +2119,46 @@ for bad in "c\$d" 'c\d' 'c]d'; do
 	expect "cmake: a path that holds ${bad:1:1} is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
 done
 
+# The CMake fragment in a configure: the README's lines, with a local
+# checkout for the repository and this toolkeeper for the one cargo would
+# build. Stand-ins answer for two provided tools, upx at the wanted version
+# and doxygen at another, and the cache holds an earlier value for each and
+# for ccache, which the manifest does not name.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+g = "x"
+
+[tool.where]
+run   = ["sh", "-c", "echo build={build_dir}"]
+tiers = ["g"]
+
+[tool.needy]
+run   = "true"
+needs = "compile-db"
+
+[tool.trailing-whitespace]
+
+[tool.upx]
+version = "4.2"
+
+[tool.doxygen]
+version = "1.9"
+T
+{
+	printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\n'
+	awk '/^include\(FetchContent\)$/ { on = 1 } on; /^toolkeeper_init\(\)$/ { exit }' "$README"
+} >CMakeLists.txt
+mkdir pbin
+printf '#!/bin/sh\necho "upx 4.2.2"\n' >pbin/upx
+printf '#!/bin/sh\necho "doxygen 1.10.0"\n' >pbin/doxygen
+chmod +x pbin/upx pbin/doxygen
+out=$(PATH="$PWD/pbin:$PATH" cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER="$EXAMPLES/.." -DTOOLKEEPER_EXECUTABLE="$TK" \
+	-DTOOLKEEPER_UPX_EXECUTABLE=/earlier -DTOOLKEEPER_DOXYGEN_EXECUTABLE=/earlier -DTOOLKEEPER_CCACHE_EXECUTABLE=/kept 2>&1)
+expect "cmake: the README's lines configure a project, with a local checkout and a toolkeeper built already" 0 $? "toolkeeper: targets check-\* from $PWD/toolkeeper.toml" "$out"
+expect "cmake: a tool that needs the compile database brings a warning where the build exports none" 0 0 "toolkeeper: needy needs compile_commands.json" "$out"
+expect "cmake: a usable provided tool's path replaces an earlier value, an unusable one's is unset, and one the manifest does not name is left alone" 0 0 \
+	"^TOOLKEEPER_CCACHE_EXECUTABLE:[A-Z]*=/kept TOOLKEEPER_UPX_EXECUTABLE:FILEPATH=$PWD/pbin/upx \$" "$(grep '^TOOLKEEPER_[A-Z]*_EXECUTABLE' build/CMakeCache.txt | sort | tr '\n' ' ')"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
