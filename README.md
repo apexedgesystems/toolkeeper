@@ -749,6 +749,31 @@ The [examples](#examples) show a job.
   `TOOLKEEPER_<NAME>_EXECUTABLE`. With several manifests the last
   `install-hooks`, and the last fragment included, replaces the one
   before without a message. A manifest includes no other.
+- Git starts the `pre-commit` hook for `git commit` alone. A merge that
+  git commits itself, `git rebase`, `git cherry-pick`, `git revert` and
+  `git am` record their commits without it, and `git commit --amend`
+  gives the hook only what differs from the commit it replaces.
+- The hook reads the manifest of the tree being committed. On a branch
+  that holds none it stops every commit and names the missing file.
+- A check reads the working file and the commit records the index. A
+  partly staged file is refused; three other differences are not seen. A
+  clean filter, or an `eol` or `working-tree-encoding` attribute, stores
+  other bytes than the file holds: a UTF-16 working file is passed over
+  as binary. A file marked `assume-unchanged` or `skip-worktree` is not
+  reported as changed. A tool of the hook's tier that rewrites a file it
+  checks passes, and the commit records the file as it was staged.
+- `check-added-large-files` measures the working file. One that a clean
+  filter stores as a short pointer, as Git LFS does, is a finding by its
+  own size; this was run with a stand-in filter, not with Git LFS.
+- `check-merge-conflict` looks while a merge or a rebase is stopped on a
+  conflict. The markers that a `git cherry-pick`, a `git revert` or a
+  `git stash pop` in conflict leaves pass.
+- A submodule's files, and those of another repository nested in the
+  tree, are in no list: run toolkeeper in that repository. Nor is a file
+  the index holds and the working tree does not, as outside a sparse
+  checkout. A staged submodule whose own checkout is at another commit,
+  or holds modified files, is refused as a file with unstaged changes.
+- The oldest git toolkeeper has been run with is 2.34.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
   2.31 or newer.
 - The tools directory serves another image on the tools image's base
