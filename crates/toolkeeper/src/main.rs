@@ -499,6 +499,12 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             .expect("a file that was read has a parent")
             .to_path_buf(),
     };
+    // Every tool is started in the root. One that cannot be entered, a file
+    // or a directory without search permission, would make each tool
+    // unusable with the system's reason, where no tool is at fault.
+    if let Err(e) = root.join(".").metadata() {
+        return Err(format!("--root {}: {e}", root.display()));
+    }
     // A git hook runs the tier the manifest gives it; the commit hook reads
     // only what is being committed.
     let tier = match &o.hook {

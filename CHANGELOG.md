@@ -136,6 +136,9 @@ entry that begins with **Breaking:**.
 - `toolkeeper run` where the system grants no further thread, as under a
   container's process limit, runs the tools on the threads it has; it
   ended with a panic and exit 101.
+- A `--root` that is a file, or a directory without search permission, is
+  refused by name before any tool starts; a run of whole-project tools
+  called each one unusable with the system's reason.
 - `--help` or `-h` after a command, anywhere ahead of a `--`, prints the
   usage text; it was refused as an unknown option. An option ahead of the
   command is told that the command comes first.

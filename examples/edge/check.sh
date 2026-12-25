@@ -938,6 +938,15 @@ out=$(cd "$W" && "$TK" run --manifest repo/m4.toml --build-dir repo/build --tool
 expect "--build-dir is taken from where toolkeeper starts, in the check and the run" 0 $? "pass" "$out"
 out=$(cd "$W" && "$TK" run --manifest repo/m4.toml --tool local 2>&1)
 expect "a project command ./x is found from the project root" 0 $? "pass" "$out"
+# Every tool starts in the root, so a root that cannot be entered is refused
+# before a tool is called unusable for it: a file, and a closed directory.
+out=$("$TK" run --manifest m4.toml --tool local --root local.sh 2>&1)
+expect "--root that names a file is refused, and no tool is blamed" 2 $? "^toolkeeper: --root $PWD/local.sh: Not a directory" "$out"
+mkdir closed
+chmod 000 closed
+out=$("$TK" run --manifest m4.toml --tool local --root closed 2>&1)
+expect "so is a directory without search permission" 2 $? "^toolkeeper: --root $PWD/closed: Permission denied" "$out"
+rmdir closed
 # One name, two files: version 1.0 where toolkeeper is started, 2.0 in the
 # project root, where the tool runs.
 printf '[tiers]\ng = "x"\n[tool.pathtool]\nrun = "pathtool"\nversion = "1.0"\ntiers = ["g"]\n' >m9.toml
