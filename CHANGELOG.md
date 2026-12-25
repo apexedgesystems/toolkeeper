@@ -54,15 +54,15 @@ entry that begins with **Breaking:**.
   catalogue's; it took them before. Give the tool its own `files`. A name
   added to the catalogue therefore changes no command of a manifest that
   already used it.
+- **Breaking:** the generated Dockerfile ends with `USER 1000:1000`, so the
+  image runs as an ordinary user where no user is named. An image built
+  `FROM` it writes `USER root` before it installs anything.
 - The built-in checks ask git less at a commit: with the seven in the hook
   tier and one file staged, a repository of 100,000 files took 0.25 s
   before and takes 0.14 s.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
-- **Breaking:** the generated Dockerfile ends with `USER 1000:1000`, so the
-  image runs as an ordinary user where no user is named. An image built
-  `FROM` it writes `USER root` before it installs anything.
 - `toolkeeper image`: every tool that is not a distribution package is in
   `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`, and none in
   `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a
