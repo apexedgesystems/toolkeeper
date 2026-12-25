@@ -2215,5 +2215,20 @@ expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$
 expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"
 expect "the README's path line for an image that copies the tools is the tools image's own" 0 "$(code grep -F -x -q -e "$(grep '^ENV PATH=' toolkeeper.Dockerfile)" "$README")"
 
+# The compose file's service: the image under the manifest's name unless the
+# environment names another, run as the caller, the project at /work.
+expect "the compose file names the image by [image] name, or by TOOLKEEPER_IMAGE when that is set" 0 0 \
+	"^    image: \${TOOLKEEPER_IMAGE:-edge-tools}:[0-9a-f]\{16\}\$" "$(cat docker-compose.toolkeeper.yml)"
+expect "and runs its service as TOOLKEEPER_UID and TOOLKEEPER_GID" 0 0 \
+	"^    user: \"\${TOOLKEEPER_UID:-1000}:\${TOOLKEEPER_GID:-1000}\"\$" "$(cat docker-compose.toolkeeper.yml)"
+expect "and, written at the root, mounts the directory it is in" 0 0 '^      - \.:/work$' "$(cat docker-compose.toolkeeper.yml)"
+printf '\n[tiers]\nnew = "x"\n[tool.project]\nrun = "true"\ntiers = ["new"]\nargs = ["-x"]\nexclude = ["*.md"]\n' >>toolkeeper.toml
+"$TK" image --check >/dev/null 2>&1
+expect "a new tier and a project command with arguments and an exclude leave the image files, and so the tag, as they were" 0 $?
+printf '[tool.clang-format]\n[tool.clang-tidy]\n' >toolkeeper.toml
+"$TK" image >/dev/null
+expect "an LLVM tool without a version is the distribution's package, and no repository is added" 0 $? \
+	'^0 .* clang-format clang-tidy git rm ' "$(grep -c -e sources.list -e curl toolkeeper.Dockerfile) $(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
