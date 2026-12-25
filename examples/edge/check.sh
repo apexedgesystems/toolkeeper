@@ -2030,5 +2030,28 @@ git add new.txt
 out=$("$TK" run --manifest b.toml --tool forbid-new-submodules 2>&1)
 expect "a submodule already committed is not a new one, whatever else the index adds" 0 $? "^forbid-new-submodules .*pass" "$out"
 
+# A rebase stops at a conflict, and stops where nothing conflicts when a
+# command it runs fails: only the first leaves conflict markers.
+fresh
+printf '[tool.check-merge-conflict]\n' >b.toml
+printf 'Title\n=======\n' >t.txt
+git add t.txt
+git commit -q -m heading
+git checkout -q -b topic
+printf 'theirs\n' >a.txt
+git commit -q -am theirs
+git checkout -q main
+printf 'ours\n' >a.txt
+git commit -q -am ours
+git checkout -q topic
+git rebase -q main >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "in a rebase that stopped at a conflict its markers are findings" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git rebase --abort
+git rebase -q --exec false HEAD~1 >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "in a rebase stopped where nothing conflicts a line of equals signs is no marker" 0 $? "^check-merge-conflict .*pass" "$out"
+git rebase --abort
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
