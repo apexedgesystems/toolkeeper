@@ -810,6 +810,9 @@ The [examples](#examples) show a job.
 - The image tag does not name the processor. Runners of two processors
   that share one `TOOLKEEPER_IMAGE` would take each other's image under
   the same tag; give each processor a name of its own.
+- A hook gives no build directory. A tool in a hook's tier that names
+  `{build_dir}` or needs the compile database is unusable there, and the
+  hook refuses every commit or push: give such a tool a tier no hook runs.
 - A repository has one hook of each name, and one value of each
   `TOOLKEEPER_<NAME>_EXECUTABLE`. With several manifests the last
   `install-hooks`, and the last fragment included, replaces the one
