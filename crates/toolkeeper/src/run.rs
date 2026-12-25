@@ -244,35 +244,41 @@ fn run_batches(
     };
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![None; batches.len()]);
-    std::thread::scope(|s| {
-        for _ in 0..ctx.jobs.min(batches.len()) {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(batch) = batches.get(i) else { break };
-                    let out = slots.hold(|| {
-                        Command::new(bin)
-                            .args(expand(template, tool, ctx, batch))
-                            .current_dir(&ctx.root)
-                            .stdin(Stdio::null())
-                            .output()
-                    });
-                    // A passing batch's output is dropped here: only a failing
-                    // one is shown.
-                    let cell = out
-                        .map_err(|e| format!("{}: {e}", bin.display()))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                return Ok((Outcome::Pass, Vec::new()));
-                            }
-                            let mut said = o.stdout;
-                            said.extend_from_slice(&o.stderr);
-                            Ok((passed(tool, o.status, &said)?, said))
-                        });
-                    results.lock().expect("no thread panics holding it")[i] = Some(cell);
-                }
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(batch) = batches.get(i) else { break };
+            let out = slots.hold(|| {
+                Command::new(bin)
+                    .args(expand(template, tool, ctx, batch))
+                    .current_dir(&ctx.root)
+                    .stdin(Stdio::null())
+                    .output()
             });
+            // A passing batch's output is dropped here: only a failing
+            // one is shown.
+            let cell = out
+                .map_err(|e| format!("{}: {e}", bin.display()))
+                .and_then(|o| {
+                    if o.status.success() {
+                        return Ok((Outcome::Pass, Vec::new()));
+                    }
+                    let mut said = o.stdout;
+                    said.extend_from_slice(&o.stderr);
+                    Ok((passed(tool, o.status, &said)?, said))
+                });
+            results.lock().expect("no thread panics holding it")[i] = Some(cell);
         }
+    };
+    // This thread takes batches beside the ones it starts, so every batch
+    // is run when the system grants fewer threads than asked, or none.
+    std::thread::scope(|s| {
+        for _ in 1..ctx.jobs.min(batches.len()) {
+            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                break;
+            }
+        }
+        work();
     });
 
     let (mut worst, mut shown) = (Outcome::Pass, Vec::new());
@@ -671,10 +677,17 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
         for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
             let workers: Vec<_> = group
                 .iter()
-                .map(|&i| s.spawn(move || run_tool(tools[i], ctx, scope, slots)))
+                .map(|&i| {
+                    let work = move || run_tool(tools[i], ctx, scope, slots);
+                    std::thread::Builder::new().spawn_scoped(s, work)
+                })
                 .collect();
             for (&i, worker) in group.iter().zip(workers) {
-                let result = worker.join().expect("no tool's thread panics");
+                // A tool the system grants no thread runs on this one.
+                let result = match worker {
+                    Ok(worker) => worker.join().expect("no tool's thread panics"),
+                    Err(_) => run_tool(tools[i], ctx, scope, slots),
+                };
                 deliver("standard output", std::io::stdout(), &result.output);
                 done[i] = Some(result);
             }

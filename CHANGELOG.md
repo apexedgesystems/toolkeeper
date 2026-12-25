@@ -118,6 +118,9 @@ entry that begins with **Breaking:**.
   a fetched dependency is, defines nothing and says so; it read the
   top-level project's manifest, and failed the configure where that project
   had none or had called it too. Call it in the top-level project.
+- `toolkeeper run` where the system grants no further thread, as under a
+  container's process limit, runs the tools on the threads it has; it
+  ended with a panic and exit 101.
 - `apt.sh` leaves a tool's repository that the image names already as it
   is. It added the repository a second time under its own key, and apt
   then read no source at all: an image that installs its compiler from
