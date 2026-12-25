@@ -24,15 +24,15 @@ const ALL: &[&str] = &[
     "--exclude-standard",
 ];
 
-/// The index entries a commit is about to record: added, copied, modified or
-/// renamed.
+/// The index entries a commit is about to record: added, copied, modified,
+/// renamed, or changed in type, as a link that became a file is.
 const STAGED: &[&str] = &[
     "diff",
     "--cached",
     "--name-only",
     "--relative",
     "-z",
-    "--diff-filter=ACMR",
+    "--diff-filter=ACMRT",
 ];
 
 /// The most staged files git is asked about by name.

@@ -194,6 +194,16 @@ expect "nothing staged: the command runs and the file tool is skipped" 0 $? "ech
 git rm -q --cached a.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "a staged deletion is not handed to a tool" 0 $? "skipped: no matching files" "$out"
+# A link that became a file is neither added nor modified: its type changed.
+fresh
+ln -s a.txt was-link
+git add was-link
+git commit -q -m link
+rm was-link
+printf 'bad   \n' >was-link
+git add was-link
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a staged file that was a symlink is handed to the tools" 1 $? "^was-link: trailing whitespace$" "$out"
 fresh
 mkdir -p sub/deep other
 manifest sub/toolkeeper.toml

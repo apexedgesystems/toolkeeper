@@ -122,6 +122,9 @@ entry that begins with **Breaking:**.
 - `toolkeeper run --summary`: a failing tool's output that holds a code
   fence stays inside the summary's code block; a line of four backticks
   ended the block, and the lines after it were read as Markdown.
+- `toolkeeper run --staged` and the commit hook give the tools a staged
+  file that replaces a symlink or a submodule of the same name; it was
+  committed unchecked.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build

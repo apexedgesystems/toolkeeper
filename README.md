@@ -361,7 +361,8 @@ are an error for it:
 
 - The project's files are its tracked files plus untracked ones git does
   not ignore, so build output is skipped without a prune list; with
-  `--staged`, the files the index adds, copies, modifies or renames.
+  `--staged`, the files the index adds, copies, modifies or renames, and
+  those whose type it changes, as a link that became a file.
   `include` and `exclude` narrow them for every tool, and a tool's `files`
   and `exclude` choose among them by name.
 - A symlink, and a file below a symlinked directory, is in no list, so a
