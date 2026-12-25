@@ -38,6 +38,10 @@ from the host or from the [generated image](#image), and `toolkeeper
 doctor` says which are present. The [built-in checks](#catalogue) need
 nothing else.
 
+---
+
+## Quick Start
+
 The first check, in a git repository of your own:
 
 ```bash
