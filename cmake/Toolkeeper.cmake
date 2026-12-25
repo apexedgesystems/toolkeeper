@@ -2,6 +2,7 @@
 # Module: Toolkeeper
 #
 # toolkeeper_init(): give a CMake project the targets its toolkeeper.toml names.
+# toolkeeper_upx(): pack an executable the project builds with UPX.
 # ==============================================================================
 include_guard(GLOBAL)
 
@@ -78,4 +79,54 @@ function(toolkeeper_init)
     COMMAND_ERROR_IS_FATAL ANY)
   include("${_fragment}")
   message(STATUS "toolkeeper: targets ${_arg_PREFIX}* from ${_arg_MANIFEST}")
+endfunction()
+
+# ------------------------------------------------------------------------------
+# UPX
+# ------------------------------------------------------------------------------
+
+option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
+
+# toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])
+#
+# With TOOLKEEPER_UPX on, packs the executable <target> each time it is
+# linked: in place, so the packed file is the one that is run, tested and
+# installed, or into OUTPUT, which leaves the executable as linked and is
+# removed by the build's clean. With the option off, the default, only
+# <target> is checked. ARGS go to UPX ahead of the file; without them UPX
+# chooses the compression. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and
+# no other: the targets fragment sets it for a manifest that names upx, so no
+# second lookup can choose a UPX the manifest's version check refused.
+function(toolkeeper_upx _target)
+  cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
+  if(DEFINED _arg_UNPARSED_ARGUMENTS OR "OUTPUT" IN_LIST _arg_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) takes one file after OUTPUT and UPX's arguments after ARGS: ${_arg_UNPARSED_ARGUMENTS}")
+  endif()
+  get_target_property(_type "${_target}" TYPE)
+  get_target_property(_imported "${_target}" IMPORTED)
+  if(_imported OR NOT _type STREQUAL "EXECUTABLE")
+    message(FATAL_ERROR "toolkeeper: ${_target} is not an executable this project builds, so UPX does not pack it")
+  endif()
+  if(NOT TOOLKEEPER_UPX)
+    return()
+  endif()
+
+  if("${TOOLKEEPER_UPX_EXECUTABLE}" STREQUAL "")
+    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty; add [tool.upx] to toolkeeper.toml, or pass -DTOOLKEEPER_UPX_EXECUTABLE=<path> when the manifest does not name it")
+  endif()
+  # UPX writes into a directory that exists and not over a file, so the
+  # directory of OUTPUT is made and an earlier OUTPUT removed first.
+  set(_to "")
+  set(_ready "")
+  if(DEFINED _arg_OUTPUT)
+    cmake_path(ABSOLUTE_PATH _arg_OUTPUT BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    cmake_path(GET _arg_OUTPUT PARENT_PATH _dir)
+    set(_to -o "${_arg_OUTPUT}")
+    set(_ready BYPRODUCTS "${_arg_OUTPUT}" COMMAND "${CMAKE_COMMAND}" -E make_directory "${_dir}"
+               COMMAND "${CMAKE_COMMAND}" -E rm -f "${_arg_OUTPUT}")
+  endif()
+  add_custom_command(
+    TARGET "${_target}" POST_BUILD ${_ready}
+    COMMAND "${TOOLKEEPER_UPX_EXECUTABLE}" ${_arg_ARGS} ${_to} "$<TARGET_FILE:${_target}>"
+    VERBATIM)
 endfunction()

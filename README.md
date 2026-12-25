@@ -494,6 +494,43 @@ include(${CMAKE_BINARY_DIR}/toolkeeper.cmake)
 `"`, `\`, `$`, `;`, `[`, `]` or a line break, which the fragment cannot
 carry. A path with spaces is carried.
 
+The module also packs an executable with [UPX](https://upx.github.io),
+one call per target:
+
+```cmake
+add_executable(app src/main.cpp)
+toolkeeper_upx(app)
+```
+
+`toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])` does
+this when the cache option `TOOLKEEPER_UPX` is on:
+
+- Packing is off by default (`-DTOOLKEEPER_UPX=ON` turns it on): it adds to
+  every link, and a debugger finds no `main` in a packed executable. Off,
+  the call checks the target and adds nothing to the build.
+- The executable is packed in place as the last step of its link, so what
+  the build runs, tests and installs is the packed file. A build with
+  nothing to link packs nothing, and turning the option on or off links the
+  executable again.
+- With `OUTPUT <file>` the executable is left as linked and the packed
+  file is written there instead, after every link, in place of an earlier
+  one. A relative path is taken from the current binary directory, its
+  directory is made, and the build's `clean` removes the file. Nothing
+  installs it: the project does, or leaves it.
+- `ARGS` are given to UPX ahead of the file; without them UPX chooses the
+  compression. Its output is shown as it prints it. `ARGS -qq` makes that
+  one line, and UPX then gives no reason when it refuses a file that is
+  packed already.
+- UPX is the file the cache entry `TOOLKEEPER_UPX_EXECUTABLE` names, and
+  the function looks for no other. `toolkeeper_init()` sets the entry for a
+  manifest that names `[tool.upx]`, so call it first; without that entry
+  in the manifest, pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`. With packing
+  on and the entry empty, configuring fails and says both.
+- A target that is not an executable the project builds, such as a library
+  or an imported executable, is refused when configuring, with packing off
+  too. What UPX refuses fails the build with UPX's message: an executable
+  for a processor it does not pack, or a second call for one target.
+
 ### Make
 
 ```make
@@ -681,6 +718,23 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
   workstation it was measured on, Linux 6.8 now and then refused a path
   through more than 20 links that it otherwise follows. The check is then
   unusable for that run, not a finding; run it again.
+- `toolkeeper_upx()` has been run with CMake 3.24 and 3.28, UPX 4.2.2, and
+  the Makefile and Ninja generators. Called with packing on from another
+  directory than the one that creates the target, or with an alias, CMake
+  stops with `TARGET ... was not created in this directory`.
+- With a multi-configuration generator the option packs every
+  configuration, each into the one `OUTPUT` unless that holds `$<CONFIG>`;
+  an expression that names a target is refused there by CMake.
+  Turning the option off leaves an earlier `OUTPUT` where it is. One
+  deleted by hand comes back at the next link under the Makefile
+  generators; Ninja links again for it.
+- Installing a packed executable: CMake cannot rewrite the run path of
+  one, so an executable that links a shared library of the build tree is
+  installed still naming that tree, without a message;
+  `CMAKE_BUILD_WITH_INSTALL_RPATH` links it with the installed run path
+  from the start. `cmake --install --strip` prints `strip`'s refusal of
+  each packed file and installs it as packed; `-s` on the link line strips
+  before the packing.
 - Linux is the supported system, and x86_64 the only processor it has been
   run on. Nothing in it is written for one processor.
 

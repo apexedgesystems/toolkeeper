@@ -35,8 +35,9 @@ contribution follows.
 
 - Rust, at the version [rust-toolchain.toml](rust-toolchain.toml) pins.
   rustup installs it on the first `cargo` command.
-- git, Bash, Python 3 and GNU make, for the edge cases in the `build` tier,
-  run as an ordinary user and not as root.
+- git, Bash, Python 3, GNU make, and CMake 3.24 or newer with a C compiler,
+  for the edge cases in the `build` tier, run as an ordinary user and not
+  as root.
 - Docker with the compose plugin, only for the format tier and for work on
   image generation.
 
@@ -107,7 +108,8 @@ using a release depends on:
 - the JSON report, versioned by its `schema` field;
 - the names of the generated files, of the targets in the CMake and make
   fragments, and of the variables those fragments read;
-- the `toolkeeper_init()` CMake function;
+- the `toolkeeper_init()` and `toolkeeper_upx()` CMake functions and the
+  cache options they read;
 - the generated image's tools directory `/opt/toolkeeper`, with its
   `apt.sh` and the four directories its path line names, which another
   image copies, runs and names.

@@ -13,6 +13,9 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper_upx(<target>)`, a CMake function that packs an executable
+  with UPX after each link when the `TOOLKEEPER_UPX` option is on, in place
+  or into the file `OUTPUT` names.
 - `toolkeeper cmake` sets the cache variable `TOOLKEEPER_<NAME>_EXECUTABLE`
   to the path of each provided tool that is installed at the wanted version.
 - `upx`, `doxygen` and `ccache` in the catalogue as provided tools, which a

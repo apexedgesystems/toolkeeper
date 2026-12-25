@@ -1362,6 +1362,87 @@ expect "with --fix its fix arguments replace run's, after the same executable" 0
 "$TK" run --manifest keys.toml --tool y >/dev/null 2>&1
 expect "bin is the executable, in place of run's first word, and args are added to its arguments" 0 $? '^added$' "$(cat args.log 2>&1)"
 
+# --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
+# A C project that includes the module is configured and built with the
+# default generator. The stand-in marks the file it is given, or with -o a
+# copy that must not be there yet, as UPX does, and records its arguments
+# beside itself: the text of a case ends with every call made so far and
+# whether the executable holds the mark.
+P="$W/upx"
+rm -rf "$P"
+mkdir "$P"
+cd "$P" || exit 2
+cat >upx <<'S'
+#!/bin/sh
+echo "$@" >>"$0.calls"
+for file; do
+	[ "$last" = -o ] && out=$file
+	last=$file
+done
+if [ -n "$out" ]; then
+	[ ! -e "$out" ] && cp "$file" "$out" || exit 1
+	file=$out
+fi
+printf '\npacked\n' >>"$file"
+S
+chmod +x upx
+printf 'int main(void) { return 0; }\n' >app.c
+upx_project() { # <the call under test>
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+add_executable(app app.c)
+add_executable(ext IMPORTED)
+add_library(lib STATIC app.c)
+$1
+T
+}
+upx_build() { # <cmake option>...: configure and build
+	local log rc
+	log=$(cmake -S . -B build "$@" 2>&1 && cmake --build build 2>&1)
+	rc=$?
+	printf '%s\ncalls=%s packed=%s\n' "$log" "$(tr '\n' ' ' 2>/dev/null <upx.calls)" "$(grep -a -c '^packed$' build/app)"
+	return $rc
+}
+upx_project 'toolkeeper_upx(app)'
+out=$(upx_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/upx")
+expect "upx: off, the default, the executable is linked and not packed" 0 $? "^calls= packed=0$" "$out"
+out=$(upx_build -DTOOLKEEPER_UPX=ON)
+expect "upx: turned on, it is linked again and packed in place" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+out=$(upx_build)
+expect "upx: a build with nothing to link does not pack again" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+upx_project 'toolkeeper_upx(app ARGS --best --lzma)'
+rm upx.calls
+out=$(upx_build)
+expect "upx: ARGS go to UPX ahead of the file" 0 $? "^calls=--best --lzma $P/build/app  packed=1$" "$out"
+rm upx.calls
+out=$(upx_build -DTOOLKEEPER_UPX=OFF)
+expect "upx: turned off, it is linked again and left as linked" 0 $? "Linking C executable app .*calls= packed=0$" "$(printf '%s' "$out" | tr '\n' ' ')"
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)'
+: >upx.calls
+out=$(upx_build -DTOOLKEEPER_UPX=ON)
+expect "upx: OUTPUT takes the packed file, in a directory made for it, and the executable is left as linked" 0 $? \
+	"^calls=-o $P/build/packed/app.upx $P/build/app  packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+printf 'int main(void) { return 1; }\n' >app.c
+out=$(upx_build)
+expect "upx: the next link replaces the packed file" 0 $? " packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+out=$(cmake --build build --target clean 2>&1)
+expect "upx: the build's clean removes the packed file" 0 $? "^left=$" "$(printf '%s\nleft=%s' "$out" "$(ls build/packed 2>&1)")"
+upx_refused() { # <label> <reason pattern> <the call under test> [<cmake option>...]
+	local label=$1 reason=$2 out
+	upx_project "$3"
+	shift 3
+	out=$(cmake -S . -B build "$@" 2>&1)
+	expect "upx: $label" 1 $? "$reason" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
+upx_refused "a static library is refused, with packing off too" "toolkeeper: lib is not an executable this project builds" 'toolkeeper_upx(lib)'
+upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable this project builds" 'toolkeeper_upx(ext)'
+upx_refused "a word that is neither the target nor after a keyword is refused" "UPX's arguments after ARGS: --best" 'toolkeeper_upx(app --best)'
+upx_refused "OUTPUT without a file is refused, not taken as packing in place" "takes one file after OUTPUT" 'toolkeeper_upx(app OUTPUT ARGS --best)'
+upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
+	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
+
 # --- the repository this was started from ------------------------------------------
 # Started from a git hook, this script inherits the caller's repository in
 # git's environment: its index alone, or its git directory and working tree
