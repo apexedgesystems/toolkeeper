@@ -270,7 +270,18 @@ pub fn main(args: &[String]) -> Result<u8, String> {
                 if added.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
                     continue;
                 }
-                let size = size.map_err(|e| format!("{file}: {e}"))?;
+                size.map_err(|e| format!("{file}: {e}"))?;
+                // The commit records what the index holds, and a clean
+                // filter may store far less than the file: Git LFS keeps a
+                // pointer of three lines. The stored size is the one judged.
+                let stored = git::line(Path::new("."), &["cat-file", "-s", &format!(":./{name}")])?;
+                let size = stored
+                    .parse::<u64>()
+                    .map_err(|e| format!("{file}: {e}"))?
+                    .div_ceil(1024);
+                if size <= LARGE_KB {
+                    continue;
+                }
                 say(&format!(
                     "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
                 ));

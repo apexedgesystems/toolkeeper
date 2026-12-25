@@ -295,7 +295,7 @@ bytes; the others look at what git records.
 | ------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------- |
 | `trailing-whitespace`     | Spaces, tabs, vertical tabs or form feeds at the end of a line.                                | Removes them.                     |
 | `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                                                      | The more frequent; `\n` on a tie. |
-| `check-added-large-files` | A file the index adds that is over 500 KB.                                                     | None.                             |
+| `check-added-large-files` | A file the index adds that is over 500 KB as git stores it.                                    | None.                             |
 | `check-merge-conflict`    | A conflict marker at the start of a line, during a merge, a rebase, a cherry-pick or a revert. | None.                             |
 | `check-symlinks`          | An indexed link that leads nowhere.                                                            | None.                             |
 | `forbid-submodules`       | A submodule in the index.                                                                      | None.                             |
@@ -805,9 +805,6 @@ The [examples](#examples) show a job.
   as binary. A file marked `assume-unchanged` or `skip-worktree` is not
   reported as changed. A tool of the hook's tier that rewrites a file it
   checks passes, and the commit records the file as it was staged.
-- `check-added-large-files` measures the working file. One that a clean
-  filter stores as a short pointer, as Git LFS does, is a finding by its
-  own size; this was run with a stand-in filter, not with Git LFS.
 - `check-merge-conflict` passes the markers a `git stash pop` in conflict
   leaves: git keeps no record that one is under way.
 - A submodule's files, and those of another repository nested in the

@@ -1143,6 +1143,23 @@ printf 'more\n' >>big.txt
 git add big.txt
 out=$("$TK" run --manifest m7.toml --tier g --staged 2>&1)
 expect "a large file already committed and modified is not an added one" 0 $?
+# A clean filter stores less than the file holds, as Git LFS does with its
+# pointer; the stand-in here stores one word for any content.
+git config filter.pointer.clean "sh -c 'cat >/dev/null; echo pointer'"
+printf '*.held filter=pointer\n' >.gitattributes
+cp big.txt large.held
+git add .gitattributes large.held
+out=$("$TK" run --manifest m7.toml --tier g --staged 2>&1)
+expect "an added large file whose filter stores a pointer is judged as stored" 0 $? "^check-added-large-files .* 3 files .*pass" "$out"
+# The index is asked by the path from the project root, which is not the
+# repository's top here, and by a name git could read as more than a path.
+mkdir below
+cp m7.toml below/toolkeeper.toml
+cp big.txt 'below/:(top) "odd" name'
+git add below
+out=$(cd below && "$TK" run --tier g --staged 2>&1)
+expect "one stored whole is a finding, in a project below the repository's top" 1 $? '^:(top) "odd" name: 586 KB' "$out"
+git rm -q -r --cached below
 printf 'x\n' >gone.txt
 git add gone.txt
 rm gone.txt

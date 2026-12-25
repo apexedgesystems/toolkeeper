@@ -148,6 +148,9 @@ entry that begins with **Breaking:**.
 - `trailing-whitespace` and `mixed-line-ending` read a binary file's
   first 8,000 bytes and no more; a binary file larger than memory made
   both unusable.
+- `check-added-large-files` judges an added file by the size the index
+  stores, so a large file that a clean filter stores as a pointer, as Git
+  LFS does, is no finding; it was measured as the working tree holds it.
 - `check-merge-conflict` finds the markers of a cherry-pick and of a revert
   that stopped on a conflict, as it does those of a merge; they passed.
 - `toolkeeper image`: an `[image] toolkeeper_git` or `toolkeeper_rev` that
