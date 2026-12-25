@@ -1991,5 +1991,44 @@ for i in $(seq 9); do : >"$i.py"; done
 "$TK" run --manifest own.toml --tool mypy --jobs 4 >/dev/null 2>&1
 expect "and is given its files in batches, though the catalogue's tool takes them in one invocation" 0 "$(code cmp <(sort calls) <(printf '1\n4\n4\n'))"
 
+# The built-in checks.
+fresh
+printf '[tool.mixed-line-ending]\n[tool.trailing-whitespace]\n[tool.check-added-large-files]\n[tool.forbid-new-submodules]\n[tool.check-merge-conflict]\n' >b.toml
+printf 'a\r\nb\r\nc\n' >mixed.txt
+printf 'a\r\nb\r\n' >crlf.txt
+out=$("$TK" run --manifest b.toml --tool mixed-line-ending 2>&1)
+expect "mixed-line-ending: a file with both endings is a finding, a file with one is not" 1 $? \
+	'^mixed.txt: mixed line endings $' "$(printf '%s\n' "$out" | grep ': mixed' | tr '\n' ' ')"
+"$TK" run --manifest b.toml --tool mixed-line-ending --fix >/dev/null 2>&1
+expect "and its fix writes the more frequent ending" 0 "$(code cmp mixed.txt <(printf 'a\r\nb\r\nc\r\n'))"
+rm mixed.txt crlf.txt
+printf 'x  \n\0' >early.txt
+{
+	head -c 7999 /dev/zero | tr '\0' x
+	printf '\0 \n'
+} >last.txt
+{
+	head -c 8000 /dev/zero | tr '\0' x
+	printf '\0 \n'
+} >late.txt
+out=$("$TK" run --manifest b.toml --tool trailing-whitespace 2>&1)
+expect "a file with a NUL in its first 8,000 bytes is left alone; with its first NUL after them it is read as text" 1 $? \
+	'^late.txt: trailing whitespace $' "$(printf '%s\n' "$out" | grep ': trailing' | tr '\n' ' ')"
+rm early.txt last.txt late.txt
+head -c 512000 /dev/zero >at.bin
+head -c 512001 /dev/zero >over.bin
+git add at.bin over.bin
+out=$("$TK" run --manifest b.toml --tool check-added-large-files 2>&1)
+expect "an added file of exactly 500 KB passes, and one byte more is a finding" 1 $? \
+	'^over.bin: 501 KB, over the 500 KB limit for an added file $' "$(printf '%s\n' "$out" | grep ' KB' | tr '\n' ' ')"
+git rm -q -f --cached at.bin over.bin
+rm at.bin over.bin
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),old"
+git commit -q -m submodule
+printf 'n\n' >new.txt
+git add new.txt
+out=$("$TK" run --manifest b.toml --tool forbid-new-submodules 2>&1)
+expect "a submodule already committed is not a new one, whatever else the index adds" 0 $? "^forbid-new-submodules .*pass" "$out"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
