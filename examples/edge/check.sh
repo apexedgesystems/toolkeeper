@@ -107,6 +107,7 @@ out=$("$TK" list -- x 2>&1)
 expect "-- outside run is refused" 2 $? "^toolkeeper: -- does not apply to .list.$" "$out"
 
 # --- empty selections and bad names ------------------------------------------
+fresh
 out=$("$TK" run --tier empty 2>&1)
 expect "a tier with no tools does not pass" 2 $? "no tools are selected" "$out"
 out=$("$TK" run --tier nosuch 2>&1)
