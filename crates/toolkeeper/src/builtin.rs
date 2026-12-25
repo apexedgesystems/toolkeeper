@@ -231,22 +231,29 @@ pub fn main(args: &[String]) -> Result<u8, String> {
         ),
         "mixed-line-ending" => text(with_one_line_ending, "mixed line endings", fix, files),
         "check-added-large-files" => {
-            let added = staged_added()?;
+            // git is asked what the index adds once, and only when a file is
+            // over the limit or cannot be measured: most runs have neither.
+            let mut added = None;
             let mut code = 0;
             for file in files {
+                let size = std::fs::metadata(file).map(|meta| meta.len().div_ceil(1024));
+                if size.as_ref().is_ok_and(|&kb| kb <= LARGE_KB) {
+                    continue;
+                }
+                let added = match &added {
+                    Some(added) => added,
+                    None => added.insert(staged_added()?),
+                };
                 // git names a path without the `./` an operand may begin with.
                 let name = file.strip_prefix("./").unwrap_or(file);
                 if added.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
                     continue;
                 }
-                let size = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
-                let size = size.len().div_ceil(1024);
-                if size > LARGE_KB {
-                    say(&format!(
-                        "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
-                    ));
-                    code = 1;
-                }
+                let size = size.map_err(|e| format!("{file}: {e}"))?;
+                say(&format!(
+                    "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
+                ));
+                code = 1;
             }
             Ok(code)
         }
