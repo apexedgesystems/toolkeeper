@@ -60,6 +60,9 @@ T
 }
 fresh() {
 	cd "$W" || exit 2
+	# A run that was stopped may have left a directory it had closed, which
+	# cannot be removed until its owner may search and write it again.
+	chmod -R u+rwx repo 2>/dev/null
 	rm -rf repo
 	if ! { mkdir repo && cd repo &&
 		git init -q -b main . &&
