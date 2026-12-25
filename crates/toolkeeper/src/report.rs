@@ -34,8 +34,8 @@ pub struct Report {
     pub secs: f64,
     pub entries: Vec<Entry>,
     /// Why the run's own output, on the terminal or in the summary file,
-    /// could not be delivered, when it could not: the first reason. The
-    /// tools' results stand as they were.
+    /// could not be delivered, when it could not, or why the run stopped:
+    /// the first reason. The tools' results stand as they were.
     pub lost: Option<String>,
 }
 

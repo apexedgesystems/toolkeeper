@@ -197,6 +197,20 @@ expect "a reason with a line break and a bar stays in its cell of the summary's 
 	'^| gone | unusable: .no such\\|program. is not installed, or not executable | 0 | [0-9.]* |$' "$(cat out/s6.md)"
 out=$("$TK" list --report x.json 2>&1)
 expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list.$" "$out"
+# A run that stops before its tools start writes both files all the same:
+# neither is left saying what an earlier run found.
+fresh
+"$TK" run --tier commit --report r.json --summary s.md >/dev/null 2>&1
+expect "a run that passes writes exit code 0" 0 $? '"exit_code": 0' "$(cat r.json)"
+printf 'good\n' >p.txt
+git add p.txt
+printf 'bad   \n' >p.txt
+out=$("$TK" run --tier commit --staged --report r.json --summary s.md 2>&1)
+expect "a second run that stops early says why, as before" 2 $? "^toolkeeper: 1 staged file(s) also have unstaged changes" "$out"
+expect "and leaves a report that says 2 and why, with no tools" 0 0 \
+	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) also have unstaged changes.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
+expect "and a summary whose last heading says so" 0 0 \
+	'^### toolkeeper: tier .commit.: stopped: 1 staged file(s) also have unstaged changes' "$(grep '^### ' s.md | tail -n 1)"
 
 # --- staged files, and a manifest below the repository top --------------------
 fresh
@@ -381,6 +395,10 @@ expect "the hook refuses the commit when a tool of its tier rewrites a staged fi
 git checkout -q p.txt
 out=$("$TK" run --tier commit --staged 2>&1)
 expect "and so does a run of the staged files, as a command that stopped" 2 $? "staged file(s) were changed by a tool during the run.*: p.txt" "$out"
+git checkout -q p.txt
+"$TK" run --tier commit --staged --report "$W/rw.json" >/dev/null 2>&1
+expect "whose report says 2 and why, beside the result of the tool that ran" 2 $? \
+	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) were changed by a tool during the run.*"name": "rewrite", "result": "pass"' "$(tr -s '\n ' ' ' <"$W/rw.json")"
 git add p.txt
 out=$(git commit -m staged-again 2>&1)
 expect "staged as the message says, the commit goes through: the tool writes the files again and changes nothing in them" 0 $? "^rewrite .* 1 files .*pass" "$out"

@@ -402,7 +402,6 @@ fn run_tools(
     // has written a file it was given to check. A fixing run writes the
     // working copy and is restaged by the caller, so it goes ahead.
     let fix = o.on("--fix");
-    let staged = staged.then(|| run::staged(&root)).transpose()?;
     let same_as_staged = |root: &Path, staged: &Option<Vec<String>>, found: &str, to_do: &str| {
         // With nothing staged no file can differ, and git, given no name,
         // would compare every file of the project.
@@ -426,36 +425,51 @@ fn run_tools(
             }
         ))
     };
-    same_as_staged(
-        &root,
-        &staged,
-        "also have unstaged changes, and the checks read the working copy",
-        "Stage or stash those changes",
-    )?;
     let jobs = o
         .jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-    let ctx = run::Ctx {
+    let mut ctx = run::Ctx {
         root,
         build_dir: o.build_dir,
         fix,
-        staged,
+        staged: None,
         extra: o.extra,
         capture: o.report.is_some() || o.summary.is_some(),
         jobs,
     };
-    let mut report = run::run(project, tools, &ctx)?;
-    same_as_staged(
-        &ctx.root,
-        &ctx.staged,
-        "were changed by a tool during the run, and the commit would record them as staged",
-        "Stage them",
-    )?;
+    // A run that stops is recorded as one, with the results it reached, so
+    // that neither file is left saying what an earlier run found.
+    let mut report = report::Report {
+        code: 2,
+        secs: 0.0,
+        entries: Vec::new(),
+        lost: None,
+    };
+    let ran = (|| {
+        ctx.staged = staged.then(|| run::staged(&ctx.root)).transpose()?;
+        same_as_staged(
+            &ctx.root,
+            &ctx.staged,
+            "also have unstaged changes, and the checks read the working copy",
+            "Stage or stash those changes",
+        )?;
+        report = run::run(project, tools, &ctx)?;
+        same_as_staged(
+            &ctx.root,
+            &ctx.staged,
+            "were changed by a tool during the run, and the commit would record them as staged",
+            "Stage them",
+        )
+    })();
+    if let Err(why) = &ran {
+        report.code = 2;
+        report.lost.get_or_insert(format!("stopped: {why}"));
+    }
     let request = report::Request {
         manifest: &manifest.to_string_lossy(),
         root: &ctx.root.to_string_lossy(),
         tier,
-        staged: ctx.staged.is_some(),
+        staged,
         fix,
     };
     // The summary is written first, so that the report can say what became
@@ -470,11 +484,13 @@ fn run_tools(
         report.code = 2;
         report.lost.get_or_insert(why);
     }
-    if let Some(path) = &o.report {
+    // The reason a run stopped is the command's error, whatever became of
+    // the report.
+    let written = o.report.as_ref().map_or(Ok(()), |path| {
         write_file(path, &report.json(&request), false)
-            .map_err(|why| format!("could not write the report: {why}"))?;
-    }
-    Ok(report.code)
+            .map_err(|why| format!("could not write the report: {why}"))
+    });
+    ran.and(written).map(|()| report.code)
 }
 
 /// Paths on the command line are taken from the directory toolkeeper is

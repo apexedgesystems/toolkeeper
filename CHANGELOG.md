@@ -126,6 +126,10 @@ entry that begins with **Breaking:**.
   through the first word of that command; a command that began with
   `python3` or a shell gave that program's version, or none. Install the
   tool's executable: without it the command no longer runs.
+- `toolkeeper run --report` and `--summary`: a run that stops, as at a
+  staged file with unstaged changes, writes both files with exit code 2 and
+  the reason; the report of an earlier run stayed as it was, and could say
+  `"exit_code": 0`.
 - `toolkeeper_init()` called in a project that is built inside another, as
   a fetched dependency is, defines nothing and says so; it read the
   top-level project's manifest, and failed the configure where that project

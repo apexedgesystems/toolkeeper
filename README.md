@@ -435,6 +435,14 @@ as `head`, is no such failure.
 are written when tools have findings or are unusable too, and with either
 option a whole-project tool's output is captured as well as shown.
 
+A run that stops, as at a staged file with unstaged changes or a failure
+of git, writes both as well, so that neither is left saying what an
+earlier run found: the exit code is 2, `output_error` is `stopped:` and
+the reason, which heads the summary too, and `tools` holds the results the
+run reached, none where it stopped before its tools started. A command
+that is refused, as for an unknown option or an empty selection, writes
+neither.
+
 The summary is written first: when the report then cannot be written the
 exit code is 2, and the summary already holds the tools' results under a
 heading that does not mention that failure. A report and a summary that
