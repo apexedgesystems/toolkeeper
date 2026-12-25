@@ -44,6 +44,9 @@ entry that begins with **Breaking:**.
 
 ### Changed
 
+- **Breaking:** `toolkeeper run`: a tool whose command names `{build_dir}`
+  is `unusable` in a run without `--build-dir`; the placeholder became
+  nothing there, so `{build_dir}/x` was `/x`. Pass `--build-dir`.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.

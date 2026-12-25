@@ -201,7 +201,7 @@ tiers = ["pr"]
 
 [tool.unit-tests]                    # the project's own command
 run   = "ctest --test-dir {build_dir} --output-on-failure"
-tiers = ["pr", "nightly"]
+tiers = ["nightly"]                  # not the hook's tier: a hook gives no build directory
 
 [tool.upx]                           # provided to the build: in no tier, never run
 version = "4.2"
@@ -230,7 +230,8 @@ The keys of a `[tool.<name>]` table:
   `{files}` is where the matched files go: a tool with `files` must have it
   in its command, and a tool without `files` runs once, for the whole
   project. `args` go ahead of `{files}`, which a tool without `files` may
-  hold to say where, and else at the end.
+  hold to say where, and else at the end. A command that names
+  `{build_dir}` is unusable in a run without `--build-dir`.
 - A name in the [catalogue](#catalogue) needs only its tiers, and semgrep
   its `config` as well; any other name must give `run`. An unknown key, a
   tier not in `[tiers]`, a glob that does not parse, a `version` that is
@@ -380,13 +381,13 @@ are an error for it:
 
 Each tool of a run ends with one result:
 
-| Result     | When                                                                                                                                                                                                                                          |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pass`     | The tool exited 0.                                                                                                                                                                                                                            |
-| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                               |
-| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                   |
-| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                                          |
-| `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
+| Result     | When                                                                                                                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pass`     | The tool exited 0.                                                                                                                                                                                                                                                                                |
+| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                                                                                   |
+| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                                                                       |
+| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                                                                                              |
+| `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database, names `{build_dir}` in a run without `--build-dir`, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
 
 ### Reports
 

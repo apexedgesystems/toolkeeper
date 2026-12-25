@@ -383,6 +383,12 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
         Ok(bin) => bin,
         Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
     };
+    // With no build directory `{build_dir}` would expand to nothing, and
+    // `{build_dir}/x` to `/x`.
+    if ctx.build_dir.is_none() && template.iter().any(|a| a.contains("{build_dir}")) {
+        let why = "its command names {build_dir}: pass --build-dir".to_owned();
+        return done(Outcome::Unusable(why), 0, Vec::new());
+    }
     // A tool that takes no file list runs once with the terminal attached, so
     // a long project command shows its progress as it goes. Only a tool that
     // ran to its end can have findings: one that could not be started, one a

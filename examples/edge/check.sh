@@ -927,6 +927,16 @@ out=$("$TK" doctor --manifest m4.toml --tool db --build-dir nosuch 2>&1)
 expect "and says when it is not there, as a run would" 2 $? "^db .* NO COMPILE DB " "$out"
 out=$("$TK" run --manifest m4.toml --tool db --build-dir nosuch 2>&1)
 expect "the run with that directory is unusable too" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+printf '[tool.place]\nrun = ["test", "-d", "{build_dir}/"]\n' >place.toml
+out=$("$TK" run --manifest place.toml 2>&1)
+expect "a command that names {build_dir} is unusable without --build-dir" 2 $? "UNUSABLE: its command names {build_dir}: pass --build-dir" "$out"
+out=$("$TK" run --manifest place.toml --build-dir build 2>&1)
+expect "and runs with one" 0 $? "pass" "$out"
+printf '[tool.mend]\nrun = ["test", "-d", "."]\nfix = ["-d", "{build_dir}/"]\n' >mend.toml
+out=$("$TK" run --manifest mend.toml --fix 2>&1)
+expect "so is a fix that names it" 2 $? "UNUSABLE: its command names {build_dir}: pass --build-dir" "$out"
+out=$("$TK" run --manifest mend.toml 2>&1)
+expect "and the check of that tool, which does not, runs" 0 $? "pass" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --nosuch 2>&1)
 expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." "$out"
 
