@@ -4,7 +4,8 @@
 # bin           the executable, when it is not the entry's name.
 # version_args  arguments that print the version; `--version` when omitted.
 # check / fix   arguments after the binary. `{files}` expands to the matched
-#               files, `{build_dir}` and `{config}` to the values in use.
+#               files, `{root}`, `{build_dir}` and `{config}` to the values in
+#               use.
 #               Without `check` the tool is provided to the build and not
 #               run: the image installs it, `doctor` reports it and the
 #               CMake fragment names its path.
