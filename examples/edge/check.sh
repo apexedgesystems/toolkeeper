@@ -217,6 +217,18 @@ git add p.txt
 rm p.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "a staged file deleted from the working copy is refused" 2 $? "p.txt" "$out"
+fresh
+printf 'good\n' >':odd.txt'
+git add -A
+printf 'bad   \n' >':odd.txt'
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a name git could read as a pattern is asked about as a name, and refused when it differs" 2 $? "unstaged changes.*: :odd.txt. Stage or stash" "$out"
+fresh
+for i in $(seq 1 17); do printf 'good\n' >"p$i.txt"; done
+git add -A
+printf 'bad   \n' >p9.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "with more staged files than git is asked about by name, one that differs is refused" 2 $? "1 staged file(s) also have unstaged changes.*: p9.txt. Stage or stash" "$out"
 
 # --- commits that stage into a temporary index ---------------------------------
 fresh

@@ -35,6 +35,9 @@ const STAGED: &[&str] = &[
     "--diff-filter=ACMR",
 ];
 
+/// The most staged files git is asked about by name.
+const NAMED_FILES: usize = 16;
+
 /// The most of a whole-project tool's output kept for the report and the
 /// summary, in bytes. What it prints beyond that still reaches the terminal.
 const KEPT_BYTES: usize = 1024 * 1024;
@@ -546,7 +549,16 @@ pub fn staged(root: &Path) -> Result<Vec<String>, String> {
 /// The tools read the working copy, so for these files a check would judge
 /// content the commit does not record.
 pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, String> {
-    let unstaged = git::paths(root, &["diff", "--name-only", "--relative", "-z"])?;
+    // Given a few names, git looks at those working copies alone and not
+    // at every file of the project. Given many it is the slower way, each
+    // index entry being compared with each name, so none is given then.
+    let named: Vec<String> = match staged.len() {
+        0..=NAMED_FILES => staged.iter().map(|f| format!(":(literal){f}")).collect(),
+        _ => Vec::new(),
+    };
+    let mut diff = vec!["diff", "--name-only", "--relative", "-z", "--"];
+    diff.extend(named.iter().map(String::as_str));
+    let unstaged = git::paths(root, &diff)?;
     let both = staged.iter().filter(|f| unstaged.binary_search(f).is_ok());
     Ok(both.cloned().collect())
 }
