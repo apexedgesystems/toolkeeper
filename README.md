@@ -484,6 +484,12 @@ is built by cargo into the project's build directory at configure time, or
 `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
+Called in a project that is built inside another, as a fetched dependency
+is, `toolkeeper_init()` does nothing and says so: a build has the targets,
+and the `TOOLKEEPER_<NAME>_EXECUTABLE` values, of the project it was
+started for. `toolkeeper_upx()` and `toolkeeper_sanitizers()` act there as
+anywhere.
+
 Without FetchContent, the generated fragment can be included directly, as
 [examples/cmake_demo](examples/cmake_demo) does:
 

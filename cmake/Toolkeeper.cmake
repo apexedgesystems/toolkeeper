@@ -61,7 +61,15 @@ endfunction()
 # toolkeeper.toml beside the top-level CMakeLists.txt, and a relative one is
 # taken from the current source directory; PREFIX defaults to "check-".
 # Changing the manifest re-runs the configure step.
+#
+# In a project that is built inside another, as a dependency is, the call
+# does nothing: the targets' names are the build's, not a project's, and the
+# tools a build runs are those of the project it was started for.
 function(toolkeeper_init)
+  if(DEFINED PROJECT_IS_TOP_LEVEL AND NOT PROJECT_IS_TOP_LEVEL)
+    message(STATUS "toolkeeper: no targets for ${PROJECT_NAME}, which is not the top-level project")
+    return()
+  endif()
   cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
   if(DEFINED _arg_UNPARSED_ARGUMENTS OR DEFINED _arg_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_arg_UNPARSED_ARGUMENTS}")
@@ -114,7 +122,7 @@ function(toolkeeper_upx _target)
   endif()
 
   if("${TOOLKEEPER_UPX_EXECUTABLE}" STREQUAL "")
-    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty: toolkeeper.toml has no [tool.upx], or the doctor target says why its upx is not usable; without [tool.upx], pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>")
+    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty: the top-level project has not called toolkeeper_init(), its toolkeeper.toml has no [tool.upx], or the doctor target says why its upx is not usable; without [tool.upx], pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>")
   endif()
   # UPX writes into a directory that exists and not over a file, so the
   # directory of OUTPUT is made and an earlier OUTPUT removed first.

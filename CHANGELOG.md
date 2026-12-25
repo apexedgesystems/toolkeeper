@@ -114,6 +114,10 @@ entry that begins with **Breaking:**.
   through the first word of that command; a command that began with
   `python3` or a shell gave that program's version, or none. Install the
   tool's executable: without it the command no longer runs.
+- `toolkeeper_init()` called in a project that is built inside another, as
+  a fetched dependency is, defines nothing and says so; it read the
+  top-level project's manifest, and failed the configure where that project
+  had none or had called it too. Call it in the top-level project.
 - `apt.sh` leaves a tool's repository that the image names already as it
   is. It added the repository a second time under its own key, and apt
   then read no source at all: an image that installs its compiler from

@@ -1750,6 +1750,16 @@ for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX'; do
 	expect "init: \`$call\` is refused when configuring" 1 $? \
 		"toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
 done
+# A project built inside another, as a dependency is: its call makes no
+# targets and reads no manifest, so the build's are the top-level project's.
+mkdir dep
+printf '[tool.inner]\nrun = "true"\n' >dep/toolkeeper.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(dep NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init()\n' "$EXAMPLES" >dep/CMakeLists.txt
+sed -i 's/^toolkeeper_init(.*/toolkeeper_init()\nadd_subdirectory(dep)/' CMakeLists.txt
+out=$(cmake -S . -B inside -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "init: called by a project inside another it does nothing, and says so" 0 $? "^-- toolkeeper: no targets for dep, which is not the top-level project$" "$out"
+out=$(cmake --build inside --target check-echo 2>&1)
+expect "and the build's targets are the top-level project's, from its manifest" 0 $? "^args:0$" "$out"
 
 # --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
 # A C project that includes the module is configured and built with the
