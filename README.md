@@ -655,6 +655,9 @@ project commits both and uses them the same way on a workstation and in CI.
   Dockerfile's last instruction is `USER 1000:1000`, an ordinary user by
   number, which the service's user replaces; an image built `FROM` the
   tools image writes `USER root` before it installs anything.
+- The service runs under docker's init (`init: true`), which passes a
+  signal on to toolkeeper: an interrupted `docker compose run` ends the
+  run, and the container and every tool in it end with toolkeeper.
 - The compose file names its project `toolkeeper`. Without a name docker
   takes the directory's, and counts the containers of a compose file of
   the project's own in that directory as this one's orphans.
@@ -845,9 +848,12 @@ The [examples](#examples) show a job.
   the tools for its language. The large-file limit and the batch size are
   not settings.
 - A tool's usage error is counted as findings.
-- No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and
-  leaves the tools it started running; an interrupt from the terminal
-  reaches them all.
+- No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and,
+  outside the [image](#image)'s service, leaves the tools it started
+  running; an interrupt from the terminal reaches them all. A signal sent
+  to the `docker` process of a `docker compose run` alone, and not to its
+  process group as a terminal's interrupt is, ends that command and
+  leaves the container running: docker 29.10 does not pass it on.
 - The installed version is the first number with a dot in what the tool
   prints when asked, a leading `v` aside. A banner that names another such
   number first is read wrong; a version of one number (`7`), one joined to

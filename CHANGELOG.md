@@ -142,6 +142,10 @@ entry that begins with **Breaking:**.
 - `--help` or `-h` after a command, anywhere ahead of a `--`, prints the
   usage text; it was refused as an unknown option. An option ahead of the
   command is told that the command comes first.
+- `toolkeeper image`: the compose service runs under docker's init, so an
+  interrupted `docker compose run` stops the run in the container; it went
+  on to its end, under `--fix` still writing the project. Run
+  `toolkeeper image` again.
 - `apt.sh` leaves a tool's repository that the image names already as it
   is. It added the repository a second time under its own key, and apt
   then read no source at all: an image that installs its compiler from

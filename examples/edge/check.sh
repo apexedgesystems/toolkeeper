@@ -2439,6 +2439,9 @@ expect "the compose file names the image by [image] name, or by TOOLKEEPER_IMAGE
 expect "and runs its service as TOOLKEEPER_UID and TOOLKEEPER_GID" 0 0 \
 	"^    user: \"\${TOOLKEEPER_UID:-1000}:\${TOOLKEEPER_GID:-1000}\"\$" "$(cat docker-compose.toolkeeper.yml)"
 expect "and, written at the root, mounts the directory it is in" 0 0 '^      - \.:/work$' "$(cat docker-compose.toolkeeper.yml)"
+# As the container's first process toolkeeper would be sent no signal it
+# has no handler for; under docker's init an interrupted run ends.
+expect "and runs it under docker's init, which passes an interrupt on" 0 0 '^    init: true$' "$(cat docker-compose.toolkeeper.yml)"
 printf '\n[tiers]\nnew = "x"\n[tool.project]\nrun = "true"\ntiers = ["new"]\nargs = ["-x"]\nexclude = ["*.md"]\n' >>toolkeeper.toml
 "$TK" image --check >/dev/null 2>&1
 expect "a new tier and a project command with arguments and an exclude leave the image files, and so the tag, as they were" 0 $?

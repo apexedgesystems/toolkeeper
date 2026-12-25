@@ -336,7 +336,10 @@ fn dockerfile(
 
 /// A compose file with one service that builds the Dockerfile beside it,
 /// mounts the project and runs toolkeeper. `mount` is the project root as
-/// seen from the compose file's directory.
+/// seen from the compose file's directory. The service runs under docker's
+/// init: as the container's first process toolkeeper would be sent no
+/// interrupt or termination signal it has no handler for, and a run that
+/// is interrupted would go on to its end.
 fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
     let name = project.image.name.as_deref().unwrap_or("toolkeeper-tools");
     format!(
@@ -351,6 +354,7 @@ fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
              build:\n      \
                context: .\n      \
                dockerfile: {DOCKERFILE}\n    \
+             init: true\n    \
              user: \"${{TOOLKEEPER_UID:-1000}}:${{TOOLKEEPER_GID:-1000}}\"\n    \
              environment:\n      \
                HOME: /tmp\n    \
