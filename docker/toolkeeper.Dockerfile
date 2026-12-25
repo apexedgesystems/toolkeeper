@@ -3,8 +3,8 @@
 # pass --build-arg TOOLKEEPER=<an image holding /toolkeeper>.
 ARG TOOLKEEPER=toolkeeper-source
 FROM rust:1.89-slim-bullseye AS toolkeeper-source
-RUN cargo install --locked --root /opt/build --git 'https://github.com/apexedgesystems/toolkeeper' --tag v0.1.0 toolkeeper \
- && mv /opt/build/bin/toolkeeper /toolkeeper
+RUN cargo install --locked --root /usr/local --git 'https://github.com/apexedgesystems/toolkeeper' --tag v0.1.0 toolkeeper \
+ && mv /usr/local/bin/toolkeeper /toolkeeper
 FROM ${TOOLKEEPER} AS toolkeeper
 FROM node:22-bookworm-slim AS node
 RUN npm install --global --prefix /opt/toolkeeper/node \

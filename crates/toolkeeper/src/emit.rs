@@ -120,8 +120,8 @@ fn source_stage(project: &Project, builder: &str) -> Result<String, String> {
          # pass --build-arg TOOLKEEPER=<an image holding /toolkeeper>.\n\
          ARG TOOLKEEPER=toolkeeper-source\n\
          FROM {builder} AS toolkeeper-source\n\
-         RUN cargo install --locked --root /opt/build --git '{git}' {at} toolkeeper \\\n \
-          && mv /opt/build/bin/toolkeeper /toolkeeper\n\
+         RUN cargo install --locked --root /usr/local --git '{git}' {at} toolkeeper \\\n \
+          && mv /usr/local/bin/toolkeeper /toolkeeper\n\
          FROM ${{TOOLKEEPER}} AS toolkeeper\n"
     ))
 }

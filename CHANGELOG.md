@@ -57,6 +57,12 @@ entry that begins with **Breaking:**.
   `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a
   here-document, which BuildKit reads.
 
+### Fixed
+
+- `toolkeeper image`: the stage that builds toolkeeper installs it into a
+  directory on the path, so the image build no longer prints cargo's
+  warning about one that is not.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

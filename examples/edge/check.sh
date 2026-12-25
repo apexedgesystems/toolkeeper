@@ -942,7 +942,7 @@ fresh
 "$TK" image >/dev/null
 version=$("$TK" --version)
 expect "the image builds toolkeeper from its repository at this version's tag" 0 "$(
-	given install --locked --root /opt/build --git https://github.com/apexedgesystems/toolkeeper --tag "v${version#toolkeeper }" toolkeeper
+	given install --locked --root /usr/local --git https://github.com/apexedgesystems/toolkeeper --tag "v${version#toolkeeper }" toolkeeper
 )"
 # What a mirror's address may hold; the shell must pass each on as written.
 # shellcheck disable=SC2016
@@ -951,7 +951,7 @@ rev_at='0123abc(d);e'
 printf "\n[image]\ntoolkeeper_git = '%s'\ntoolkeeper_rev = '%s'\n" "$git_at" "$rev_at" >>toolkeeper.toml
 "$TK" image >/dev/null
 expect "a mirror's address and a revision with punctuation reach cargo as written" 0 "$(
-	given install --locked --root /opt/build --git "$git_at" --rev "$rev_at" toolkeeper
+	given install --locked --root /usr/local --git "$git_at" --rev "$rev_at" toolkeeper
 )"
 for bad in "rev = a b" "rev = a'b" 'rev = a\\b' "git = a'b"; do
 	fresh
