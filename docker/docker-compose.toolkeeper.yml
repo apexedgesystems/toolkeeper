@@ -2,7 +2,7 @@
 # The tag is a hash of toolkeeper.Dockerfile: it changes when the image would.
 services:
   toolkeeper:
-    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:efe5dba81a8e1d80
+    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:08b3e2660dd51733
     build:
       context: .
       dockerfile: toolkeeper.Dockerfile

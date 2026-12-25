@@ -213,15 +213,14 @@ fn apt_script(project: &Project) -> Result<String, String> {
 }
 
 /// A Dockerfile that installs the manifest's tools from their catalogue
-/// recipes, all but the distribution packages under `PREFIX`, builds
-/// toolkeeper, and names the tools the catalogue has no recipe for. Each
-/// image it names is written as `pinned` returns it.
+/// recipes, all but the distribution packages under `PREFIX`, and builds
+/// toolkeeper. Each image it names is written as `pinned` returns it.
 fn dockerfile(
     project: &Project,
     mut pinned: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<String, String> {
     let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
-    let (mut layers, mut custom) = (String::new(), Vec::new());
+    let mut layers = String::new();
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
@@ -246,8 +245,7 @@ fn dockerfile(
                 }
                 rust.push(component.clone());
             }
-            Recipe::Apt { .. } | Recipe::Builtin => {}
-            Recipe::Project => custom.push(t.name.as_str()),
+            Recipe::Apt { .. } | Recipe::Builtin | Recipe::Project => {}
         }
     }
     let mut out = format!(
@@ -315,13 +313,6 @@ fn dockerfile(
         pinned(project.image.base.as_deref().unwrap_or("ubuntu:24.04"))?,
         apt_script(project)?
     );
-    if !custom.is_empty() {
-        let _ = writeln!(
-            out,
-            "# Project commands, not installed here: {}",
-            custom.join(", ")
-        );
-    }
     Ok(out)
 }
 
