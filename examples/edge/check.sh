@@ -343,6 +343,44 @@ git add -A
 printf 'bad   \n' >p9.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "with more staged files than git is asked about by name, one that differs is refused" 2 $? "1 staged file(s) also have unstaged changes.*: p9.txt. Stage or stash" "$out"
+# A tool of the hook's tier that writes a file it is given leaves the index
+# as it was: the commit would record what the tool did not leave behind.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+commit = "at commit"
+later  = "after it"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.rewrite]
+run   = ["sed", "-i", "s/old/new/", "{files}"]
+files = ["*.txt"]
+tiers = ["commit"]
+
+[tool.touch]
+run   = ["touch", "-d", "2001-01-01", "{files}"]
+files = ["*.txt"]
+tiers = ["later"]
+T
+"$TK" install-hooks >/dev/null
+printf 'old\n' >p.txt
+git add -A
+out=$(git commit -m rewritten 2>&1)
+expect "the hook refuses the commit when a tool of its tier rewrites a staged file, and names the file" 1 $? \
+	"1 staged file(s) were changed by a tool during the run.*: p.txt. Stage them, then commit again" "$out"
+git checkout -q p.txt
+out=$("$TK" run --tier commit --staged 2>&1)
+expect "and so does a run of the staged files, as a command that stopped" 2 $? "staged file(s) were changed by a tool during the run.*: p.txt" "$out"
+git add p.txt
+out=$(git commit -m staged-again 2>&1)
+expect "staged as the message says, the commit goes through: the tool writes the files again and changes nothing in them" 0 $? "^rewrite .* 1 files .*pass" "$out"
+printf 'more\n' >>p.txt
+git add p.txt
+out=$("$TK" run --tier later --staged 2>&1)
+expect "a tool that changes only a file's modification time does not stop the run" 0 $? "^touch .* 1 files .*pass" "$out"
+expect "and it did change the time" 0 0 '^2001-01-01$' "$(date -r p.txt +%F)"
 
 # --- commits that stage into a temporary index ---------------------------------
 fresh

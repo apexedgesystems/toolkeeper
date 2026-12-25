@@ -446,7 +446,10 @@ from, and fails with a message when that is gone.
   fixing: run `toolkeeper run --fix` and stage the result.
 - The tools read the working copy. When a staged file also has unstaged
   changes the hook stops and names the files: stage or stash the changes,
-  then commit again. `run --staged --fix` goes ahead, since it writes the
+  then commit again. It stops in the same way after the tools have run
+  when one of them has rewritten a staged file, as a formatter given as
+  the check does: stage the files it names, then commit again.
+  `run --staged --fix` goes ahead in both cases, since it writes the
   working copy for the caller to stage.
 - A hook script is toolkeeper's when its second line begins with the mark
   toolkeeper writes there. Any other file, or a symlink, is never
@@ -799,12 +802,11 @@ The [examples](#examples) show a job.
 - The hook reads the manifest of the tree being committed. On a branch
   that holds none it stops every commit and names the missing file.
 - A check reads the working file and the commit records the index. A
-  partly staged file is refused; three other differences are not seen. A
+  partly staged file is refused; two other differences are not seen. A
   clean filter, or an `eol` or `working-tree-encoding` attribute, stores
   other bytes than the file holds: a UTF-16 working file is passed over
   as binary. A file marked `assume-unchanged` or `skip-worktree` is not
-  reported as changed. A tool of the hook's tier that rewrites a file it
-  checks passes, and the commit records the file as it was staged.
+  reported as changed.
 - `check-merge-conflict` passes the markers a `git stash pop` in conflict
   leaves: git keeps no record that one is under way.
 - A submodule's files, and those of another repository nested in the

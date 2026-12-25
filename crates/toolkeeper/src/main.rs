@@ -383,28 +383,38 @@ fn run_tools(
     }
     // A check of the staged files reads the working copy. Where the two
     // differ it would pass or refuse content the commit does not record, so
-    // the run stops instead. A fixing run writes the working copy and is
-    // restaged by the caller, so it goes ahead.
+    // the run stops instead: before the tools run, and after them, when one
+    // has written a file it was given to check. A fixing run writes the
+    // working copy and is restaged by the caller, so it goes ahead.
     let fix = o.on("--fix");
     let staged = staged.then(|| run::staged(&root)).transpose()?;
-    if let (Some(staged), false) = (&staged, fix) {
-        let partly = run::partly_staged(&root, staged)?;
-        if !partly.is_empty() {
-            let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
-            let more = partly.len() - shown.len();
-            return Err(format!(
-                "{} staged file(s) also have unstaged changes, and the checks read the working \
-                 copy: {}{}. Stage or stash those changes, then commit again",
-                partly.len(),
-                shown.join(", "),
-                if more > 0 {
-                    format!(" and {more} more")
-                } else {
-                    String::new()
-                }
-            ));
+    let same_as_staged = |root: &Path, staged: &Option<Vec<String>>, found: &str, to_do: &str| {
+        let (Some(staged), false) = (staged, fix) else {
+            return Ok(());
+        };
+        let partly = run::partly_staged(root, staged)?;
+        if partly.is_empty() {
+            return Ok(());
         }
-    }
+        let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
+        let more = partly.len() - shown.len();
+        Err(format!(
+            "{} staged file(s) {found}: {}{}. {to_do}, then commit again",
+            partly.len(),
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ))
+    };
+    same_as_staged(
+        &root,
+        &staged,
+        "also have unstaged changes, and the checks read the working copy",
+        "Stage or stash those changes",
+    )?;
     let jobs = o
         .jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
@@ -418,6 +428,12 @@ fn run_tools(
         jobs,
     };
     let mut report = run::run(project, tools, &ctx)?;
+    same_as_staged(
+        &ctx.root,
+        &ctx.staged,
+        "were changed by a tool during the run, and the commit would record them as staged",
+        "Stage them",
+    )?;
     let request = report::Request {
         manifest: &manifest.to_string_lossy(),
         root: &ctx.root.to_string_lossy(),

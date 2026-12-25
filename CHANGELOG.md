@@ -167,6 +167,10 @@ entry that begins with **Breaking:**.
 - `toolkeeper run --staged` and the commit hook give the tools a staged
   file that replaces a symlink or a submodule of the same name; it was
   committed unchecked.
+- `toolkeeper run --staged` and the commit hook stop with exit code 2
+  when a tool has rewritten a staged file during the run, and name the
+  files to stage; the hook passed, and the commit recorded the file as it
+  was staged, without what the tool wrote.
 - `toolkeeper_init(MANIFEST <file>)`: a relative path is taken from the
   directory of the calling `CMakeLists.txt`, not from the one cmake was
   started in.
