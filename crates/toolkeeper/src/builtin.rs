@@ -291,8 +291,14 @@ pub fn main(args: &[String]) -> Result<u8, String> {
             "submodules are not allowed",
         )),
         "forbid-new-submodules" => {
+            // With nothing added no submodule is new, and the index is not
+            // read: the common commit.
             let added = staged_added()?;
-            let mut new = index_paths("160000")?;
+            let mut new = if added.is_empty() {
+                Vec::new()
+            } else {
+                index_paths("160000")?
+            };
             new.retain(|s| added.binary_search(s).is_ok());
             Ok(report(&new, "new submodules are not allowed"))
         }
