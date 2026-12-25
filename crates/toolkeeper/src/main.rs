@@ -61,6 +61,7 @@ Options:
 
 /* ----------------------------- Types ----------------------------- */
 
+#[derive(Default)]
 struct Opts {
     command: String,
     manifest: PathBuf,
@@ -105,21 +106,11 @@ fn commands_of(option: &str) -> &'static [&'static str] {
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
-    let command = args.next().ok_or("no command given")?;
     let mut o = Opts {
-        command,
+        command: args.next().ok_or("no command given")?,
         manifest: PathBuf::from("toolkeeper.toml"),
-        root: None,
-        build_dir: None,
-        tier: None,
-        tools: Vec::new(),
-        switches: Vec::new(),
-        hook: None,
-        extra: Vec::new(),
-        report: None,
-        summary: None,
-        jobs: None,
         prefix: "check-".to_owned(),
+        ..Opts::default()
     };
     while let Some(flag) = args.next() {
         let commands = commands_of(&flag);
