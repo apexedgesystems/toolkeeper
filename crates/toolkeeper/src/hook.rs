@@ -94,7 +94,8 @@ fn body(project: &Project, manifest: &Path, root: &Path, image: bool) -> Result<
            exit 1\n\
          fi\n\
          index=${{GIT_INDEX_FILE:-.git/index}}\n\
-         export TOOLKEEPER_UID=\"$(id -u)\" TOOLKEEPER_GID=\"$(id -g)\"\n\
+         TOOLKEEPER_UID=$(id -u) TOOLKEEPER_GID=$(id -g)\n\
+         export TOOLKEEPER_UID TOOLKEEPER_GID\n\
          exec docker compose --progress quiet -f {} run --rm -T \\\n  \
            -e GIT_INDEX_FILE=\"${{index#\"$PWD\"/}}\" toolkeeper run {target}",
         shell_word(&compose.to_string_lossy())

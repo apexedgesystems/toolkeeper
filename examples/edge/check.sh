@@ -280,6 +280,8 @@ printf '\n[image]\ndir = "ci"\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 out=$("$TK" install-hooks --image 2>&1)
 expect "then it is written" 0 $? "in the tools image" "$out"
+expect "it sets the caller's ids, then exports them: an export of a command's output would pass over the command's failure" 0 0 \
+	"^TOOLKEEPER_UID=\$(id -u) TOOLKEEPER_GID=\$(id -g) export TOOLKEEPER_UID TOOLKEEPER_GID\$" "$(grep TOOLKEEPER_UID .git/hooks/pre-commit | tr '\n' ' ' | sed 's/ $//')"
 # The hook is run with a stand-in for docker that records what it is given.
 mkdir "$W/stub"
 stand_in "$W/stub/docker" "" "$record_args"
