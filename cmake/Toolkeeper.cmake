@@ -58,13 +58,15 @@ endfunction()
 # Defines <prefix><tool> for each tool, <prefix><tier> for each tier, and
 # <prefix>all, <prefix>fix and <prefix>doctor, and sets the cache variable
 # TOOLKEEPER_<NAME>_EXECUTABLE for each provided tool. MANIFEST defaults to
-# toolkeeper.toml beside the top-level CMakeLists.txt; PREFIX to "check-".
+# toolkeeper.toml beside the top-level CMakeLists.txt, and a relative one is
+# taken from the current source directory; PREFIX defaults to "check-".
 # Changing the manifest re-runs the configure step.
 function(toolkeeper_init)
   cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
   if("${_arg_MANIFEST}" STREQUAL "")
     set(_arg_MANIFEST "${CMAKE_SOURCE_DIR}/toolkeeper.toml")
   endif()
+  cmake_path(ABSOLUTE_PATH _arg_MANIFEST BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   if("${_arg_PREFIX}" STREQUAL "")
     set(_arg_PREFIX "check-")
   endif()

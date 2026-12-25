@@ -1590,6 +1590,20 @@ expect "with --fix its fix arguments replace run's, after the same executable" 0
 "$TK" run --manifest keys.toml --tool y >/dev/null 2>&1
 expect "bin is the executable, in place of run's first word, and args are added to its arguments" 0 $? '^added$' "$(cat args.log 2>&1)"
 
+# --- the CMake module's toolkeeper_init() ------------------------------------------------
+# A project that includes the module, with the toolkeeper under test in
+# place of one cargo would build. It is configured from another directory
+# than its own, as a build started by an editor or a script is.
+fresh
+cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p NONE)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init(MANIFEST toolkeeper.toml PREFIX tk-)
+T
+out=$(cd "$W" && cmake -S repo -B repo/build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build repo/build --target tk-echo 2>&1)
+expect "init: a relative MANIFEST is taken from the directory of the call, and a target runs its tool" 0 $? "^args:0$" "$out"
+
 # --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
 # A C project that includes the module is configured and built with the
 # default generator. The stand-in marks the file it is given, or with -o a

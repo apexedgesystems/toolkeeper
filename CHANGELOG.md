@@ -136,6 +136,9 @@ entry that begins with **Breaking:**.
 - `toolkeeper run --staged` and the commit hook give the tools a staged
   file that replaces a symlink or a submodule of the same name; it was
   committed unchecked.
+- `toolkeeper_init(MANIFEST <file>)`: a relative path is taken from the
+  directory of the calling `CMakeLists.txt`, not from the one cmake was
+  started in.
 - `toolkeeper make`: a tool's target no longer reads `ARGS` when none is
   given, so `make --warn-undefined-variables` has nothing to report.
 - `toolkeeper image`: a `with` package or a version that holds more than a
