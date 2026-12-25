@@ -668,16 +668,17 @@ project commits both and uses them the same way on a workstation and in CI;
   tools image writes `USER root` before it installs anything.
 - `toolkeeper image --lock` also writes a lock file beside the manifest,
   under the manifest's name with the extension `lock` (`toolkeeper.lock`):
-  a line per image the Dockerfile names, with the digest its registry
-  gives that reference now. Those are the base, the images toolkeeper,
-  the node tools and the Rust toolchain are installed in, and the image
-  of each copied tool. The digests are asked through
-  `docker buildx imagetools inspect`, which pulls nothing. A project
-  commits the file, and while it is there `image` and `image --check`
-  write each reference with its digest (`ubuntu:24.04@sha256:...`) and
-  need neither docker nor a network, so a build starts from the same
-  images whatever a tag has come to name since. `image --lock` asks for
-  every digest again, which is how a base image's updates are taken.
+  a line per image the Dockerfile names, with the digest its registry gives
+  that reference now. Those are the base, the images toolkeeper, the node
+  tools and the Rust toolchain are installed in, and the image of each
+  copied tool. The digests are asked through docker, which pulls nothing;
+  for an image of several platforms the digest names the list of them. A
+  project commits the file, and while it is there `image` and
+  `image --check` write each reference with its digest
+  (`ubuntu:24.04@sha256:...`) and need neither docker nor a network, so a
+  build starts from the same images whatever a tag has come to name since.
+  `image --lock` asks for every digest again, which is how a base image's
+  updates are taken.
 - The lock file holds exactly the images the Dockerfile names. When a
   change to the manifest or to toolkeeper names another image (a copied
   tool's version, `base`, `node`) or drops one, both `image` and
@@ -693,13 +694,15 @@ project commits both and uses them the same way on a workstation and in CI;
   needs the project's build, such as clang-tidy with its compile database,
   is not served by it. A project command that needs only a shell runs there.
 - Two such tools run there once the manifest brings the rest. clippy
-  compiles the project's dependencies: without a network they must be in
-  the tree, where `cargo vendor` puts them, and a build script or a
-  procedural macro among them is linked, which takes
-  `packages = ["gcc", "libc6-dev"]`. The include-what-you-use package of
+  compiles the project's dependencies, and a build script or a procedural
+  macro among them is linked, which takes
+  `packages = ["gcc", "libc6-dev"]`. A dependency that is not in the tree,
+  where `cargo vendor` puts them, is fetched at every run, into a home
+  directory that ends with the container; without a network the run ends as
+  findings, with cargo's message. The include-what-you-use package of
   Ubuntu 24.04 brings clang and the C++ library's headers, so with
-  `packages = ["cmake", "make"]` a database configured there with
-  `clang++` serves it.
+  `packages = ["cmake", "make"]` a database configured there with `clang++`
+  serves it.
 
 A project's own image on the same base takes the tools from the tools
 image with one copy, one command and one path line:
@@ -787,33 +790,24 @@ The [examples](#examples) show a job.
 - The lock file pins images and nothing else. A tool without a version, a
   `with` package without one and every apt package are installed at
   whatever their source serves on the day of the build, and no apt, pip
-  or node package is held to a checksum. Without a lock file the images
-  are named by tag as well, and a tag can be moved. The image tag
-  therefore says "same recipe", not "same bytes"; without
-  `toolkeeper_rev` the recipe names toolkeeper by a tag, which can be
-  moved, and a `TOOLKEEPER` build argument gives a different image under
-  the same tag.
+  or node package is held to a checksum. The image tag therefore says
+  "same recipe", not "same bytes", and a `TOOLKEEPER` build argument
+  gives a different image under the same tag.
 - `image --lock` needs docker with its buildx plugin and every image in a
   registry that answers. An image that is only on the build machine, or
   a registry that refuses the request as Docker Hub does past its rate
-  limit, stops it with docker's reason, and nothing is written. For an
-  image of several platforms the digest names the list of them; a build
-  from one has been run on x86_64 only.
+  limit, stops it with docker's reason, and nothing is written.
 - An apt recipe ignores a wanted version unless the package name carries
   it; `doctor` reports the mismatch. A [provided tool](#provided-tools)'s
   recipe asks apt for a package version that begins with the wanted one
-  (`upx-ucl=4.2*`), and the image build fails where the base's release
-  carries none. The version is the release's to choose: Ubuntu 24.04 carries
-  upx 4.2.2, doxygen 1.9.8 and ccache 4.9.1. Debian 12 carries no
-  `upx-ucl` package, and versions its ccache package `4.8+really4.7.5`,
-  which a wanted `4.7` does not match.
+  (`upx-ucl=4.2*`): the version is the base release's to choose, and the
+  image build fails where it carries none. Debian 12 carries no `upx-ucl`
+  package.
 - The image's base is Debian or Ubuntu: its packages are installed with
   apt, whatever `base` names, and `image` does not check it.
 - A tool with an apt repository of its own, as clang-format and
-  clang-tidy have at a wanted version, does not install on Ubuntu 20.04:
-  that base has no `/etc/apt/keyrings`, and with it made, its apt does not
-  take the key as the script leaves it. On Debian 11 the build stops
-  sooner, its archive no longer serving the packages the script asks for.
+  clang-tidy have at a wanted version, does not install on Ubuntu 20.04
+  or Debian 11: the image build stops in `apt.sh`.
 - The image tag does not name the processor. Runners of two processors
   that share one `TOOLKEEPER_IMAGE` would take each other's image under
   the same tag; give each processor a name of its own.
@@ -822,26 +816,19 @@ The [examples](#examples) show a job.
   `install-hooks`, and the last fragment included, replaces the one
   before without a message. A manifest includes no other.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
-  2.31 or newer. CI builds and runs it on an Ubuntu 24.04 base only; a
-  Debian base (`rust:1.88-slim`) has been built and run by hand.
+  2.31 or newer.
 - The tools directory serves another image on the tools image's base
-  only. Copied from an `ubuntu:24.04` tools image into `ubuntu:22.04`,
-  `apt.sh` ran and every tool worked but the Python ones: their
-  environment holds packages for the `python3` it was built with.
+  only: the Python environment holds packages for the `python3` it was
+  built with.
 - The generated Dockerfile holds a here-document, which BuildKit reads.
-  With BuildKit switched off (`DOCKER_BUILDKIT=0`), docker 29 stops at
+  With BuildKit switched off (`DOCKER_BUILDKIT=0`) the build stops at
   that line.
 - A Rust tool's version is asked of the `rustc` beside it, run in the
   directory toolkeeper was started from. Under rustup that is the toolchain
-  a `rust-toolchain.toml` there selects. In the generated image both are
-  the image's toolchain.
-- clippy fetches a dependency that is not in the tree at every run in the
-  image, into a home directory that ends with the container; without a
-  network the run ends as findings, with cargo's message.
+  a `rust-toolchain.toml` there selects.
 - include-what-you-use passes over a file the compile database does not
   hold, with a warning that a passing run does not show. Its package
-  carries no version: Ubuntu 24.04 gives 0.21, built on clang 17, the one
-  it has been run at.
+  carries no version: Ubuntu 24.04 gives 0.21.
 - taplo's image holds the executable where the recipe looks from 0.10.0
   on; the image for 0.9.3 does not build.
 - A serial tool's files must fit one command line; when they do not, the
@@ -853,10 +840,10 @@ The [examples](#examples) show a job.
 - No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and
   leaves the tools it started running; an interrupt from the terminal
   reaches them all.
-- `check-symlinks` puts each link to the system once. On the one
-  workstation it was measured on, Linux 6.8 now and then refused a path
-  through more than 20 links that it otherwise follows. The check is then
-  unusable for that run, not a finding; run it again.
+- `check-symlinks` puts each link to the system once. Linux 6.8 has been
+  seen to refuse, now and then, a path through more than 20 links that it
+  otherwise follows. The check is then unusable for that run, not a
+  finding; run it again.
 - `toolkeeper_upx()` called with packing on from another directory than
   the one that creates the target, or with an alias, is stopped by CMake.
   With a multi-configuration generator every configuration is packed into
