@@ -13,6 +13,10 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- A tool with `files` whose command holds no `{files}` runs once, for the
+  whole project, when a file that matches is in the run, and is skipped
+  when none is: `cargo-fmt` with `files = ["*.rs"]` runs at a commit that
+  stages a Rust file. Such a manifest was refused.
 - `action.yml`, a GitHub action whose step runs the tier its `tier` input
   names in the project's tools image and writes the job summary.
 - `clippy`, `taplo` and `include-what-you-use` in the catalogue, each with

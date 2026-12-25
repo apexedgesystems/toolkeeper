@@ -129,7 +129,6 @@ bad_manifest "an unknown key of a tool is refused" "unknown field .nosuch." $'[t
 bad_manifest "a name the catalogue does not hold needs a run" "not in the catalogue of toolkeeper [0-9.]*; give it a .run." '[tool.x]'
 bad_manifest "a run that is neither a string nor a list is refused" "a string or a list of strings" $'[tool.x]\nrun = 5'
 bad_manifest "a glob that does not parse is refused, by every command" "tool .x.: error parsing glob" $'[tool.x]\nrun = "true {files}"\nfiles = ["[abc"]'
-bad_manifest "files, and no {files} in the command to take them" "tool .x. has .files., and no .{files}. in its command" $'[tool.x]\nrun = "true"\nfiles = ["*.txt"]'
 bad_manifest "with, on a tool that is neither pip nor node" "tool .cppcheck.: .with. adds packages beside a pip or node tool only" $'[tool.cppcheck]\nwith = ["extra"]'
 # A version is compared with the number a tool reports and is written into
 # the image's install commands, so it is that number and nothing a shell, a
@@ -224,6 +223,81 @@ printf 'y \n' >$'new\nline.txt'
 git add -A
 out=$("$TK" run --tool trailing-whitespace --staged 2>&1)
 expect "file names with a space and a newline are read" 1 $? "    2 files" "$out"
+
+# --- a command without {files}, run once when a file of its tool's is in the run ---
+fresh
+mkdir bin
+# Each start of a stand-in adds one line: its name and its arguments.
+starts="echo \"\${0##*/} \$*\" >>\"\$STARTS\""
+stand_in once.sh "" "$starts"
+stand_in bin/cargo "" "$starts"
+cat >trig.toml <<'T'
+[tool.once]
+run     = ["./once.sh", "whole"]
+fix     = ["mend"]
+files   = ["f*.txt"]
+exclude = ["f41.txt"]
+
+[tool.mixed]
+run   = ["./once.sh", "{files}"]
+fix   = ["mend"]
+files = ["f0*.txt"]
+
+[tool.never]
+run   = "./once.sh"
+files = ["*.nosuch"]
+
+[tool.taplo]
+run   = ["./once.sh", "own"]
+files = ["f*.txt"]
+
+[tool.cargo-fmt]
+files = ["*.rs", "Cargo.toml"]
+T
+# What a run started, as its count of starts and their lines.
+started() { # <toolkeeper arguments>...
+	rm -f "$W/starts"
+	out=$(STARTS="$W/starts" PATH="$PWD/bin:$PATH" "$TK" run --manifest trig.toml "$@" 2>&1)
+	rc=$?
+	said="$(wc -l 2>/dev/null <"$W/starts" || echo 0) $(tr '\n' ';' 2>/dev/null <"$W/starts")"
+}
+out=$("$TK" list --manifest trig.toml 2>&1)
+expect "a tool with files and no {files} in its command is taken" 0 $? "^once " "$out"
+for i in $(seq -w 41); do : >"f$i.txt"; done
+started --tool once --jobs 4
+expect "with 40 files of its own and --jobs 4 it is started once, with its command as written" 0 $rc '^1 once.sh whole;$' "$said"
+expect "and its row counts the files that match" 0 $rc "^once  *40 files .* pass$" "$out"
+out=$("$TK" files --manifest trig.toml --tool once 2>&1)
+expect "files lists them" 0 $? '^40 once	f01.txt$' "$(printf '%s\n' "$out" | wc -l) $(printf '%s\n' "$out" | head -n 1)"
+started --tool once --fix
+expect "its fix without {files} is started once too" 0 $rc '^1 once.sh mend;$' "$said"
+started --tool mixed --fix
+expect "so is a fix without {files} where the check takes the files" 0 $rc '^1 once.sh mend;$' "$said"
+started --tool taplo
+expect "a run of the manifest's own under a catalogue name is started once, as written" 0 $rc '^1 once.sh own;$' "$said"
+started --tool never
+expect "with no file of its own in the project it is skipped, and not started" 0 $rc "^0 never .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep never)"
+started --tool cargo-fmt
+expect "a catalogue tool given files is skipped while none is there" 0 $rc "^0 cargo-fmt .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep cargo-fmt)"
+: >lib.rs
+started --tool cargo-fmt
+expect "and runs for the whole project once one is" 0 $rc "^1 cargo fmt --all --check;cargo-fmt  *1 files .* pass$" "$said$(printf '%s' "$out" | grep cargo-fmt)"
+started --tool cargo-fmt --fix
+expect "to fix as well" 0 $rc '^1 cargo fmt --all;$' "$said"
+git add trig.toml f01.txt
+git commit -q -m own
+git add once.sh
+started --tool once --staged
+expect "with none of its files staged it is skipped" 0 $rc "^0 once .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep once)"
+# A link and a deletion are in no tool's list, so neither makes it run.
+ln -s f02.txt flink.txt
+git add flink.txt f41.txt
+git rm -q --cached f01.txt
+started --tool once --staged
+expect "a staged link, a staged deletion and a staged file it excludes do not make it run" 0 $rc "^0 once .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep once)"
+git add f07.txt
+started --tool once --staged
+expect "one staged file of its own does, and the command is not given its name" 0 $rc "^1 once.sh whole;once  *1 files .* pass$" "$said$(printf '%s' "$out" | grep once)"
 
 # --- staged content that differs from the working copy -------------------------
 fresh

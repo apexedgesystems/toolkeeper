@@ -174,7 +174,8 @@ pub struct Tool {
     pub tiers: Vec<String>,
     pub on_finding: OnFinding,
     /// The files the tool is given, and those among them it is not. Empty
-    /// `files`: the tool is run once, with no file list.
+    /// `files`: the tool is run once, with no file list. So is a command
+    /// without `{files}`, when a file matches.
     pub files: GlobSet,
     pub exclude: GlobSet,
     /// Arguments after the binary, with `{...}` placeholders unexpanded.
@@ -288,13 +289,8 @@ fn resolve(
     let files = entry.files.unwrap_or(def.files);
     for args in check.iter_mut().chain(fix.as_mut()) {
         let at = args.iter().position(|a| a == "{files}");
-        // Without the placeholder a tool would be started once per batch of
-        // its files and given none of them.
-        if at.is_none() && !files.is_empty() {
-            return Err(format!(
-                "tool `{name}` has `files`, and no `{{files}}` in its command to take them"
-            ));
-        }
+        // Without the placeholder they go at the end, and the command is
+        // given no file.
         let at = at.unwrap_or(args.len());
         args.splice(at..at, entry.args.iter().cloned());
         args.splice(0..0, lead.iter().cloned());

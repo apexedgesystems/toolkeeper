@@ -12,7 +12,8 @@
 #               The manifest's `args` go ahead of `{files}`, which an entry
 #               without `files` may hold to place them, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
-#               run once, with no file list.
+#               run once, with no file list. So is a command without
+#               `{files}`, when a file matches.
 # config_args   placed first when the manifest sets `config`.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for

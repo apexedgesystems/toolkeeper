@@ -111,7 +111,7 @@ impl Slots {
 /// count. The report's entry is made from it.
 struct Done {
     outcome: Outcome,
-    /// How many files the tool was given.
+    /// How many files the tool was given, or was run for.
     files: usize,
     secs: f64,
     /// What its failing batches printed.
@@ -393,10 +393,10 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     // a long project command shows its progress as it goes. Only a tool that
     // ran to its end can have findings: one that could not be started, one a
     // signal ended, or a built-in check that did not complete, is unusable.
-    let ran = if tool.files.is_empty() {
-        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
-    } else {
+    let ran = if batched(tool, ctx.fix) {
         run_batches(&bin, template, tool, ctx, slots, &matched)
+    } else {
+        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
     };
     match ran {
         Ok((outcome, output)) => done(outcome, matched.len(), output),
@@ -631,6 +631,15 @@ fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
     scope.iter().filter(given).cloned().collect()
 }
 
+/// Whether `tool` is given its files, in batches, when it checks or when it
+/// fixes: it has `files`, and that command holds `{files}`. Any other
+/// command runs once, for the whole project; `files` then say which files
+/// make it run.
+fn batched(tool: &Tool, fix: bool) -> bool {
+    let command = if fix { &tool.fix } else { &tool.check };
+    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
+}
+
 /// Run `tools` and print a summary. The report's code is the process exit
 /// code: 0 clean, 1 a failing tool had findings, 2 a tool could not be run
 /// or output could not be delivered.
@@ -643,8 +652,8 @@ fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
     let (reading, whole): (Vec<usize>, Vec<usize>) =
-        (0..tools.len()).partition(|&i| !tools[i].files.is_empty());
-    let scope = if reading.is_empty() {
+        (0..tools.len()).partition(|&i| batched(tools[i], ctx.fix));
+    let scope = if tools.iter().all(|t| t.files.is_empty()) {
         Vec::new()
     } else {
         scope(project, &ctx.root, ctx.staged.clone())?

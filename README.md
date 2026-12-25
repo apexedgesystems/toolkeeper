@@ -95,17 +95,17 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `--summary <file>` | Append the results as Markdown (optional).                                                         |
 | `-- <args>`        | Arguments added to the one tool `--tool` selects (optional).                                       |
 
-- A tool with file globs runs in parallel batches, about one per job, of at
+- A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
   that many. Only a failing batch's output is printed. A tool the catalogue
   marks `serial` (mypy, rustfmt) is given every file in one invocation.
-- When checking, the tools with file globs run at the same time and share
+- When checking, the tools given files run at the same time and share
   `--jobs` processes; their output is printed in the order of their names.
   A tool's time includes its wait for a free process, so the times do not
   add up to the `total` line. With `--fix` they run one at a time, since
   two fixers may write the same file.
-- A tool without globs then runs once with the terminal attached, one at a
-  time.
+- A tool without globs, or whose command holds no `{files}`, then runs once
+  with the terminal attached, one at a time.
 - The arguments after `--` go ahead of the tool's file list, and need
   exactly one `--tool`. A built-in check takes none.
 - A selection that names no tool (an empty tier) is an error: a gate that
@@ -216,7 +216,7 @@ The keys of a `[tool.<name>]` table:
 | `on_finding` | `fail` or `report`.                                                           | `fail`                                                                 |
 | `config`     | A config file, passed with the tool's own config flag and as `{config}`.      | None.                                                                  |
 | `args`       | Arguments added ahead of the file list.                                       | None.                                                                  |
-| `files`      | Globs of the files the tool is given.                                         | The catalogue's; none for a project tool.                              |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.      | The catalogue's; none for a project tool.                              |
 | `exclude`    | Globs of files this tool is not given.                                        | None.                                                                  |
 | `run`        | The command, executable first: a list, or one string split on whitespace.     | The catalogue's; required for any other name.                          |
 | `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.     | The catalogue's; else the tool has no fix mode.                        |
@@ -227,11 +227,12 @@ The keys of a `[tool.<name>]` table:
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
 - `{root}`, `{build_dir}` and `{config}` expand in `run`, `fix` and `args`.
-  `{files}` is where the matched files go: a tool with `files` must have it
-  in its command, and a tool without `files` runs once, for the whole
-  project. `args` go ahead of `{files}`, which a tool without `files` may
-  hold to say where, and else at the end. A command that names
-  `{build_dir}` is unusable in a run without `--build-dir`.
+  `{files}` is where the matched files go. A command without it, and every
+  command of a tool without `files`, runs once, for the whole project;
+  [Files and results](#files-and-results) says when. `args` go ahead of
+  `{files}`, which a tool without `files` may hold to say where, and else
+  at the end. A command that names `{build_dir}` is unusable in a run
+  without `--build-dir`.
 - A name in the [catalogue](#catalogue) needs only its tiers, and semgrep
   its `config` as well; any other name must give `run`. An unknown key, a
   tier not in `[tiers]`, a glob that does not parse, a `version` that is
@@ -366,6 +367,20 @@ are an error for it:
   those whose type it changes, as a link that became a file.
   `include` and `exclude` narrow them for every tool, and a tool's `files`
   and `exclude` choose among them by name.
+- A command without `{files}` is given no file and runs once, in the
+  project root. Where its tool has `files` it runs when at least one of
+  them is in the run, which under `--staged` and at a commit is a staged
+  one, and is `skipped` when none is; its row counts them and
+  `toolkeeper files` lists them. A tool's `run` and `fix` are each read
+  alone, so one may take the files and the other not. A catalogue tool
+  that reads the whole project takes `files` for this:
+
+  ```toml
+  [tool.cargo-fmt]
+  files = ["*.rs", "Cargo.toml"]       # at a commit: only when one is staged
+  tiers = ["commit"]
+  ```
+
 - A symlink, and a file below a symlinked directory, is in no list, so a
   fix never writes through one.
 - A file whose name begins with `-` is passed as `./<name>`, so no tool
