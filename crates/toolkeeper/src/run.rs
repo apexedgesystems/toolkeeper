@@ -6,7 +6,7 @@ use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock, mpsc};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::git;
@@ -590,23 +590,18 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
 
     let mut done: Vec<Option<Done>> = tools.iter().map(|_| None).collect();
     std::thread::scope(|s| {
-        let (tx, rx) = mpsc::channel();
-        for &i in &reading {
-            let (tx, scope, slots) = (tx.clone(), &*scope, &slots);
-            let worker = s.spawn(move || {
-                let _ = tx.send((i, run_tool(tools[i], ctx, scope, slots)));
-            });
-            if ctx.fix {
-                let _ = worker.join();
-            }
-        }
-        drop(tx);
-        let mut shown = 0;
-        for (i, result) in rx {
-            done[i] = Some(result);
-            while let Some(Some(next)) = reading.get(shown).map(|&j| &done[j]) {
-                deliver("standard output", std::io::stdout(), &next.output);
-                shown += 1;
+        let (scope, slots) = (&*scope, &slots);
+        // Fixing, a tool starts when the one before has ended. Waiting for
+        // the tools in their order shows their output in that order.
+        for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
+            let workers: Vec<_> = group
+                .iter()
+                .map(|&i| s.spawn(move || run_tool(tools[i], ctx, scope, slots)))
+                .collect();
+            for (&i, worker) in group.iter().zip(workers) {
+                let result = worker.join().expect("no tool's thread panics");
+                deliver("standard output", std::io::stdout(), &result.output);
+                done[i] = Some(result);
             }
         }
     });
