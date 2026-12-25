@@ -650,6 +650,7 @@ expect "a target below a directory link that leads to itself cannot be examined:
 # --- links the system follows, and those it refuses --------------------------------
 # Linux follows 40 links in one lookup, the links in the directory part of a
 # path counted with the rest. Each row is first put to the system itself.
+# `links` and `denied` are the section above's.
 maze() { # <directory links> <other links, via among them> [<last name>]: via leads to real/<last name>
 	local i prev=real
 	links
@@ -849,6 +850,7 @@ rm -r first later sel.rs
 # --- a hook and a tier ----------------------------------------------------------------
 # Each names the tier to run. The hook's tier passes and the other fails, so
 # which one ran shows in the exit status.
+fresh
 cat >m10.toml <<'T'
 [tiers]
 fast = "passes"
@@ -881,6 +883,10 @@ out=$("$TK" run --manifest m13.toml --tier g 2>&1)
 expect "a named tier leaves it out" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^tiered ') $(printf '%s' "$out" | grep -c '^untiered ')"
 
 # --- options and the commands they belong to --------------------------------------
+fresh
+mkdir build
+printf '[]\n' >build/compile_commands.json
+printf '[tiers]\ng = "x"\n[tool.db]\nrun = ["test", "-f", "{build_dir}/compile_commands.json"]\nneeds = "compile-db"\ntiers = ["g"]\n[tool.local]\nrun = "true"\ntiers = ["g"]\n' >m4.toml
 out=$("$TK" run --manifest m4.toml --tool local --check 2>&1)
 expect "an option for another command is refused" 2 $? "^toolkeeper: --check does not apply to .run.$" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --prefix x- 2>&1)
@@ -1586,6 +1592,8 @@ out=$(PATH="$PWD/pybin:$PATH" "$TK" doctor --manifest py.toml 2>&1)
 expect "a Python tool's version is asked of the interpreter its script names through env" 0 $? "found 5.0.0 .* ok " "$out"
 # The keys that choose a project tool's files, arguments, fix mode and
 # executable, and the files a project names for every tool.
+fresh
+printf 'b\n' >b.txt
 printf 'skip.txt\n' >.gitignore
 printf 's\n' >skip.txt
 printf 'c\n' >c.txt
@@ -2106,8 +2114,12 @@ expect "cmake: a tool that needs the compile database brings a warning where the
 expect "cmake: a usable provided tool's path replaces an earlier value, an unusable one's is unset, and one the manifest does not name is left alone" 0 0 \
 	"^TOOLKEEPER_CCACHE_EXECUTABLE:[A-Z]*=/kept TOOLKEEPER_UPX_EXECUTABLE:FILEPATH=$PWD/pbin/upx \$" "$(grep '^TOOLKEEPER_[A-Z]*_EXECUTABLE' build/CMakeCache.txt | sort | tr '\n' ' ')"
 
-# The targets of that configure, the manifest changed after it, and a second
+# The targets of a configure, the manifest changed after it, and a second
 # configure with another manifest and another prefix.
+fresh
+printf '[tiers]\ng = "x"\n[tool.where]\nrun = ["sh", "-c", "echo build={build_dir}"]\ntiers = ["g"]\n[tool.needy]\nrun = "true"\nneeds = "compile-db"\n[tool.trailing-whitespace]\n' >toolkeeper.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init()\n' "$EXAMPLES" >CMakeLists.txt
+cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" >/dev/null 2>&1
 out=$(cmake --build build --target check-where 2>&1)
 expect "cmake: a tool's target runs it with the build directory" 0 $? "^build=$PWD/build\$" "$out"
 out=$(cmake --build build --target check-g 2>&1)
@@ -2116,7 +2128,7 @@ printf 'bad   \n' >b.txt
 cmake --build build --target check-fix >/dev/null 2>&1
 expect "cmake: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
 printf '[tool.later]\nrun = "true"\n' >>toolkeeper.toml
-PATH="$PWD/pbin:$PATH" cmake --build build --target check-where >/dev/null 2>&1
+cmake --build build --target check-where >/dev/null 2>&1
 out=$(cmake --build build --target check-later 2>&1)
 expect "cmake: a changed manifest configures again at the next build, which then has the new tool's target" 0 $? "^later .*pass" "$out"
 mkdir cfg
@@ -2163,6 +2175,9 @@ expect "the README's path line for an image that copies the tools is the tools i
 
 # The compose file's service: the image under the manifest's name unless the
 # environment names another, run as the caller, the project at /work.
+fresh
+printf '[image]\nname = "edge-tools"\n' >toolkeeper.toml
+"$TK" image >/dev/null
 expect "the compose file names the image by [image] name, or by TOOLKEEPER_IMAGE when that is set" 0 0 \
 	"^    image: \${TOOLKEEPER_IMAGE:-edge-tools}:[0-9a-f]\{16\}\$" "$(cat docker-compose.toolkeeper.yml)"
 expect "and runs its service as TOOLKEEPER_UID and TOOLKEEPER_GID" 0 0 \
@@ -2178,6 +2193,7 @@ expect "an LLVM tool without a version is the distribution's package, and no rep
 
 # What image refuses: an empty revision, and an answer for a digest that has
 # the prefix and is too short, or is as long as one and not hexadecimal.
+fresh
 printf '[image]\ntoolkeeper_rev = ""\n' >toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "an empty toolkeeper_rev is refused" 2 $? "toolkeeper_rev takes no spaces, single quotes or backslashes" "$out"
@@ -2260,6 +2276,15 @@ T
 # What else the catalogue says of a tool: that it needs the compile database,
 # the command of a workspace's formatter, that it takes its files in one
 # invocation, and where its version is asked.
+fresh
+CAT="$W/catalogue"
+rm -rf "$CAT"
+mkdir "$CAT"
+stand_in "$CAT/stand-in" "" "echo \"\${0##*/} \$*\" >>\"$CAT/calls\""
+cp "$CAT/stand-in" "$CAT/clang-tidy"
+cp "$CAT/stand-in" "$CAT/rustfmt"
+printf '[tool.clang-tidy]\n[tool.rustfmt]\n' >toolkeeper.toml
+touch a.cpp a.rs
 out=$(PATH="$CAT:$PATH" "$TK" run --tool clang-tidy 2>&1)
 expect "catalogue: clang-tidy without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
 cp "$CAT/stand-in" "$CAT/cargo"
@@ -2283,6 +2308,7 @@ for name in check-toml check-xml check-yaml check-docstring-first; do
 	printf '#!%s/interpreter\n' "$CAT" >"$CAT/$name"
 	printf '[tool.%s]\nversion = "5.0.0"\n' "$name"
 done >python.toml
+chmod +x "$CAT"/check-*
 out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
 expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
 
