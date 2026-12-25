@@ -141,6 +141,9 @@ entry that begins with **Breaking:**.
   started in.
 - `toolkeeper make`: a tool's target no longer reads `ARGS` when none is
   given, so `make --warn-undefined-variables` has nothing to report.
+- `toolkeeper <word>` names a word that is no command as an unknown
+  command before it reads the manifest; it reported a missing manifest, or
+  an option that does not apply, instead.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build

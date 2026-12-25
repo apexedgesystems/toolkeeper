@@ -59,6 +59,20 @@ Options:
   -- <args>           run: arguments added to the one tool --tool selects
 ";
 
+/// The commands `USAGE` lists. A first word that is none of them is refused
+/// before the manifest is looked for.
+const COMMANDS: [&str; 9] = [
+    "run",
+    "list",
+    "files",
+    "doctor",
+    "cmake",
+    "make",
+    "image",
+    "install-hooks",
+    "remove-hooks",
+];
+
 /* ----------------------------- Types ----------------------------- */
 
 #[derive(Default)]
@@ -112,6 +126,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         prefix: "check-".to_owned(),
         ..Opts::default()
     };
+    if !COMMANDS.contains(&o.command.as_str()) {
+        return Err(format!("unknown command `{}`", o.command));
+    }
     while let Some(flag) = args.next() {
         let commands = commands_of(&flag);
         if !commands.is_empty() && !commands.contains(&o.command.as_str()) {
@@ -498,7 +515,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             0,
         ),
         "remove-hooks" => (hook::remove(&root)?, 0),
-        other => return Err(format!("unknown command `{other}`")),
+        other => unreachable!("`{other}` is in COMMANDS and has no arm here"),
     };
     show(&text);
     Ok(code)

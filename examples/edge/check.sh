@@ -142,6 +142,9 @@ done
 rm -f bad.toml
 out=$("$TK" nosuch 2>&1)
 expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"
+mkdir -p "$W/nomanifest"
+out=$(cd "$W/nomanifest" && "$TK" nosuch --fix 2>&1)
+expect "and where there is no manifest, and ahead of its options" 2 $? "^toolkeeper: unknown command .nosuch.$" "$out"
 out=$("$TK" run --tier 2>&1)
 expect "an option without its value says so" 2 $? "^toolkeeper: --tier needs a value$" "$out"
 
