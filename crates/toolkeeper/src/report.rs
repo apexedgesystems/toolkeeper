@@ -135,7 +135,9 @@ impl Report {
             _ => "a tool could not run",
         };
         let mut out = format!(
-            "### toolkeeper: {what}: {verdict}\n\n| Tool | Result | Files | Seconds |\n| --- | --- | --- | --- |\n"
+            "### toolkeeper: {what}: {verdict}\n\n\
+             | Tool | Result | Files | Seconds |\n\
+             | --- | --- | --- | --- |\n"
         );
         for e in &self.entries {
             let result = match &e.reason {
