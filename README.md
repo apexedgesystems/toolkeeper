@@ -102,9 +102,8 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
   two fixers may write the same file.
 - A tool without globs then runs once with the terminal attached, one at a
   time.
-- Everything after `--` is added to the selected tool's arguments, before
-  its file list. It needs exactly one `--tool`, and that tool must be the
-  whole selection. A built-in check takes none.
+- The arguments after `--` go ahead of the tool's file list, and need
+  exactly one `--tool`. A built-in check takes none.
 - A selection that names no tool (an empty tier) is an error: a gate that
   checked nothing does not pass.
 
@@ -317,9 +316,7 @@ run, which files it reads, and how the image gets it:
 
 - `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
   Its `args`, and the arguments after `--` on the command line, are cargo's
-  and go ahead of that `--`: `args = ["--locked"]`. It has no fix mode
-  here: cargo's rewrites source beyond its format, and passes what it
-  leaves.
+  and go ahead of that `--`: `args = ["--locked"]`. It has no fix mode.
 - `taplo` is the formatter, `taplo format`. A file it cannot parse is a
   finding; a key given twice is not, and is `check-toml`'s. It reads a
   `.taplo.toml` in the project root by itself; another file is named with
@@ -557,10 +554,10 @@ adds to every link, and a debugger finds no `main` in a packed executable.
 - `ARGS` go to UPX ahead of the file; without them UPX chooses the
   compression.
 - UPX is the file the cache entry `TOOLKEEPER_UPX_EXECUTABLE` names, and
-  the function looks for no other. `toolkeeper_init()` sets the entry for
-  a manifest that names `[tool.upx]`, so call it first; without that,
-  pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`. With packing on and the entry
-  empty, configuring fails.
+  the function looks for no other. The fragment sets that entry for a
+  [provided](#provided-tools) `[tool.upx]`, so call `toolkeeper_init()`
+  first; without `[tool.upx]`, pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`.
+  With packing on and the entry empty, configuring fails.
 - A target that is not an executable the project builds is refused when
   configuring, with packing off too. What UPX refuses fails the build with
   UPX's message.
