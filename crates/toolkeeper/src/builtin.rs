@@ -114,15 +114,19 @@ fn text(
 
 /// The paths the index holds with file mode `mode`, in path order: `120000`
 /// is a symlink, `160000` a submodule. A path in conflict is in the index
-/// once per side and is listed once.
+/// once per side and is listed once. Every entry is read as text, and only
+/// those of that mode are kept and sorted: they are few, and the index may
+/// hold very many.
 fn index_paths(mode: &str) -> Result<Vec<String>, String> {
-    let mut paths: Vec<String> = git::paths(Path::new("."), &["ls-files", "-s", "-z"])?
-        .into_iter()
-        .filter_map(|entry| {
-            let (meta, path) = entry.split_once('\t')?;
-            meta.starts_with(mode).then(|| path.to_owned())
-        })
-        .collect();
+    let index = git::output(Path::new("."), &["ls-files", "-s", "-z"])?;
+    let mut paths = Vec::new();
+    for entry in index.split(|&b| b == 0) {
+        if let Some((meta, path)) = git::text(entry)?.split_once('\t')
+            && meta.starts_with(mode)
+        {
+            paths.push(path.to_owned());
+        }
+    }
     paths.sort_unstable();
     paths.dedup();
     Ok(paths)
