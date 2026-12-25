@@ -1925,5 +1925,33 @@ git merge -q other >/dev/null 2>&1
 out=$("$TK" files --tool trailing-whitespace 2>&1)
 expect "a file in conflict, which the index holds once per side, is given to a tool once" 0 $? '^1$' "$(printf '%s\n' "$out" | grep -c '	a.txt$')"
 
+# The order of a tool's files, what a path names, and where a tool runs.
+fresh
+printf 'x\n' >b.txt
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a tool's files are in the order of their paths, the tracked and the untracked together" 0 $? \
+	'^a.txt b.txt toolkeeper.toml $' "$(printf '%s\n' "$out" | cut -f 2 | tr '\n' ' ')"
+mkdir d
+printf 'x\n' >d/x.txt
+git add d/x.txt
+rm -r d
+printf 'y\n' >d
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a tracked file whose directory is now a file is absent, not an error" 0 $? '^1 0$' "$(printf '%s\n' "$out" | grep -c '	d$') $(printf '%s\n' "$out" | grep -c 'd/x.txt')"
+mkdir -p first/dtool later
+printf '#!/bin/sh\necho ran-later\n' >later/dtool
+chmod +x later/dtool
+printf '[tool.dtool]\nrun = "dtool"\n' >d.toml
+out=$(PATH="$PWD/first:$PWD/later:$PATH" "$TK" run --manifest d.toml 2>&1)
+expect "a directory of the tool's name on the path is passed over for the file after it" 0 $? '^ran-later$' "$out"
+rm -r first later
+printf 'bad   \n' >b.txt
+printf '[tool.trailing-whitespace]\n[tool.where]\nrun = "pwd"\n' >w.toml
+out=$(cd "$W" && "$TK" run --manifest repo/w.toml 2>&1)
+expect "started elsewhere, a file tool reads the root's files by their paths from it" 1 $? '^b.txt: trailing whitespace$' "$out"
+expect "and a whole-project tool runs in the root" 0 0 "^$PWD\$" "$out"
+out=$(cd "$W" && "$TK" run --manifest repo/w.toml --tool where --summary repo/s.md 2>&1)
+expect "with its output kept for a summary as well" 0 $? "^$PWD\$" "$out"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
