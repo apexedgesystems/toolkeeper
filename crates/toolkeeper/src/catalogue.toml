@@ -5,6 +5,9 @@
 # version_args  arguments that print the version; `--version` when omitted.
 # check / fix   arguments after the binary. `{files}` expands to the matched
 #               files, `{build_dir}` and `{config}` to the values in use.
+#               Without `check` the tool is provided to the build and not
+#               run: the image installs it, `doctor` reports it and the
+#               CMake fragment names its path.
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list.
 # config_args   placed first when the manifest sets `config`.
@@ -19,8 +22,9 @@
 # apt / pip / npm
 #               package for the generated image. `{major}` and `{version}`
 #               expand from the manifest's version, a partial one widened
-#               (`24` to `24.*`); with no version the text from the first
-#               `{` is dropped, and the `-`, `==` or `@` before it.
+#               (`24` to `24.*`), and `{given}` is that version as written;
+#               with no version the text from the first `{` is dropped, and
+#               the `-`, `=`, `==` or `@` before it.
 # apt_key / apt_repo
 #               signing key and source line of the repository that carries
 #               the versioned apt package. `{codename}` is the base image's
@@ -230,3 +234,15 @@ check = ["builtin", "forbid-submodules"]
 builtin = true
 check = ["builtin", "forbid-new-submodules"]
 
+# --- Provided to the build: installed and located, never run ----------------
+# apt takes `=<version>*` as a package version that begins so, and fails
+# the image build where the base's release carries no such version.
+
+[upx]
+apt   = "upx-ucl={given}*"
+
+[doxygen]
+apt   = "doxygen={given}*"
+
+[ccache]
+apt   = "ccache={given}*"

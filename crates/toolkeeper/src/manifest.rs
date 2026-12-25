@@ -126,7 +126,7 @@ struct ToolDef {
     version_bin: Option<String>,
     #[serde(default)]
     files: Vec<String>,
-    check: Vec<String>,
+    check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
     #[serde(default)]
     config_args: Vec<String>,
@@ -186,7 +186,8 @@ pub struct Tool {
     pub files: Vec<String>,
     pub exclude: Vec<String>,
     /// Arguments after the binary, with `{...}` placeholders unexpanded.
-    pub check: Vec<String>,
+    /// `None` for a provided tool: the build calls it, and no run does.
+    pub check: Option<Vec<String>>,
     pub fix: Option<Vec<String>>,
     pub config: Option<String>,
     pub needs_compile_db: bool,
@@ -227,7 +228,7 @@ fn resolve(
     let (bin, mut check) = match entry.run.map(Cmd::into_args) {
         Some(mut args) if !args.is_empty() => {
             let bin = args.remove(0);
-            (entry.bin.unwrap_or(bin), args)
+            (entry.bin.unwrap_or(bin), Some(args))
         }
         Some(_) => return Err(format!("tool `{name}`: `run` is empty")),
         None if custom => {
@@ -240,6 +241,13 @@ fn resolve(
             def.check,
         ),
     };
+    // A catalogue entry without `check` is provided to the build. No run
+    // calls it, so a tier that named it would check nothing.
+    if check.is_none() && !entry.tiers.is_empty() {
+        return Err(format!(
+            "tool `{name}` is provided to the build, not run: it takes no `tiers`"
+        ));
+    }
     let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
 
     // Config arguments lead; the manifest's extra arguments go ahead of the
@@ -250,7 +258,7 @@ fn resolve(
         Vec::new()
     };
     let files = entry.files.unwrap_or(def.files);
-    for args in std::iter::once(&mut check).chain(fix.as_mut()) {
+    for args in check.iter_mut().chain(fix.as_mut()) {
         let at = args.iter().position(|a| a == "{files}");
         // Without the placeholder a tool would be started once per batch of
         // its files and given none of them.
@@ -450,6 +458,6 @@ mod tests {
         let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
         let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
         let project = Project::parse(&tables.join("\n")).unwrap();
-        assert_eq!(project.tools.len(), 29);
+        assert_eq!(project.tools.len(), 32);
     }
 }

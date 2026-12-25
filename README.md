@@ -15,7 +15,9 @@ described several times over: an install step in an image, a hook
 configuration, a make target, a CI job. `toolkeeper` reads one file,
 `toolkeeper.toml`, and from it runs the tools, reports whether each is
 installed at the wanted version, writes git hooks, writes CMake and make
-targets, and writes the Dockerfile for an image that holds the tools.
+targets, and writes the Dockerfile for an image that holds the tools. A
+tool the build calls and no tier runs, such as UPX, is installed and
+reported the same way, and CMake is handed its path.
 
 The version is 0.x: the manifest keys and the command line may still
 change, and every breaking change is marked in the
@@ -108,7 +110,8 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 
 ### list
 
-Prints the selected tools: version, policy, catalogue or custom, tiers.
+Prints the selected tools: version, policy, catalogue, custom or provided,
+tiers.
 
 ```text
 toolkeeper list [--tier <name>] [--tool <name>]...
@@ -168,7 +171,8 @@ toolkeeper image [--check | --lock]
 
 ### cmake
 
-Prints a [CMake](#cmake-1) fragment with a target per tool and per tier.
+Prints a [CMake](#cmake-1) fragment with a target per tool and per tier,
+and the path of each [provided tool](#provided-tools).
 
 ```text
 toolkeeper cmake [--prefix <text>]
@@ -254,6 +258,9 @@ tiers = ["pr"]
 [tool.unit-tests]                    # the project's own command
 run   = "ctest --test-dir {build_dir} --output-on-failure"
 tiers = ["pr", "nightly"]
+
+[tool.upx]                           # provided to the build: in no tier, never run
+version = "4.2"
 ```
 
 The keys of a `[tool.<name>]` table:
@@ -295,6 +302,7 @@ run, which files it reads, and how the image gets it:
 | The image installs it as                              | Tools                                                                                                                                               |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck (the distribution's package)                                                                                     |
+| An apt package, at the wanted version or not at all   | upx, doxygen, ccache: the [provided tools](#provided-tools)                                                                                         |
 | A pip package, in one virtual environment             | cmake-format, cmake-lint, black, isort, flake8, mypy; check-json, check-toml, check-xml, check-yaml and check-docstring-first from pre-commit-hooks |
 | A node package                                        | prettier, markdownlint                                                                                                                              |
 | One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks                                                                                                               |
@@ -324,6 +332,40 @@ without search permission, a path through a directory link that leads to
 itself, or a target that is there but takes more than 40 links to reach
 once the links in its directories are counted.
 
+### Provided tools
+
+upx, doxygen and ccache are in the catalogue as tools a build calls and no
+tier runs. A manifest names one with its version and without `tiers`, which
+are an error for it:
+
+- `toolkeeper image` installs it, `doctor` reports its path and version,
+  and `list` shows it as `provided`.
+- A run skips it without looking for it. It is in no tier, so that shows
+  only in a run that names none. The CMake and make fragments define no
+  target for it.
+- The CMake fragment hands the build its path in the cache variable
+  `TOOLKEEPER_<NAME>_EXECUTABLE`, `<NAME>` being the tool's name in upper
+  case with `-` written `_`: `TOOLKEEPER_UPX_EXECUTABLE`. Every directory of
+  the build reads it, so the project calls no `find_program`:
+
+  ```cmake
+  if(TOOLKEEPER_CCACHE_EXECUTABLE)
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${TOOLKEEPER_CCACHE_EXECUTABLE}")
+  endif()
+  ```
+
+- The fragment owns that variable for each provided tool the manifest
+  names. A tool that is installed, at the wanted version when one is wanted,
+  has it set to its path, in place of any earlier value. A tool that is
+  absent or at another version has it unset, and `doctor` says which. For a
+  tool the manifest does not name the fragment leaves the variable alone: a
+  value passed with `-D` stays, and so does one from a configure made while
+  the manifest named the tool.
+- `bin` names the executable, in place of the first of that name on the
+  path.
+- The make fragment carries no path. A recipe calls the tool by its name,
+  which the image has on its path.
+
 ### Files and results
 
 - The project's files are its tracked files plus untracked ones git does
@@ -351,7 +393,7 @@ Each tool of a run ends with one result:
 | `pass`     | The tool exited 0.                                                                                                                                                                                                     |
 | `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                        |
 | `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                            |
-| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode.                                                                                                |
+| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                   |
 | `unusable` | It is not installed or not executable, could not be started, reports no version or another one, lacks its compile database, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
 
 ### Reports
@@ -532,9 +574,9 @@ project commits both and uses them the same way on a workstation and in CI;
 - The image's tag is a 64-bit hash of the Dockerfile's text. Changing a
   tool, a version or a digest in the lock file changes it; changing a
   tier, an argument or an exclude does not.
-- The image holds the check tools, not compilers: a tool that needs the
-  project's build, such as clang-tidy with its compile database, is not
-  served by it. A project command that needs only a shell runs there.
+- The image holds the check and provided tools, not compilers: a tool that
+  needs the project's build, such as clang-tidy with its compile database,
+  is not served by it. A project command that needs only a shell runs there.
 
 A project's own image on the same base takes the tools from the tools
 image with one copy, one command and one path line:
@@ -608,7 +650,13 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
   image of several platforms the digest names the list of them; a build
   from one has been run on x86_64 only.
 - An apt recipe ignores a wanted version unless the package name carries
-  it; `doctor` reports the mismatch.
+  it; `doctor` reports the mismatch. A [provided tool](#provided-tools)'s
+  recipe asks apt for a package version that begins with the wanted one
+  (`upx-ucl=4.2*`), and the image build fails where the base's release
+  carries none. The version is the release's to choose: Ubuntu 24.04 carries
+  upx 4.2.2, doxygen 1.9.8 and ccache 4.9.1. Debian 12 carries no
+  `upx-ucl` package, and versions its ccache package `4.8+really4.7.5`,
+  which a wanted `4.7` does not match.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
   2.31 or newer. CI builds and runs it on an Ubuntu 24.04 base only; a
   Debian base (`rust:1.88-slim`) has been built and run by hand.

@@ -25,3 +25,6 @@ tiers = ["pr"]
 [tool.unit-tests]
 run   = "ctest --test-dir {build_dir} --output-on-failure"
 tiers = ["pr", "nightly"]
+
+# A tool the build calls and no tier runs: CMake is handed its path.
+[tool.ccache]

@@ -54,7 +54,8 @@ endfunction()
 # toolkeeper_init([MANIFEST <file>] [PREFIX <text>])
 #
 # Defines <prefix><tool> for each tool, <prefix><tier> for each tier, and
-# <prefix>all, <prefix>fix and <prefix>doctor. MANIFEST defaults to
+# <prefix>all, <prefix>fix and <prefix>doctor, and sets the cache variable
+# TOOLKEEPER_<NAME>_EXECUTABLE for each provided tool. MANIFEST defaults to
 # toolkeeper.toml beside the top-level CMakeLists.txt; PREFIX to "check-".
 # Changing the manifest re-runs the configure step.
 function(toolkeeper_init)

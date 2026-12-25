@@ -184,28 +184,6 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
     args
 }
 
-/// The usable binary for `tool`, or why it cannot be run here.
-fn usable(tool: &Tool, ctx: &Ctx) -> Result<PathBuf, String> {
-    let bin = tool
-        .locate(&ctx.root)
-        .ok_or_else(|| format!("`{}` is not installed, or not executable", tool.bin))?;
-    if let Some(wanted) = tool.version.as_deref() {
-        match tool.installed_version(&bin) {
-            Some(found) if version_ok(wanted, &found) => {}
-            Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
-            None => return Err("version unknown".to_owned()),
-        }
-    }
-    let db = ctx
-        .build_dir
-        .as_ref()
-        .map(|d| d.join("compile_commands.json"));
-    if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
-        return Err("needs compile_commands.json: pass --build-dir".to_owned());
-    }
-    Ok(bin)
-}
-
 /// Whether a tool that ran passed. A built-in check exits 0 or 1; any other
 /// end means it did not complete, which is an error of the run and not a
 /// finding, and its last line says why. Another program's exit codes are
@@ -353,10 +331,11 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done
         secs: start.elapsed().as_secs_f64(),
         output,
     };
-    let template = match (ctx.fix, &tool.fix) {
-        (false, _) => &tool.check,
-        (true, Some(fix)) => fix,
-        (true, None) => return Ok(done(Outcome::Skipped("no fix mode"), 0, Vec::new())),
+    let template = match (ctx.fix, &tool.check, &tool.fix) {
+        (_, None, _) => return Ok(done(Outcome::Skipped("provided, not run"), 0, Vec::new())),
+        (false, Some(check), _) => check,
+        (true, _, Some(fix)) => fix,
+        (true, _, None) => return Ok(done(Outcome::Skipped("no fix mode"), 0, Vec::new())),
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
@@ -370,7 +349,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done
         return Ok(done(Outcome::Skipped("no matching files"), 0, Vec::new()));
     }
     // Asking a tool its version starts a process too, so it takes a slot.
-    let bin = match slots.hold(|| usable(tool, ctx)) {
+    let bin = match slots.hold(|| usable(tool, &ctx.root, ctx.build_dir.as_deref())) {
         Ok(bin) => bin,
         Err(why) => return Ok(done(Outcome::Unusable(why), 0, Vec::new())),
     };
@@ -498,6 +477,25 @@ pub fn version_ok(wanted: &str, found: &str) -> bool {
         || found
             .strip_prefix(wanted)
             .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// The usable binary for `tool`, or why it cannot be run here.
+pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let bin = tool
+        .locate(root)
+        .ok_or_else(|| format!("`{}` is not installed, or not executable", tool.bin))?;
+    if let Some(wanted) = tool.version.as_deref() {
+        match tool.installed_version(&bin) {
+            Some(found) if version_ok(wanted, &found) => {}
+            Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
+            None => return Err("version unknown".to_owned()),
+        }
+    }
+    let db = build_dir.map(|d| d.join("compile_commands.json"));
+    if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
+        return Err("needs compile_commands.json: pass --build-dir".to_owned());
+    }
+    Ok(bin)
 }
 
 impl Tool {

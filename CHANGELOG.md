@@ -13,6 +13,12 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper cmake` sets the cache variable `TOOLKEEPER_<NAME>_EXECUTABLE`
+  to the path of each provided tool that is installed at the wanted version.
+- `upx`, `doxygen` and `ccache` in the catalogue as provided tools, which a
+  build calls and no tier runs: the image installs them at the wanted
+  version, `doctor` reports them, `list` shows them as `provided`, and `run`
+  skips them.
 - `toolkeeper image --lock`, which writes `toolkeeper.lock` with the digest
   of each image the generated Dockerfile names; while that file is there,
   `image` and `image --check` write each image with its digest and stop
@@ -24,6 +30,9 @@ entry that begins with **Breaking:**.
 
 ### Changed
 
+- **Breaking:** a manifest tool named `upx`, `doxygen` or `ccache` that
+  gives its own `run` is a catalogue tool, which the image installs. Run
+  `toolkeeper image` again, or rename the tool to keep it a project command.
 - `toolkeeper image`: every tool that is not a distribution package is in
   `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`, and none in
   `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a

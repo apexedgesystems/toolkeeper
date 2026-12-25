@@ -1017,6 +1017,65 @@ cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$("$TK" list --manifest "$EXAMPLES/cmake_demo/toolkeeper.toml" 2>&1)
 expect "the CMake example's manifest lists its tools" 0 $? "^unit-tests .* custom " "$out"
+expect "and the tool its build calls" 0 0 "^ccache .* provided " "$out"
+
+# --- tools the build calls and no tier runs -----------------------------------------
+# A catalogue tool without a check is provided: installed, located and
+# versioned like the others, and skipped by every run. Stand-ins answer for the tools on
+# a path that holds nothing else: upx at the wanted version, doxygen at
+# another, and no ccache.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+g = "x"
+
+[tool.quick]
+run   = "true"
+tiers = ["g"]
+
+[tool.upx]
+version = "4.2"
+
+[tool.ccache]
+
+[tool.doxygen]
+version = "1.9"
+T
+mkdir pbin 'p;bin'
+tool 4.2.2 pbin/upx
+tool 1.10.0 pbin/doxygen
+cp pbin/upx 'p;bin/'
+out=$("$TK" list 2>&1)
+expect "list shows a provided tool as provided, with no finding policy and no tier" 0 $? "^upx  *4.2  *-  *provided *$" "$out"
+out=$(PATH="$PWD/pbin" "$TK" doctor --tool upx --tool ccache --tool doxygen 2>&1)
+expect "doctor reports each provided tool: missing, at another version, and found" 2 $? \
+	"^ccache .* MISSING .*doxygen .*found 1.10.0 .*WRONG VERSION .*upx .*wanted 4.2 .*found 4.2.2 .* ok  *$PWD/pbin/upx$" "$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ $//')"
+rm -f r.json
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --report r.json 2>&1)
+expect "a run that names no tier runs the check and skips each provided tool, installed or not, without running it" 0 $? \
+	'^1 3 0 3$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c ' skipped: provided, not run$') $(printf '%s' "$out" | grep -c '^ran ') $(grep -c '"result": "skipped", "reason": "provided, not run"' r.json)"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tier g 2>&1)
+expect "a run of a tier does not name them" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c -e '^ran ' -e '^upx ' -e '^ccache ' -e '^doxygen ')"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
+expect "one selected by name is skipped the same, and under --fix for that reason, not for having no fix mode" 0 $? '^upx .* skipped: provided, not run$' "$out"
+out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
+expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
+PATH="$PWD/p;bin" "$TK" cmake >out 2>err
+expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
+out=$("$TK" make 2>&1)
+expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix check-doctor check-g check-quick$' "$out"
+"$TK" image >/dev/null 2>&1
+expect "the image installs each provided tool, asking apt for the wanted version" 0 $? \
+	" ca-certificates ccache doxygen=1.9\* git upx-ucl=4.2\* " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
+printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
+out=$("$TK" cmake --manifest bad.toml 2>&1)
+expect "cmake: bin names the executable a provided tool is, whatever the path holds" 0 $? "^set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" " "$out"
+printf '[tiers]\ng = "x"\n[tool.upx]\nrun = "upx -t"\ntiers = ["g"]\n' >bad.toml
+out=$("$TK" list --manifest bad.toml 2>&1)
+expect "given a run of its own, the same name is a check in a tier" 0 $? "^upx  *any  *fail  *catalogue  *g$" "$out"
+rm -r bad.toml pbin 'p;bin' out err r.json
 
 # --- the lock file of image digests -------------------------------------------------
 # The registries are asked through docker. A stand-in records what it is asked
