@@ -239,7 +239,8 @@ fn resolve(
         Some(_) => return Err(format!("tool `{name}`: `run` is empty")),
         None if custom => {
             return Err(format!(
-                "tool `{name}` is not in the catalogue; give it a `run`"
+                "tool `{name}` is not in the catalogue of toolkeeper {}; give it a `run`",
+                env!("CARGO_PKG_VERSION")
             ));
         }
         None => (

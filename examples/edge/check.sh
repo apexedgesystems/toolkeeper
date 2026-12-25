@@ -109,7 +109,7 @@ bad_manifest "a hook naming an unknown tier is refused" "not in \[tiers\]" $'[ti
 bad_manifest "a tool naming an unknown tier is refused" "tool .x. names tier .nosuch." $'[tool.x]\nrun = "true"\ntiers = ["nosuch"]'
 bad_manifest "an unknown key is refused" "unknown field .nosuch." 'nosuch = 1'
 bad_manifest "an unknown key of a tool is refused" "unknown field .nosuch." $'[tool.x]\nrun = "true"\nnosuch = 1'
-bad_manifest "a name the catalogue does not hold needs a run" "not in the catalogue; give it a .run." '[tool.x]'
+bad_manifest "a name the catalogue does not hold needs a run" "not in the catalogue of toolkeeper [0-9.]*; give it a .run." '[tool.x]'
 bad_manifest "a run that is neither a string nor a list is refused" "a string or a list of strings" $'[tool.x]\nrun = 5'
 bad_manifest "a glob that does not parse is refused, by every command" "tool .x.: error parsing glob" $'[tool.x]\nrun = "true {files}"\nfiles = ["[abc"]'
 bad_manifest "files, and no {files} in the command to take them" "tool .x. has .files., and no .{files}. in its command" $'[tool.x]\nrun = "true"\nfiles = ["*.txt"]'

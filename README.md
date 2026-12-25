@@ -807,6 +807,15 @@ The [examples](#examples) show a job.
   upx 4.2.2, doxygen 1.9.8 and ccache 4.9.1. Debian 12 carries no
   `upx-ucl` package, and versions its ccache package `4.8+really4.7.5`,
   which a wanted `4.7` does not match.
+- The image's base is Debian or Ubuntu: its packages are installed with
+  apt, whatever `base` names, and `image` does not check it.
+- The image tag does not name the processor. Runners of two processors
+  that share one `TOOLKEEPER_IMAGE` would take each other's image under
+  the same tag; give each processor a name of its own.
+- A repository has one hook of each name, and one value of each
+  `TOOLKEEPER_<NAME>_EXECUTABLE`. With several manifests the last
+  `install-hooks`, and the last fragment included, replaces the one
+  before without a message. A manifest includes no other.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
   2.31 or newer. CI builds and runs it on an Ubuntu 24.04 base only; a
   Debian base (`rust:1.88-slim`) has been built and run by hand.

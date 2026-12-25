@@ -78,6 +78,8 @@ entry that begins with **Breaking:**.
   there.
 - `toolkeeper run` with provided tools alone selected is refused; it
   exited 0 with nothing checked.
+- A tool name the catalogue does not hold is reported with the version of
+  the toolkeeper that was asked, since a newer one may hold it.
 - `toolkeeper image`: the stage that builds toolkeeper installs it into a
   directory on the path, so the image build no longer prints cargo's
   warning about one that is not.
