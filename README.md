@@ -266,6 +266,10 @@ run, which files it reads, and how the image gets it:
   finding; a key given twice is not, and is `check-toml`'s. It reads a
   `.taplo.toml` in the project root by itself; another file is named with
   `args = ["--config", "<file>"]`.
+- `gitleaks` scans the project root as `.`, so a finding names its file
+  from the root and an allowlist path in its config is written the same
+  way: `^config\.toml$`. It reads every file there, those git ignores
+  too, such as build output and fetched dependencies.
 - `include-what-you-use` runs `iwyu_tool` on the files with the compile
   database, and with `--error`, so that a suggested change is a finding;
   `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,

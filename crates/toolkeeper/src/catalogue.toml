@@ -157,9 +157,11 @@ config_args = ["--config", "{config}"]
 image = "hadolint/hadolint:v{version}"
 image_path = "/bin/hadolint"
 
+# The root is given as `.`, where the tool runs: a finding then names its
+# file from the root, as a config's path rules are written.
 [gitleaks]
 version_args = ["version"]
-check = ["dir", "--no-banner", "--redact", "{root}"]
+check = ["dir", "--no-banner", "--redact", "."]
 config_args = ["--config", "{config}"]
 image = "ghcr.io/gitleaks/gitleaks:v{version}"
 image_path = "/usr/bin/gitleaks"

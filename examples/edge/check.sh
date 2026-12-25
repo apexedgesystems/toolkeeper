@@ -1079,6 +1079,11 @@ printf '[tool.trivy]\nconfig = "t.yaml"\nargs = ["-x"]\n[tool.osv-scanner]\nconf
 out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | tr '\n' ' ')
 expect "a scanner runs once: its config leads, a finding fails it, and its args end the command" 0 0 \
 	"^osv-scanner --config o.toml --recursive $PWD -x semgrep --config rules --error --metrics=off --disable-version-check -x trivy --config t.yaml fs --exit-code 1 --skip-version-check --disable-telemetry $PWD -x " "$out"
+cp scan/trivy scan/gitleaks
+printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
+out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | head -n 1)
+expect "gitleaks is given the root as ., so its paths and its config's path rules are taken from the root" 0 0 \
+	'^gitleaks --config g.toml dir --no-banner --redact \.$' "$out"
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
