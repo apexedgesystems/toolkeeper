@@ -16,6 +16,11 @@ pub fn output(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if out.status.success() {
         Ok(out.stdout)
     } else {
+        // Where git finds no repository, `diff` compares two paths instead
+        // and fails with its usage text; `rev-parse` says why it found none.
+        if args[0] == "diff" {
+            output(dir, &["rev-parse", "--git-dir"])?;
+        }
         Err(format!(
             "git {} failed in {}: {}",
             args[0],

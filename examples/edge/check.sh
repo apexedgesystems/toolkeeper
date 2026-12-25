@@ -1520,6 +1520,8 @@ expect "a manifest that is a directory is refused" 2 $? "^toolkeeper: /: Is a di
 mkdir -p "$W/plain"
 out=$(GIT_CEILING_DIRECTORIES=$W "$TK" files --root "$W/plain" 2>&1)
 expect "git's own reason is shown when it fails" 2 $? "git ls-files failed in .*: fatal: not a git repository" "$out"
+out=$(GIT_CEILING_DIRECTORIES=$W "$TK" files --root "$W/plain" --staged 2>&1)
+expect "and for the staged files too, in one line and not as git's usage text" 2 $? "^1 toolkeeper: git rev-parse failed in .*: fatal: not a git repository" "$(printf '%s\n' "$out" | wc -l) $out"
 # A Python tool's script names its interpreter on its first line, and that
 # is what is asked the package's version: here a stand-in that answers.
 mkdir pybin

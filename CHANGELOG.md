@@ -122,6 +122,9 @@ entry that begins with **Breaking:**.
 - `toolkeeper run --summary`: a failing tool's output that holds a code
   fence stays inside the summary's code block; a line of four backticks
   ended the block, and the lines after it were read as Markdown.
+- `toolkeeper run --staged` and `files --staged` where git finds no
+  repository, or refuses the one it finds, stop with git's reason; they
+  printed the usage text of `git diff`, over a hundred lines.
 - `toolkeeper run --staged` and the commit hook give the tools a staged
   file that replaces a symlink or a submodule of the same name; it was
   committed unchecked.
