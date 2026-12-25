@@ -361,6 +361,13 @@ impl Project {
                     "`{name}`: a tool or tier name is letters, digits and . _ + - only"
                 ));
             }
+            // The tables pad every name to the longest, and the formatter
+            // takes no width past 65,535.
+            if name.len() > 255 {
+                return Err(format!(
+                    "`{name:.40}...`: a tool or tier name is at most 255 characters"
+                ));
+            }
             if matches!(name.as_str(), "all" | "fix" | "doctor") {
                 return Err(format!("`{name}` is a reserved name: pick another"));
             }

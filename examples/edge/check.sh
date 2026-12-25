@@ -117,6 +117,7 @@ expect "an unknown tool is an error" 2 $? "not in the manifest" "$out"
 bad_manifest "a tier named all is refused" "reserved" $'[tiers]\nall = "x"'
 bad_manifest "a tool and a tier with one name are refused" "both a tool and a tier" $'[tiers]\ngate = "x"\n[tool.gate]\nrun = "true"'
 bad_manifest "a name with a space is refused" "letters, digits" $'[tiers]\n"a b" = "x"'
+bad_manifest "a name longer than the tables can pad is refused" "at most 255 characters" "$(printf '[tool.%070000d]\nrun = "true"' 0)"
 bad_manifest "an unsupported hook is refused" "only pre-commit and pre-push" $'[tiers]\ngate = "x"\n[hooks]\ncommit-msg = "gate"'
 bad_manifest "a hook naming an unknown tier is refused" "not in \[tiers\]" $'[tiers]\ngate = "x"\n[hooks]\npre-commit = "nosuch"'
 bad_manifest "a tool naming an unknown tier is refused" "tool .x. names tier .nosuch." $'[tool.x]\nrun = "true"\ntiers = ["nosuch"]'

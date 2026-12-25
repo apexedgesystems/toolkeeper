@@ -240,8 +240,8 @@ The keys of a `[tool.<name>]` table:
   `{config}` only. The catalogue still says how the image installs the
   tool and how its version is asked.
 - Tool and tier names become target names in CMake and make: letters,
-  digits, `.`, `_`, `+` and `-`. `all`, `fix` and `doctor` are reserved,
-  and a tool and a tier may not share a name.
+  digits, `.`, `_`, `+` and `-`, at most 255 of them. `all`, `fix` and
+  `doctor` are reserved, and a tool and a tier may not share a name.
 
 ### Catalogue
 
