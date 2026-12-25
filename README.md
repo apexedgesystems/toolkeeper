@@ -106,6 +106,11 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
   two fixers may write the same file.
 - A tool without globs, or whose command holds no `{files}`, then runs once
   with the terminal attached, one at a time.
+- A tool's output is read until the tool and every process it started have
+  closed it. A process it leaves running with the output open, such as a
+  server started in the background, holds the run for half a second after
+  the tool has ended; what that process writes later is not read, and the
+  write fails.
 - The arguments after `--` go ahead of the tool's file list, and need
   exactly one `--tool`. A built-in check takes none.
 - A selection that names no tool (an empty tier) is an error: a gate that
@@ -837,10 +842,6 @@ The [examples](#examples) show a job.
 - No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and
   leaves the tools it started running; an interrupt from the terminal
   reaches them all.
-- A tool that leaves a process holding its output open, such as a server
-  it started in the background, keeps the run waiting until that process
-  ends: a tool with file globs always, any tool under `--report` or
-  `--summary`.
 - The installed version is the first number with a dot in what the tool
   prints when asked, a leading `v` aside. A banner that names another such
   number first is read wrong; a version of one number (`7`), one joined to

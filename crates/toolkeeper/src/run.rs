@@ -2,12 +2,13 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, Read as _};
+use std::io::BufRead as _;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::git;
 use crate::manifest::{OnFinding, Project, Recipe, Tool};
@@ -45,6 +46,13 @@ const BATCH_BYTES: usize = 128 * 1024;
 /// The most of a whole-project tool's output kept for the report and the
 /// summary, in bytes. What it prints beyond that still reaches the terminal.
 const KEPT_BYTES: usize = 1024 * 1024;
+
+/// The longest wait between two looks at a running tool and its output.
+const PAUSE: Duration = Duration::from_millis(1);
+
+/// How long output is still read after its tool has ended, while another
+/// process holds the pipe open.
+const GRACE: Duration = Duration::from_millis(500);
 
 /// The first failure to write output that is toolkeeper's own to deliver.
 static LOST: OnceLock<String> = OnceLock::new();
@@ -139,17 +147,17 @@ fn pip_version(bin: &Path, package: &str) -> Option<String> {
         .ok()?;
     let mut python = line.strip_prefix("#!")?.split_whitespace();
     let name = package.split(['=', '{', '[']).next()?;
-    let out = Command::new(python.next()?)
-        .args(python)
-        .args([
-            "-c",
-            "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
-            name,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let query = output(
+        Command::new(python.next()?)
+            .args(python)
+            .args([
+                "-c",
+                "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
+                name,
+            ])
+            .stdin(Stdio::null()),
+    );
+    let out = query.ok().filter(|o| o.status.success())?;
     version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
 }
 
@@ -210,6 +218,76 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, Strin
     })
 }
 
+/// Wait for `child`, handing `take` what is written into each of `pipes`, by
+/// the pipe's place in the list, as it comes. The output ends where every
+/// pipe does, which is as a rule when the child ends. A process the child
+/// started and left holding a pipe open, a server in the background, does
+/// not keep the run waiting as reading to the pipe's end would: [`GRACE`]
+/// after the child has ended the rest is left unread. Until then it is read,
+/// since a process that passes the tool's output on, as `tee` does, may end
+/// a moment after the tool.
+///
+/// The pipes are read without waiting, so that the child can be asked
+/// whether it has ended; with nothing to read, both are looked at again
+/// after a pause that grows with the time since the last output, up to
+/// [`PAUSE`].
+fn attend(
+    child: &mut Child,
+    pipes: &[BorrowedFd],
+    mut take: impl FnMut(usize, &[u8]),
+) -> std::io::Result<ExitStatus> {
+    use rustix::io::{Errno, ioctl_fionbio, read};
+    for pipe in pipes {
+        ioctl_fionbio(pipe, true)?;
+    }
+    let mut buffer = vec![0u8; 64 * 1024];
+    let (mut quiet, mut ended) = (Instant::now(), None);
+    loop {
+        if ended.is_none() {
+            ended = child.try_wait()?.map(|status| (status, Instant::now()));
+        }
+        // Whether some pipe is still held for writing, and whether none
+        // held anything to read.
+        let (mut open, mut idle) = (false, true);
+        for (i, pipe) in pipes.iter().enumerate() {
+            match read(pipe, &mut *buffer) {
+                Ok(0) => {}
+                Ok(n) => {
+                    take(i, &buffer[..n]);
+                    (open, idle, quiet) = (true, false, Instant::now());
+                }
+                Err(Errno::AGAIN | Errno::INTR) => open = true,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match ended {
+            Some((status, at)) if !open || at.elapsed() > GRACE => return Ok(status),
+            _ if idle => std::thread::sleep((quiet.elapsed() / 16).min(PAUSE)),
+            _ => {}
+        }
+    }
+}
+
+/// Run `command` to its end with both its streams kept, as its own `output`
+/// does, read as [`attend`] reads them.
+fn output(command: &mut Command) -> std::io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take().expect("it was piped");
+    let err = child.stderr.take().expect("it was piped");
+    let mut said = [Vec::new(), Vec::new()];
+    let take = |i: usize, bytes: &[u8]| said[i].extend_from_slice(bytes);
+    let status = attend(&mut child, &[out.as_fd(), err.as_fd()], take)?;
+    let [stdout, stderr] = said;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Run `bin` over `files` in parallel batches, each process holding a slot.
 /// Returns the worst of the batches' outcomes, and the failing batches'
 /// output in file order; an error when a batch could not be started or a
@@ -249,11 +327,12 @@ fn run_batches(
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(batch) = batches.get(i) else { break };
             let out = slots.hold(|| {
-                Command::new(bin)
-                    .args(expand(template, tool, ctx, batch))
-                    .current_dir(&ctx.root)
-                    .stdin(Stdio::null())
-                    .output()
+                output(
+                    Command::new(bin)
+                        .args(expand(template, tool, ctx, batch))
+                        .current_dir(&ctx.root)
+                        .stdin(Stdio::null()),
+                )
             });
             // A passing batch's output is dropped here: only a failing
             // one is shown.
@@ -324,7 +403,7 @@ fn run_whole(
             .map_err(failed)?;
         return Ok((passed(tool, status, &[])?, Vec::new()));
     }
-    let (mut pipe, writer) = std::io::pipe().map_err(failed)?;
+    let (pipe, writer) = std::io::pipe().map_err(failed)?;
     // The command holds copies of the pipe's writing end; it goes out of
     // scope once the child is started, so the pipe ends when the child does.
     let mut child = Command::new(bin)
@@ -337,19 +416,11 @@ fn run_whole(
         .map_err(failed)?;
     let mut kept = Vec::new();
     let mut terminal = std::io::stdout();
-    let mut buffer = [0u8; 8192];
-    let read = loop {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                deliver("standard output", &mut terminal, &buffer[..n]);
-                let room = KEPT_BYTES.saturating_sub(kept.len());
-                kept.extend_from_slice(&buffer[..n.min(room)]);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => break Err(e),
-        }
-    };
+    let read = attend(&mut child, &[pipe.as_fd()], |_, said| {
+        deliver("standard output", &mut terminal, said);
+        let room = KEPT_BYTES.saturating_sub(kept.len());
+        kept.extend_from_slice(&said[..said.len().min(room)]);
+    });
     // The child is waited for even when reading failed, with the pipe closed
     // so a child still writing ends: none outlives its check.
     drop(pipe);
@@ -571,12 +642,12 @@ impl Tool {
             Some(name) => bin.with_file_name(name),
             None => bin.to_path_buf(),
         };
-        let out = Command::new(reporter)
-            .args(&self.version_args)
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+        let query = output(
+            Command::new(reporter)
+                .args(&self.version_args)
+                .stdin(Stdio::null()),
+        );
+        let out = query.ok().filter(|o| o.status.success())?;
         let text = [out.stdout, out.stderr].concat();
         version_in(&String::from_utf8_lossy(&text)).map(str::to_owned)
     }

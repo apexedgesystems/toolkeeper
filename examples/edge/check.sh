@@ -1093,6 +1093,30 @@ git add -A
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 1 >/dev/null 2>&1
 expect "800 paths of 2.4 MB, past one command line: batches of 128 KiB, 43 files at most" 0 $? '^800 43$' "$(awk '{n += $1; if ($1 > m) m = $1} END {print n, m}' "$W/calls")"
 rm -f "$W/calls"
+# A tool that leaves a process holding its output open: the run takes what the
+# tool wrote and goes on once the tool has ended, half a minute before that
+# process does. Each such process is ended afterwards, by its id.
+fresh
+cat >left.sh <<'S'
+#!/bin/sh
+sleep 30 &
+echo $! >>"$LEFT"
+[ "$1" = --version ] && echo "left 1.0.0" && exit
+echo said
+echo erred >&2
+exit 1
+S
+chmod +x left.sh
+printf '[tool.files]\nrun = ["./left.sh", "{files}"]\nfiles = ["*.txt"]\n[tool.whole]\nrun = ["./left.sh"]\n' >m7.toml
+printf '[tool.asked]\nrun = ["./left.sh"]\nversion = "1.0"\n' >m8.toml
+out=$(LEFT="$W/left" timeout 10 "$TK" run --manifest m7.toml --tool files 2>&1)
+expect "a tool with file globs that leaves a process holding its output does not hold the run" 1 $? "^said erred  *files .*FINDINGS" "$(printf '%s' "$out" | tr '\n' ' ')"
+LEFT="$W/left" timeout 10 "$TK" run --manifest m7.toml --tool whole --report out/r7.json >/dev/null 2>&1
+expect "nor does a whole-project tool whose output a report keeps" 1 $? '^said erred$' "$(python3 -c 'import json; print(" ".join(json.load(open("out/r7.json"))["tools"][0]["output"].split()))' 2>&1)"
+out=$(LEFT="$W/left" timeout 10 "$TK" doctor --manifest m8.toml 2>&1)
+expect "nor a version query" 0 $? "^asked .*found 1.0.0 .*ok" "$out"
+while read -r pid; do kill "$pid" 2>/dev/null; done <"$W/left"
+rm -f "$W/left"
 
 # --- what git's index says -------------------------------------------------------
 fresh
