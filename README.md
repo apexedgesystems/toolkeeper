@@ -781,6 +781,30 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
        && docker compose -f docker-compose.toolkeeper.yml push toolkeeper; }
 ```
 
+### GitHub Actions
+
+This repository is also an action: a step that runs one tier in the
+project's [image](#image), on a runner with docker and its compose plugin.
+The [examples](#examples) show a job.
+
+| Input          | Description                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tier`         | The tier to run (required).                                                                                                                 |
+| `compose-file` | The generated compose file, as a path from the workspace (default: `docker-compose.toolkeeper.yml`, its place when `[image] dir` is unset). |
+
+- The step is one `docker compose run` of the generated service, as the
+  runner's user. Docker builds the image when it holds none under the
+  compose file's tag; one an earlier step put there is used as it is, which
+  is where a registry or a `TOOLKEEPER` build argument comes in. The action
+  caches no layers itself.
+- The results go to the job summary. The step's summary file is mounted
+  into the container beside the project, so the checkout gains no file.
+- The step ends with toolkeeper's [exit code](#exit-codes). When docker
+  cannot read the compose file or build the image, no tool has run, the
+  summary is empty and the code is docker's: 1 in both cases.
+- The toolkeeper that runs is the image's, whichever commit the action is
+  pinned to.
+
 ### Limits
 
 - The lock file pins images and nothing else. A tool without a version, a
@@ -874,7 +898,7 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 
 ## Examples
 
-The three below assume a manifest with a `commit` and a `pr` tier, a
+The four below assume a manifest with a `commit` and a `pr` tier, a
 `shellcheck` entry, a `[hooks]` entry for `pre-commit`, and `[image] dir`
 unset. A project's first use:
 
@@ -900,6 +924,21 @@ In CI, with a report and a job summary:
 
 ```bash
 toolkeeper run --tier pr --report build/toolkeeper/pr.json --summary "$GITHUB_STEP_SUMMARY"
+```
+
+On GitHub with the tools in the image, where `toolkeeper image` has written
+the two files and they are committed; `<commit>` is a commit of this
+repository:
+
+```yaml
+jobs:
+  pr:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: apexedgesystems/toolkeeper@<commit>
+        with:
+          tier: pr
 ```
 
 Complete projects: [examples/cmake_demo](examples/cmake_demo) takes its

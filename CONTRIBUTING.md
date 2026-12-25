@@ -115,7 +115,8 @@ using a release depends on:
   among them;
 - the generated image's tools directory `/opt/toolkeeper`, with its
   `apt.sh` and the four directories its path line names, which another
-  image copies, runs and names.
+  image copies, runs and names;
+- the inputs of the GitHub action.
 
 How a catalogue tool is invoked, the text of the generated Dockerfile and
 hook scripts, and the wording of messages are not part of it.

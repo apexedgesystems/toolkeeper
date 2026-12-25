@@ -13,6 +13,8 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `action.yml`, a GitHub action whose step runs the tier its `tier` input
+  names in the project's tools image and writes the job summary.
 - `clippy`, `taplo` and `include-what-you-use` in the catalogue, each with
   its default arguments and its recipe for the image; taplo has a fix
   mode.

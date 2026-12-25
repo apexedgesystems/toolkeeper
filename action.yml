@@ -1,0 +1,24 @@
+name: toolkeeper
+description: Runs a tier of the project's toolkeeper.toml in its generated tools image.
+
+inputs:
+  tier:
+    description: The tier to run.
+    required: true
+  compose-file:
+    description: The generated compose file, as a path from the workspace.
+    default: docker-compose.toolkeeper.yml
+
+runs:
+  using: composite
+  steps:
+    # One command, so the step ends with toolkeeper's exit status. It runs
+    # as the runner's user, who owns the step's summary file; that file is
+    # mounted beside the project, so the checkout gains none.
+    - shell: bash
+      env:
+        TIER: ${{ inputs.tier }}
+        COMPOSE: ${{ inputs.compose-file }}
+      run: |
+        TOOLKEEPER_UID="$(id -u)" TOOLKEEPER_GID="$(id -g)" docker compose -f "$COMPOSE" run --rm -T \
+          -v "$GITHUB_STEP_SUMMARY:/summary.md" toolkeeper run --tier "$TIER" --summary /summary.md
