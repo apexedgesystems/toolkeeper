@@ -349,21 +349,13 @@ pub fn list(tools: &[&Tool]) -> String {
     let width = tools.iter().map(|t| t.name.len()).max().unwrap_or(0);
     let mut out = String::new();
     for t in tools {
-        let policy = if t.on_finding == OnFinding::Fail {
-            "fail"
-        } else {
-            "report"
-        };
-        let kind = if t.recipe == Recipe::Project {
-            "custom"
-        } else {
-            "catalogue"
-        };
         // A provided tool is not run: it has no findings to have a policy on.
-        let (policy, kind) = if t.check.is_none() {
-            ("-", "provided")
-        } else {
-            (policy, kind)
+        let (policy, kind) = match (&t.check, t.on_finding, &t.recipe) {
+            (None, ..) => ("-", "provided"),
+            (_, OnFinding::Fail, Recipe::Project) => ("fail", "custom"),
+            (_, OnFinding::Fail, _) => ("fail", "catalogue"),
+            (_, OnFinding::Report, Recipe::Project) => ("report", "custom"),
+            (_, OnFinding::Report, _) => ("report", "catalogue"),
         };
         let _ = writeln!(
             out,
