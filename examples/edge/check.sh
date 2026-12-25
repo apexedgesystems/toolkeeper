@@ -499,10 +499,12 @@ expect "make: a tier's target runs that tier, here one with no tool" 2 $? "no to
 out=$(make -s TOOLKEEPER="$TK" check-doctor 2>&1)
 expect "make: the doctor target runs doctor" 0 $? "^echo .*wanted any" "$out"
 # A prefix begins each target's name. One that is empty, holds a character a
-# name may not, or begins like an option is refused, and no fragment written:
-# the text is the count of bytes on standard output, then the diagnostic.
+# name may not, or begins like an option or like one of make's special targets
+# (with a tool named PHONY, `.` would write `.PHONY:` with a recipe) is
+# refused, and no fragment written: the text is the count of bytes on
+# standard output, then the diagnostic.
 for c in make cmake; do
-	for bad in "" "my checks-" "-x"; do
+	for bad in "" "my checks-" "-x" "." ".x-"; do
 		"$TK" $c --prefix "$bad" >out 2>err
 		expect "$c: the prefix '$bad' is refused, and nothing is written" 2 $? "^0 toolkeeper: --prefix takes letters, digits and" "$(wc -c <out) $(cat err)"
 	done

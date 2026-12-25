@@ -142,7 +142,7 @@ The options of `run` alone are in its table.
 | `--tool <name>`     | `run`, `list`, `files`, `doctor` | Select one tool; repeatable (optional).                                                                                  |
 | `--staged`          | `run`, `files`                   | Give tools only the files staged for commit (optional).                                                                  |
 | `--build-dir <dir>` | `run`, `doctor`                  | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.        |
-| `--prefix <text>`   | `cmake`, `make`                  | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` (default: `check-`).                           |
+| `--prefix <text>`   | `cmake`, `make`                  | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` or `.` (default: `check-`).                    |
 | `--check`           | `image`                          | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
 | `--lock`            | `image`                          | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image) (optional). |
 | `--image`           | `install-hooks`                  | The hooks run their tier in the tools image (optional).                                                                  |

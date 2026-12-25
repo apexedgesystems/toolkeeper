@@ -54,6 +54,10 @@ entry that begins with **Breaking:**.
 - **Breaking:** `toolkeeper_init()` refuses an argument it does not know
   and a `MANIFEST` or `PREFIX` without a value; it configured with the
   default in their place. Correct the call.
+- **Breaking:** `toolkeeper make` and `cmake` refuse a `--prefix` that
+  begins with `.`; with `--prefix .` a tool named `PHONY` or `DEFAULT` was
+  written as make's own `.PHONY:` or `.DEFAULT:` with a recipe. Begin the
+  prefix with a letter or a digit.
 - **Breaking:** an option given twice is refused, `--tool` aside; the first
   value was dropped without a message, so `run --tier a --tier b` ran tier
   `b` alone and passed. Give each option once, and run once for each tier.

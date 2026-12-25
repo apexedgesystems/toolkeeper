@@ -52,7 +52,7 @@ Options:
   --report <file>     run: write the results as JSON
   --summary <file>    run: append the results as Markdown (a CI job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
-                      not beginning with - (default: check-)
+                      not beginning with - or . (default: check-)
   --check             image: write nothing; exit 1 when a file is missing or stale
   --lock              image: ask the registries, through docker, for the digest of
                       each image the Dockerfile names, and write the lock file
@@ -180,12 +180,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     }
     // The prefix begins every target's name, so it is held to what a name
     // may be, and to a first character the build tools do not read as an
-    // option. Without a prefix a target would take the name of a tool or a
+    // option, nor make as a special target such as `.PHONY` or as a suffix
+    // rule. Without a prefix a target would take the name of a tool or a
     // tier: `all` is CMake's own, and a make target named after the
     // project's own would call itself for ever.
-    if !manifest::target_name(&o.prefix) || o.prefix.starts_with('-') {
+    if !manifest::target_name(&o.prefix) || o.prefix.starts_with(['-', '.']) {
         return Err(
-            "--prefix takes letters, digits and . _ + - only, and does not begin with -".to_owned(),
+            "--prefix takes letters, digits and . _ + - only, and does not begin with - or ."
+                .to_owned(),
         );
     }
     Ok(o)
