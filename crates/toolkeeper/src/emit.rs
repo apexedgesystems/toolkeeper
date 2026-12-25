@@ -482,6 +482,7 @@ pub fn cmake(
     // A provided tool has no target. Its path goes into a cache variable,
     // which every directory and function of the build reads, when the tool
     // is one a run would call usable: installed, at the wanted version.
+    // Otherwise the configure step says so and names the target that says why.
     for t in provided {
         let var = format!(
             "TOOLKEEPER_{}_EXECUTABLE",
@@ -496,7 +497,12 @@ pub fn cmake(
                     path.display()
                 )
             }
-            Err(_) => writeln!(out, "unset({var} CACHE)"),
+            Err(_) => writeln!(
+                out,
+                "unset({var} CACHE)\nmessage(STATUS \"toolkeeper: {} is not usable here; \
+                 {prefix}doctor says why\")",
+                t.name
+            ),
         };
     }
     let needy: Vec<&str> = project

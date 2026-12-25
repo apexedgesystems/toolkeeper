@@ -1082,10 +1082,10 @@ expect "a run that names no tier runs the check and skips each provided tool, in
 out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tier g 2>&1)
 expect "a run of a tier does not name them" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c -e '^ran ' -e '^upx ' -e '^ccache ' -e '^doxygen ')"
 out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
-expect "one selected by name is skipped the same, and under --fix for that reason, not for having no fix mode" 0 $? '^upx .* skipped: provided, not run$' "$out"
+expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tools are selected$' "$out"
 out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
 expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
-	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) message(STATUS \"toolkeeper: ccache is not usable here; check-doctor says why\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) message(STATUS \"toolkeeper: doxygen is not usable here; check-doctor says why\") set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
 PATH="$PWD/p;bin" "$TK" cmake >out 2>err
 expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
 out=$("$TK" make 2>&1)

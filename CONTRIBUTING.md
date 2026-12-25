@@ -117,6 +117,9 @@ using a release depends on:
 - the generated image's tools directory `/opt/toolkeeper`, with its
   `apt.sh` and the four directories its path line names, which another
   image copies, runs and names;
+- the generated compose file's service `toolkeeper`, its `/work` mount, and
+  the variables it and the Dockerfile read: `TOOLKEEPER_IMAGE`,
+  `TOOLKEEPER_UID`, `TOOLKEEPER_GID` and the build argument `TOOLKEEPER`;
 - the inputs of the GitHub action.
 
 How a catalogue tool is invoked, the text of the generated Dockerfile, lock

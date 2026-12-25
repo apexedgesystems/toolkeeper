@@ -112,7 +112,7 @@ function(toolkeeper_upx _target)
   endif()
 
   if("${TOOLKEEPER_UPX_EXECUTABLE}" STREQUAL "")
-    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty; add [tool.upx] to toolkeeper.toml, or pass -DTOOLKEEPER_UPX_EXECUTABLE=<path> when the manifest does not name it")
+    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty: toolkeeper.toml has no [tool.upx], or the doctor target says why its upx is not usable; without [tool.upx], pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>")
   endif()
   # UPX writes into a directory that exists and not over a file, so the
   # directory of OUTPUT is made and an earlier OUTPUT removed first.

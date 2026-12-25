@@ -355,8 +355,8 @@ fn run_tools(
     staged: bool,
 ) -> Result<u8, String> {
     // A run of nothing would pass, and a gate that checks nothing must not
-    // look like one that passed.
-    if tools.is_empty() {
+    // look like one that passed. Provided tools are never run.
+    if tools.iter().all(|t| t.check.is_none()) {
         return Err("no tools are selected".to_owned());
     }
     if !o.extra.is_empty() && o.tools.len() != 1 {
