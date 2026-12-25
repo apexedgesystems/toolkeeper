@@ -11,6 +11,20 @@ entry that begins with **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `toolkeeper image`: the image keeps `/opt/toolkeeper/apt.sh`, which
+  installs its distribution packages, so another image on the same base
+  takes every tool with one `COPY` of `/opt/toolkeeper`, that script and
+  one `PATH` line.
+
+### Changed
+
+- `toolkeeper image`: every tool that is not a distribution package is in
+  `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`, and none in
+  `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a
+  here-document, which BuildKit reads.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

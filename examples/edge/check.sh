@@ -967,10 +967,10 @@ printf '[tool.flake8]\nversion = "7.1.1"\nwith = ["flake8-bugbear"]\n[tool.rustf
 "$TK" image >/dev/null
 expect "the image installs a pip tool at its version with the packages beside it, and the Rust toolchain" 0 $? \
 	"FROM rust:1.89-slim AS rust .*pip install --no-cache-dir .* flake8-bugbear .* flake8==7.1.1 " "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
-# The toolchain is moved out of rustup's directory and put first on the
-# path, so its tools are found before any the base image holds and a
-# toolchain file in the project has nothing to steer.
-moved=$(grep -c -e '&& mv .* /opt/rust$' -e '^COPY --from=rust /opt/rust /opt/rust$' -e '^ENV PATH="/opt/rust/bin:' toolkeeper.Dockerfile)
+# The toolchain is moved out of rustup's directory and put ahead of the
+# base image's entries on the path, so its tools are found before any the
+# base image holds and a toolchain file in the project has nothing to steer.
+moved=$(grep -c -e '&& mv .* /opt/rust$' -e '^COPY --from=rust /opt/rust /opt/toolkeeper/rust$' -e '^ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:' toolkeeper.Dockerfile)
 expect "and the image takes the toolchain alone, with no rustup beside it" 0 $? \
 	"^3 0$" "$moved $(grep -c -e 'COPY.*rustup' -e 'COPY.*cargo/bin' -e RUSTUP toolkeeper.Dockerfile)"
 sed -i 's/^version = "1.89"$/version = "1.88"/; t done; b; :done; n; b done' toolkeeper.toml
@@ -992,6 +992,25 @@ for bad in 'make; id' 'Make' '-y' 'a b' ''; do
 	out=$("$TK" image 2>&1)
 	expect "the package name \`$bad\`, which is not one, is refused" 2 $? "packages: .$bad. is not a distribution package name" "$out"
 done
+# One directory holds all the image installs that is not a distribution
+# package, and the script that installs those, so another image takes the
+# tools by copying it: a tool of every kind, and where each lands.
+fresh
+printf '[tool.%s]\nversion = "%s"\n' clang-format 21 black 24.8.0 prettier 3.1.0 rustfmt 1.89 shfmt 3.12.0 >toolkeeper.toml
+printf '[tool.cppcheck]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
+placed=$(grep -c -e '^RUN python3 -m venv /opt/toolkeeper/python ' -e '^RUN npm install --global --prefix /opt/toolkeeper/node ' toolkeeper.Dockerfile)
+expect "the image keeps every tool that is not a distribution package under one directory" 0 $? \
+	"^2 0$" "$placed $(grep '^COPY --from' toolkeeper.Dockerfile | grep -c -v ' /opt/toolkeeper/[a-z/]*$')"
+# The toolchain ahead of the base image's entries, and the Python
+# environment and node, which hold a python3, a pip and a node, behind them.
+expect "and names its directories in one path line" 0 $? \
+	"^ENV PATH=\"/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:\${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin\"\$" "$(grep PATH= toolkeeper.Dockerfile)"
+sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile >"$W/apt.sh"
+expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
+	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
+expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
+rm "$W/apt.sh"
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1

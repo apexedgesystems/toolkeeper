@@ -482,11 +482,19 @@ project commits both and uses them the same way on a workstation and in CI;
   official node image, and the final image takes that stage's `node` and
   the packages, not npm. Rust tools bring the toolchain at the wanted
   version from the official rust image, about 600 MB, and not rustup.
-  Its directory is first on the path and toolkeeper looks `cargo` and
-  `rustfmt` up by those names alone, so the ones it runs, and the `rustc`
-  it asks the version of, are the recipe's on a base image that holds its
-  own too. Called this way they read no `rust-toolchain.toml`, and no run
+  Called directly its tools read no `rust-toolchain.toml`, and no run
   fetches a toolchain or a component.
+- All of that is under `/opt/toolkeeper`: `bin` holds toolkeeper and the
+  executables copied from other images, and `python`, `node` and `rust`
+  each have a `bin` of their own. The path names the four in one line,
+  the same whatever the manifest holds. `bin` and the toolchain are ahead
+  of the base image's entries: toolkeeper looks `cargo` and `rustfmt` up
+  by those names alone, so the ones it runs, and the `rustc` it asks the
+  version of, are the recipe's on a base image that holds its own too.
+  The Python environment and node are behind them, so the base image's
+  `python3`, `pip` and `node` stay its own.
+- The distribution packages, a tool's own apt repository included, are
+  installed by `/opt/toolkeeper/apt.sh`, which the image keeps.
 - `[image] packages` names distribution packages the image installs beside
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds
@@ -506,6 +514,49 @@ project commits both and uses them the same way on a workstation and in CI;
 - The image holds the check tools, not compilers: a tool that needs the
   project's build, such as clang-tidy with its compile database, is not
   served by it. A project command that needs only a shell runs there.
+
+A project's own image on the same base takes the tools from the tools
+image with one copy, one command and one path line:
+
+```dockerfile
+ARG TOOLS=myproject-toolkeeper
+FROM ${TOOLS} AS tools
+FROM ubuntu:24.04
+COPY --from=tools /opt/toolkeeper /opt/toolkeeper
+RUN sh /opt/toolkeeper/apt.sh
+ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
+```
+
+```bash
+docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.yml config --images)" .
+```
+
+- The build argument names the tools image with its tag, which changes
+  with the recipe; `docker compose config --images` prints it.
+- The directory goes to the same path: the Python environment names its
+  files by absolute path.
+- `apt.sh` installs what the tools image installed from the distribution:
+  git, the apt tools with their repository, `[image] packages`, and what
+  the copied tools load there, a `python3` for the environment and
+  `libatomic1` for node. Without it the copied executables and the Rust
+  toolchain run, and the Python, node and apt tools do not.
+- The path line is the tools image's own, and the image that copies the
+  directory decides where each entry sits: ahead of `${PATH}` it is found
+  before the image's own executables of the same name, behind it after
+  them. `/opt/toolkeeper/python/bin` holds the environment's `python3`
+  and `pip`, so it stays behind.
+- An image with its own Rust toolchain keeps it for its builds by moving
+  that entry behind `${PATH}`. toolkeeper then runs that image's `cargo`
+  and `rustfmt`, and `doctor` reports their version against the wanted
+  one:
+
+  ```dockerfile
+  ENV PATH="/opt/toolkeeper/bin:${PATH}:/opt/toolkeeper/rust/bin:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
+  ```
+
+- An image with its own `node` runs the node tools on it. Moving
+  `/opt/toolkeeper/node/bin` ahead of `${PATH}` runs them, and everything
+  else in the image, on the tools image's.
 
 CI pulls the tag, and builds and pushes only when the pull finds nothing.
 `TOOLKEEPER_IMAGE` names the repository; unset, the image is local under
@@ -532,6 +583,13 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
   2.31 or newer. CI builds and runs it on an Ubuntu 24.04 base only; a
   Debian base (`rust:1.88-slim`) has been built and run by hand.
+- The tools directory serves another image on the tools image's base
+  only. Copied from an `ubuntu:24.04` tools image into `ubuntu:22.04`,
+  `apt.sh` ran and every tool worked but the Python ones: their
+  environment holds packages for the `python3` it was built with.
+- The generated Dockerfile holds a here-document, which BuildKit reads.
+  With BuildKit switched off (`DOCKER_BUILDKIT=0`), docker 29 stops at
+  that line.
 - A Rust tool's version is asked of the `rustc` beside it, run in the
   directory toolkeeper was started from. Under rustup that is the toolchain
   a `rust-toolchain.toml` there selects. In the generated image both are

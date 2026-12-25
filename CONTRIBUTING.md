@@ -107,7 +107,10 @@ using a release depends on:
 - the JSON report, versioned by its `schema` field;
 - the names of the generated files, of the targets in the CMake and make
   fragments, and of the variables those fragments read;
-- the `toolkeeper_init()` CMake function.
+- the `toolkeeper_init()` CMake function;
+- the generated image's tools directory `/opt/toolkeeper`, with its
+  `apt.sh` and the four directories its path line names, which another
+  image copies, runs and names.
 
 How a catalogue tool is invoked, the text of the generated Dockerfile and
 hook scripts, and the wording of messages are not part of it.

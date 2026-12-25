@@ -22,9 +22,11 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// requirement low.
 const BUILDER: &str = concat!("rust:", env!("CARGO_PKG_RUST_VERSION"), "-slim-bullseye");
 
-/// Goes above each apt layer. Packages come at the version the base image's
-/// release carries, which is the lint rule this line answers.
-const UNPINNED: &str = "# hadolint ignore=DL3008\n";
+/// Where the image keeps all it installs that is not a distribution
+/// package: `bin` for single executables, a directory per other kind of
+/// tool, and `apt.sh`, which installs the packages. Another image on the
+/// same base takes the tools by copying it to the same path.
+const PREFIX: &str = "/opt/toolkeeper";
 
 /// The node image that node tools are installed with, when none is named.
 const NODE: &str = "22-bookworm-slim";
@@ -141,24 +143,16 @@ fn lines(mut items: Vec<String>) -> String {
     items.join(" \\\n      ")
 }
 
-/// A Dockerfile that installs the manifest's tools from their catalogue
-/// recipes, builds toolkeeper, and names the tools the catalogue has no
-/// recipe for.
-fn dockerfile(project: &Project) -> Result<String, String> {
-    let (mut apt, mut repos, mut pip, mut npm) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut copy, mut custom) = (String::new(), Vec::new());
-    let (mut rust, mut toolchain) = (Vec::new(), None);
+/// The script that installs the image's distribution packages: git, what
+/// the other kinds of tool load, `[image] packages`, and each apt tool, from
+/// its own repository when it has one. The image keeps it, so an image that
+/// copies `PREFIX` installs the same packages by running it.
+fn apt_script(project: &Project) -> Result<String, String> {
+    let mut first = vec!["ca-certificates".to_owned(), "git".to_owned()];
+    let (mut apt, mut repos) = (Vec::new(), Vec::new());
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
-            Recipe::Copy { image, path } => {
-                let _ = writeln!(
-                    copy,
-                    "COPY --from={} {path} /usr/local/bin/{}",
-                    image_ref(image, version),
-                    t.bin
-                );
-            }
             Recipe::Apt {
                 package: name,
                 repo,
@@ -168,6 +162,55 @@ fn dockerfile(project: &Project) -> Result<String, String> {
                 if let (Some((key, source)), Some(_)) = (repo, version) {
                     repos.push((key.clone(), package(source, version)));
                 }
+            }
+            Recipe::Pip(_) => first.push("python3-venv".to_owned()),
+            // The node binary is taken alone from its image, and from node
+            // 25 on it loads this library, which the base images do not hold.
+            Recipe::Npm(_) => first.push("libatomic1".to_owned()),
+            _ => {}
+        }
+    }
+    repos.sort_unstable();
+    repos.dedup();
+    first.extend(extra_packages(project)?);
+    if repos.is_empty() {
+        // Without a repository to add first, one command installs everything.
+        first.append(&mut apt);
+    } else {
+        first.push("curl".to_owned());
+    }
+    let install = "apt-get update\n\
+         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
+    let mut out = format!("set -e\n{install}{}\n", lines(first));
+    if !repos.is_empty() {
+        // `{codename}` in a source line is the base image's release name.
+        out.push_str(". /etc/os-release\n");
+        for (i, (key, source)) in repos.iter().enumerate() {
+            let _ = write!(
+                out,
+                "curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n\
+                 echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {}\" \\\n      \
+                   > /etc/apt/sources.list.d/toolkeeper-{i}.list\n",
+                source.replace("{codename}", "${VERSION_CODENAME}")
+            );
+        }
+        let _ = writeln!(out, "{install}{}", lines(apt));
+    }
+    Ok(out + "rm -rf /var/lib/apt/lists/*\n")
+}
+
+/// A Dockerfile that installs the manifest's tools from their catalogue
+/// recipes, all but the distribution packages under `PREFIX`, builds
+/// toolkeeper, and names the tools the catalogue has no recipe for.
+fn dockerfile(project: &Project) -> Result<String, String> {
+    let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let (mut layers, mut custom) = (String::new(), Vec::new());
+    for t in &project.tools {
+        let version = t.version.as_deref();
+        match &t.recipe {
+            Recipe::Copy { image, path } => {
+                let from = image_ref(image, version);
+                let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{}", t.bin);
             }
             Recipe::Pip(name) => {
                 pip.push(package(name, version));
@@ -186,121 +229,73 @@ fn dockerfile(project: &Project) -> Result<String, String> {
                 }
                 rust.push(component.clone());
             }
-            Recipe::Builtin => {}
+            Recipe::Apt { .. } | Recipe::Builtin => {}
             Recipe::Project => custom.push(t.name.as_str()),
         }
     }
-    repos.sort_unstable();
-    repos.dedup();
-
-    let mut first = vec!["ca-certificates".to_owned(), "git".to_owned()];
-    if !repos.is_empty() {
-        first.push("curl".to_owned());
-    }
-    if !pip.is_empty() {
-        first.push("python3-venv".to_owned());
-    }
-    if !npm.is_empty() {
-        // The node binary is copied alone from its image, and from node 25
-        // on it loads this library, which the base images do not hold.
-        first.push("libatomic1".to_owned());
-    }
-    first.extend(extra_packages(project)?);
-    // Without a repository to add first, one layer installs everything.
-    if repos.is_empty() {
-        first.append(&mut apt);
-    }
-
-    let install = "apt-get update \\\n \
-          && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
-    let base = project.image.base.as_deref().unwrap_or("ubuntu:24.04");
     let mut out = format!(
         "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n{}",
         source_stage(project)?
     );
-    if !npm.is_empty() {
-        let _ = write!(
-            out,
-            "FROM node:{} AS node\n\
-             RUN npm install --global --prefix /opt/node \\\n      \
-                   {}\n",
-            project.image.node.as_deref().unwrap_or(NODE),
-            lines(npm.clone())
-        );
-    }
-    if !rust.is_empty() {
-        let tag = toolchain
-            .flatten()
-            .map_or_else(|| "slim".to_owned(), |v| format!("{v}-slim"));
-        let _ = write!(
-            out,
-            "FROM rust:{tag} AS rust\n\
-             RUN rustup component add {} \\\n \
-              && mv \"$(rustc --print sysroot)\" /opt/rust\n",
-            lines(rust.clone())
-        );
-    }
-    let _ = write!(
-        out,
-        "FROM {base}\n\
-         {UNPINNED}\
-         RUN {install}{} \\\n \
-          && rm -rf /var/lib/apt/lists/* \\\n \
-          && git config --system --add safe.directory '*'\n",
-        lines(first)
-    );
-    if !repos.is_empty() {
-        // `{codename}` in a source line is the base image's release name.
-        out.push_str(UNPINNED);
-        out.push_str("RUN . /etc/os-release \\\n");
-        for (i, (key, source)) in repos.iter().enumerate() {
-            let _ = write!(
-                out,
-                " && curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key} \\\n \
-                  && echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {}\" \\\n      \
-                       > /etc/apt/sources.list.d/toolkeeper-{i}.list \\\n",
-                source.replace("{codename}", "${VERSION_CODENAME}")
-            );
-        }
-        let _ = write!(
-            out,
-            " && {install}{} \\\n \
-              && rm -rf /var/lib/apt/lists/*\n",
-            lines(apt)
-        );
-    }
     if !pip.is_empty() {
         let _ = write!(
-            out,
-            "RUN python3 -m venv /opt/toolkeeper \\\n \
-              && /opt/toolkeeper/bin/pip install --no-cache-dir \\\n      \
-                   {}\n\
-             ENV PATH=\"${{PATH}}:/opt/toolkeeper/bin\"\n",
+            layers,
+            "RUN python3 -m venv {PREFIX}/python \\\n \
+              && {PREFIX}/python/bin/pip install --no-cache-dir \\\n      \
+                   {}\n",
             lines(pip)
         );
     }
     if !npm.is_empty() {
-        out.push_str(
-            "COPY --from=node /usr/local/bin/node /usr/local/bin/node\n\
-             COPY --from=node /opt/node /opt/node\n\
-             ENV PATH=\"${PATH}:/opt/node/bin\"\n",
+        let _ = write!(
+            out,
+            "FROM node:{} AS node\n\
+             RUN npm install --global --prefix {PREFIX}/node \\\n      \
+                   {} \\\n \
+              && cp /usr/local/bin/node {PREFIX}/node/bin/\n",
+            project.image.node.as_deref().unwrap_or(NODE),
+            lines(npm)
         );
+        let _ = writeln!(layers, "COPY --from=node {PREFIX}/node {PREFIX}/node");
     }
     if !rust.is_empty() {
-        // The toolchain alone, first on the path. toolkeeper looks cargo and
-        // rustfmt up by those names only, so the ones it runs, and the
-        // rustc beside them that gives the version, are these and not any
-        // the base image holds, a rustup there included. Called directly
-        // they read no toolchain file, so no run fetches a toolchain or a
-        // component. cargo keeps what it
-        // writes under the home directory of whoever runs it.
-        out.push_str(
-            "COPY --from=rust /opt/rust /opt/rust\n\
-             ENV PATH=\"/opt/rust/bin:${PATH}\"\n",
+        let _ = write!(
+            out,
+            "FROM rust:{}slim AS rust\n\
+             RUN rustup component add {} \\\n \
+              && mv \"$(rustc --print sysroot)\" /opt/rust\n",
+            toolchain
+                .flatten()
+                .map(|v| format!("{v}-"))
+                .unwrap_or_default(),
+            lines(rust)
         );
+        // The toolchain alone, with no rustup: called directly its tools
+        // read no toolchain file, so no run fetches a toolchain or a
+        // component. cargo keeps what it writes under the home directory
+        // of whoever runs it.
+        let _ = writeln!(layers, "COPY --from=rust /opt/rust {PREFIX}/rust");
     }
-    out.push_str(&copy);
-    out.push_str("COPY --from=toolkeeper /toolkeeper /usr/local/bin/toolkeeper\n");
+    // The empty line ends the script for hadolint, which reads no
+    // instruction straight after one. The path is the same whatever the
+    // manifest holds. The toolchain is ahead of the base image's entries:
+    // toolkeeper looks cargo and rustfmt up by those names only, so the ones
+    // it runs, and the rustc beside them that gives the version, are these
+    // and not any the base image holds. The Python environment and node are
+    // behind them, so the base image's python3, pip and node stay its own.
+    let _ = write!(
+        out,
+        "FROM {}\n\
+         COPY <<'EOF' {PREFIX}/apt.sh\n\
+         {}EOF\n\n\
+         RUN sh {PREFIX}/apt.sh \\\n \
+          && git config --system --add safe.directory '*'\n\
+         {layers}\
+         COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
+         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:{PREFIX}/python/bin:{PREFIX}/node/bin\"\n",
+        project.image.base.as_deref().unwrap_or("ubuntu:24.04"),
+        apt_script(project)?
+    );
     if !custom.is_empty() {
         let _ = writeln!(
             out,
