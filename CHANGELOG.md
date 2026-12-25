@@ -107,6 +107,9 @@ entry that begins with **Breaking:**.
 - A `version` with a suffix, such as `2.13.1-beta`, is compared without
   it; the tool the image installed under that version was reported as a
   wrong version, and no run used it.
+- `toolkeeper run --summary`: a failing tool's output that holds a code
+  fence stays inside the summary's code block; a line of four backticks
+  ended the block, and the lines after it were read as Markdown.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build
