@@ -443,24 +443,24 @@ Each tool of a run ends with one result:
 
 `--report <file>` writes JSON: `schema`, `toolkeeper` (its version),
 `manifest`, `root`, `tier`, `staged`, `fix`, `exit_code`, `output_error`,
-`seconds`, and per tool `name`, `result`, `reason`, `files`, `seconds`,
-`output` and `output_truncated`. A tool's output is cut at 256 KiB.
-`output_error` is null, or the first reason toolkeeper could not write to
-the terminal or to the summary file: the exit code is then 2 and each
-tool's `result` is still its own. A reader that stops early, such as
-`head`, is no such failure. `--summary <file>`
-appends a Markdown table and each failing tool's first 40 lines of output,
-which is what a CI job summary file takes. Both are written when tools
-have findings or are unusable too. The summary is written first: when the
-report then cannot be written the exit code is 2, and the summary already
-holds the tools' results under a heading that does not mention that
-failure. A report and a summary that would be one file are refused before
-anything runs: each name of a path is resolved as the write would reach
-it, links and `..` included, and a name that does not exist yet is taken
-as written. A hard link, or a link to a file that does not exist yet, is
-not seen as the other file, so name two files. A path the system cannot
-look up is not compared; its write fails with the system's reason. With either option a whole-project tool's output is captured as
-well as shown.
+`seconds`, and under `tools`, per tool, `name`, `result`, `reason`,
+`files`, `seconds`, `output` and `output_truncated`. A tool's output is cut
+at 256 KiB. `output_error` is null, or the first reason toolkeeper could
+not write to the terminal or to the summary file: the exit code is then 2
+and each tool's `result` is still its own. A reader that stops early, such
+as `head`, is no such failure.
+
+`--summary <file>` appends a Markdown table and each failing tool's first
+40 lines of output, which is what a CI job summary file takes. Both files
+are written when tools have findings or are unusable too, and with either
+option a whole-project tool's output is captured as well as shown.
+
+The summary is written first: when the report then cannot be written the
+exit code is 2, and the summary already holds the tools' results under a
+heading that does not mention that failure. A report and a summary that
+would be one file, through links and `..` too, are refused before anything
+runs. A hard link, or a link to a file that does not exist yet, is not seen
+as the other file, so name two files.
 
 ### Git hooks
 
