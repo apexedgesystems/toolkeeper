@@ -617,12 +617,13 @@ project root written without `.` or `..` and reached through no symlink. A
 project commits both and uses them the same way on a workstation and in CI.
 
 - The Dockerfile installs each catalogue tool by its recipe. Python tools
-  share one virtual environment. Node tools are installed in a stage on the
-  official node image, and the final image takes that stage's `node` and
-  the packages, not npm. Rust tools bring the toolchain at the wanted
-  version from the official rust image, about 600 MB, and not rustup.
-  Called directly its tools read no `rust-toolchain.toml`, and no run
-  fetches a toolchain or a component.
+  share one virtual environment, installed ahead of the copied tools so
+  that a new version of one of those leaves it in the build cache. Node
+  tools are installed in a stage on the official node image, and the final
+  image takes that stage's `node` and the packages, not npm. Rust tools
+  bring the toolchain at the wanted version from the official rust image,
+  about 600 MB, and not rustup. Called directly its tools read no
+  `rust-toolchain.toml`, and no run fetches a toolchain or a component.
 - A package is one word of its install command, quoted where a shell
   reads more than a name, so a `with` package such as `setuptools<81` or
   `black[d]` reaches its installer as written.

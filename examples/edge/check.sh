@@ -1380,6 +1380,12 @@ sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}" toolkeeper.Doc
 expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
 	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
+# The Python packages are installed once the distribution's python3 is
+# there and ahead of the copied tools, so a new version of one of those
+# leaves that layer in the build cache.
+expect "and it installs the Python packages after the distribution's and ahead of every copied tool" 0 0 \
+	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=toolkeeper ENV USER $' \
+	"$(sed -n '/^FROM ubuntu:24.04$/,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
 expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
 # A repository the image names already is left as it is: apt refuses one
 # named twice under two keys. The script runs here on a directory in place
@@ -1419,7 +1425,7 @@ cp scan/trivy scan/semgrep
 printf '[tool.trivy]\nversion = "0.77.0"\n[tool.osv-scanner]\nversion = "2.8.1"\n[tool.semgrep]\nversion = "1.190.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
 expect "the image copies trivy and osv-scanner from their images and installs semgrep with pip" 0 $? \
-	"COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy .*semgrep==1.190.0 " \
+	"semgrep==1.190.0 COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy " \
 	"$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$(PATH="$PWD/scan:$PATH" "$TK" doctor --tool semgrep 2>&1)
 expect "semgrep is asked its version without its look for a newer one" 0 $? "found 1.190.0 .* ok " "$out"

@@ -276,13 +276,15 @@ fn dockerfile(
         source_stage(project, &pinned(BUILDER)?)?
     );
     if !pip.is_empty() {
-        let _ = write!(
-            layers,
+        // Ahead of the copied tools, so a new version of one of those
+        // leaves the Python layer in the build cache.
+        let install = format!(
             "RUN python3 -m venv {PREFIX}/python \\\n \
               && {PREFIX}/python/bin/pip install --no-cache-dir \\\n      \
                    {}\n",
             lines(pip)
         );
+        layers.insert_str(0, &install);
     }
     if !npm.is_empty() {
         let node = format!("node:{}", project.image.node.as_deref().unwrap_or(NODE));

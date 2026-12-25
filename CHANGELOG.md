@@ -102,6 +102,9 @@ entry that begins with **Breaking:**.
   the Dockerfile's here-document. An image that copied the tools from the
   old paths copies `/opt/toolkeeper`, and a hook that `install-hooks` wrote
   inside the image names toolkeeper at its old path: write it again.
+- `toolkeeper image`: the Python packages are installed ahead of the
+  copied tools, so a new version of a copied tool no longer installs them
+  all again. Run `toolkeeper image` again.
 - The built-in checks take less time at a commit in a repository of many
   files.
 - A commit with nothing staged, as `git commit --amend` of the message
