@@ -1301,6 +1301,10 @@ done
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
 expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+cp -r "$EXAMPLES/image_demo" demo
+"$TK" image --manifest demo/toolkeeper.toml >/dev/null 2>&1
+expect "and each tool of its pr tier has a file of the example to read, the image's Dockerfile among them" 0 \
+	"$(code cmp <("$TK" list --manifest demo/toolkeeper.toml --tier pr | cut -d' ' -f1) <("$TK" files --manifest demo/toolkeeper.toml --tier pr | cut -f1 | uniq))"
 out=$("$TK" list --manifest "$EXAMPLES/cmake_demo/toolkeeper.toml" 2>&1)
 expect "the CMake example's manifest lists its tools" 0 $? "^unit-tests .* custom " "$out"
 expect "and the tool its build calls" 0 0 "^ccache .* provided$" "$out"

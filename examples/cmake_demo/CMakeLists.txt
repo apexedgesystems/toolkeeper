@@ -7,7 +7,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(../../cmake/Toolkeeper.cmake)
 toolkeeper_sanitizers()
 
-# The whole integration: ask toolkeeper for its targets and include them.
+# The check targets need no module: ask toolkeeper for them and include them.
 find_program(TOOLKEEPER toolkeeper REQUIRED)
 execute_process(
   COMMAND ${TOOLKEEPER} cmake --manifest ${CMAKE_SOURCE_DIR}/toolkeeper.toml
