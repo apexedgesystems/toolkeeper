@@ -13,6 +13,9 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `trivy`, `osv-scanner` and `semgrep` in the catalogue, with default
+  arguments that fail on a finding and a recipe for the image. `semgrep`
+  needs a `config` that names its rules.
 - `toolkeeper_sanitizers()`, a CMake function that builds a project with
   the sanitizers the `TOOLKEEPER_SANITIZER` cache variable names, so that a
   finding fails the test that meets it.

@@ -1011,6 +1011,30 @@ expect "and it keeps the script that installs its distribution packages, a tool'
 	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
 rm "$W/apt.sh"
+# The scanners of the whole project: two copied from their images, one a
+# pip package. A stand-in prints what each is given, and as semgrep answers
+# only the version query that looks for no newer version.
+fresh
+mkdir scan
+cat >scan/trivy <<'S'
+#!/bin/sh
+[ "$*" = "--version --disable-version-check" ] && echo 1.190.0 && exit
+echo "${0##*/} $*"
+S
+chmod +x scan/trivy
+cp scan/trivy scan/osv-scanner
+cp scan/trivy scan/semgrep
+printf '[tool.trivy]\nversion = "0.77.0"\n[tool.osv-scanner]\nversion = "2.8.1"\n[tool.semgrep]\nversion = "1.190.0"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "the image copies trivy and osv-scanner from their images and installs semgrep with pip" 0 $? \
+	"semgrep==1.190.0 .*COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy " \
+	"$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+out=$(PATH="$PWD/scan:$PATH" "$TK" doctor --tool semgrep 2>&1)
+expect "semgrep is asked its version without its look for a newer one" 0 $? "found 1.190.0 .* ok " "$out"
+printf '[tool.trivy]\nconfig = "t.yaml"\nargs = ["-x"]\n[tool.osv-scanner]\nconfig = "o.toml"\nargs = ["-x"]\n[tool.semgrep]\nconfig = "rules"\nargs = ["-x"]\n' >toolkeeper.toml
+out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | tr '\n' ' ')
+expect "a scanner runs once: its config leads, a finding fails it, and its args end the command" 0 0 \
+	"^osv-scanner --config o.toml --recursive $PWD -x semgrep --config rules --error --metrics=off --disable-version-check -x trivy --config t.yaml fs --exit-code 1 --skip-version-check --disable-telemetry $PWD -x " "$out"
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1

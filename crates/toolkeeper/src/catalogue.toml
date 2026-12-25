@@ -142,6 +142,35 @@ config_args = ["--config", "{config}"]
 image = "ghcr.io/gitleaks/gitleaks:v{version}"
 image_path = "/usr/bin/gitleaks"
 
+# --- Security scanners: each reads the whole project ----------------------
+# The README says what each asks of the network when it runs.
+
+# The manifest pins the version, so no newer one is asked after; no usage
+# data is sent.
+[trivy]
+check = ["fs", "--exit-code", "1", "--skip-version-check", "--disable-telemetry", "{root}"]
+config_args = ["--config", "{config}"]
+image = "ghcr.io/aquasecurity/trivy:{version}"
+image_path = "/usr/local/bin/trivy"
+
+# No subcommand: `scan source` is the default one, and --config is its
+# option, which is not read ahead of its name.
+[osv-scanner]
+check = ["--recursive", "{root}"]
+config_args = ["--config", "{config}"]
+image = "ghcr.io/google/osv-scanner:v{version}"
+image_path = "/osv-scanner"
+
+# The manifest's `config` names the rules: there is no default set, and with
+# --metrics=off semgrep fetches none of its own choosing. No subcommand, as
+# for osv-scanner: `scan` is the default one. Asked its version alone,
+# semgrep first looks for a newer one, for over a minute with no network.
+[semgrep]
+version_args = ["--version", "--disable-version-check"]
+check = ["--error", "--metrics=off", "--disable-version-check"]
+config_args = ["--config", "{config}"]
+pip   = "semgrep=={version}"
+
 # --- From the Rust toolchain; the version is the toolchain's -------------
 
 # One invocation: a file's modules are formatted with it, so two could

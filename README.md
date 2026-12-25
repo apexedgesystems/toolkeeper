@@ -286,10 +286,10 @@ The keys of a `[tool.<name>]` table:
   `{files}` is where the matched files go: a tool with `files` must have it
   in its command, and a tool without `files` runs once, for the whole
   project.
-- A name in the [catalogue](#catalogue) needs only its tiers; any other
-  name must give `run`. An unknown key, a tier not in `[tiers]`, a glob
-  that does not parse and `with` on a tool that is neither pip nor node are
-  errors.
+- A name in the [catalogue](#catalogue) needs only its tiers, and semgrep
+  its `config` as well; any other name must give `run`. An unknown key, a
+  tier not in `[tiers]`, a glob that does not parse and `with` on a tool
+  that is neither pip nor node are errors.
 - Tool and tier names become target names in CMake and make: letters,
   digits, `.`, `_`, `+` and `-`. `all`, `fix` and `doctor` are reserved,
   and a tool and a tier may not share a name.
@@ -299,15 +299,15 @@ The keys of a `[tool.<name>]` table:
 The [catalogue](crates/toolkeeper/src/catalogue.toml) says how each tool is
 run, which files it reads, and how the image gets it:
 
-| The image installs it as                              | Tools                                                                                                                                               |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck (the distribution's package)                                                                                     |
-| An apt package, at the wanted version or not at all   | upx, doxygen, ccache: the [provided tools](#provided-tools)                                                                                         |
-| A pip package, in one virtual environment             | cmake-format, cmake-lint, black, isort, flake8, mypy; check-json, check-toml, check-xml, check-yaml and check-docstring-first from pre-commit-hooks |
-| A node package                                        | prettier, markdownlint                                                                                                                              |
-| One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks                                                                                                               |
-| A component of the Rust toolchain                     | rustfmt (given files) and cargo-fmt (given the workspace); their version is the toolchain's                                                         |
-| Nothing: toolkeeper carries it                        | the seven checks below                                                                                                                              |
+| The image installs it as                              | Tools                                                                                                                                                        |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck (the distribution's package)                                                                                              |
+| An apt package, at the wanted version or not at all   | upx, doxygen, ccache: the [provided tools](#provided-tools)                                                                                                  |
+| A pip package, in one virtual environment             | cmake-format, cmake-lint, black, isort, flake8, mypy, semgrep; check-json, check-toml, check-xml, check-yaml and check-docstring-first from pre-commit-hooks |
+| A node package                                        | prettier, markdownlint                                                                                                                                       |
+| One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks, trivy, osv-scanner                                                                                                    |
+| A component of the Rust toolchain                     | rustfmt (given files) and cargo-fmt (given the workspace); their version is the toolchain's                                                                  |
+| Nothing: toolkeeper carries it                        | the seven checks below                                                                                                                                       |
 
 The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
@@ -331,6 +331,30 @@ the check unusable, with the path and the system's reason: a directory
 without search permission, a path through a directory link that leads to
 itself, or a target that is there but takes more than 40 links to reach
 once the links in its directories are counted.
+
+trivy, osv-scanner and semgrep each scan the whole project once, and
+unlike the other tools they use the network when they run. What trivy
+0.77.0, osv-scanner 2.8.1 and semgrep 1.190.0 did in the generated image:
+
+| Scanner       | Scans                                                                        | Uses the network for                                                                | With no network                                                         |
+| ------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `trivy`       | Lock files and secrets, in every file under the root, those git ignores too. | Its vulnerability database, when it holds none or a newer one is due, daily.        | Exits 1 before it scans.                                                |
+| `osv-scanner` | The lock files git does not ignore.                                          | Every run: it asks `api.osv.dev` about the packages the lock files name.            | Exits 127 after 19 seconds.                                             |
+| `semgrep`     | The files git does not ignore, with the rules `config` names.                | Rules that `config` names in semgrep's registry, such as `p/default`, at every run. | Rules in the project: scans. Registry rules: exits 2 after 100 seconds. |
+
+- Each of those exits is a status other than 0, so the result is `findings`
+  and the scanner's own output says why.
+- semgrep has no default rules, so a `[tool.semgrep]` without `config` is
+  no check: semgrep exits 2 at once with "Cannot create auto config when
+  metrics are off", and the result is `findings`. Add a `config` that names
+  a rule file or directory in the project, or a registry set.
+- osv-scanner exits 128 on a project with no lock file.
+- trivy keeps its database, 1.9 GB, below the home directory. The image
+  holds none and `docker compose run --rm` keeps none, so each run there
+  fetched it, in 18 to 26 seconds. `args = ["--scanners", "secret"]`
+  leaves the database out and needs no network.
+- trivy and semgrep are given their options that turn off usage reports
+  and the look for a newer version.
 
 ### Provided tools
 
