@@ -1807,5 +1807,49 @@ if [ -z "${TOOLKEEPER_EDGE_NESTED:-}" ]; then
 	unchanged "and the caller is the same bytes after that run too"
 fi
 
+# --- by area again: limits at their edges, defaults, each generated text in use ------
+# A run's exit status, the order of its output and its batches.
+fresh
+cat >run.toml <<'T'
+[tool.a-gone]
+run = "/no/such/program"
+
+[tool.b-finds]
+run = "false"
+
+[tool.a-slow]
+run   = ["sh", "-c", "sleep 0.3; echo from-a; exit 1", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.b-fast]
+run   = ["sh", "-c", "echo from-b; exit 1", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.quiet]
+run   = ["sh", "-c", "echo said", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.count]
+run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
+files = ["n/*"]
+
+[tool.terminal]
+run = ["sh", "-c", "test -t 1 && test -t 2"]
+T
+out=$("$TK" run --manifest run.toml --tool a-gone --tool b-finds 2>&1)
+expect "an unusable tool and a later tool's finding: exit 2, not the finding's 1" 2 $? "^b-finds .*FINDINGS$" "$out"
+out=$("$TK" run --manifest run.toml --tool quiet 2>&1)
+expect "a passing file tool's output is not printed" 0 $? '^0$' "$(printf '%s\n' "$out" | grep -c '^said$')"
+out=$("$TK" run --manifest run.toml --tool a-slow --tool b-fast --jobs 2 2>&1)
+expect "file tools' output is printed in the order of their names, whichever ends first" 1 $? '^from-a from-b $' "$(printf '%s\n' "$out" | grep '^from-' | tr '\n' ' ')"
+mkdir n
+for i in $(seq 18); do : >"n/$i"; done
+"$TK" run --manifest run.toml --tool count --jobs 4 >/dev/null 2>&1
+expect "eighteen files and four jobs are four batches, one per job" 0 "$(code cmp <(sort calls) <(printf '3\n5\n5\n5\n'))"
+# A whole-project tool has the terminal toolkeeper has: here a new one, which
+# Python makes and reads.
+out=$(python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' "$TK" run --manifest run.toml --tool terminal 2>&1)
+expect "a whole-project tool runs with the terminal attached" 0 $? "^terminal .*pass" "$out"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
