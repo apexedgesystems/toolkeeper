@@ -47,6 +47,10 @@ entry that begins with **Breaking:**.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.
+- **Breaking:** a tool's `version` that is not numbers between dots, such
+  as `v21`, is refused when the manifest is read; no installed tool matched
+  one, and the image's install commands took it as written. Give the number
+  alone.
 - **Breaking:** a manifest tool that gives its own `run` under one of the
   nine names new to the catalogue (`clippy`, `taplo`, `include-what-you-use`,
   `trivy`, `osv-scanner`, `semgrep`, `upx`, `doxygen`, `ccache`) is a

@@ -128,6 +128,12 @@ bad_manifest "a run that is neither a string nor a list is refused" "a string or
 bad_manifest "a glob that does not parse is refused, by every command" "tool .x.: error parsing glob" $'[tool.x]\nrun = "true {files}"\nfiles = ["[abc"]'
 bad_manifest "files, and no {files} in the command to take them" "tool .x. has .files., and no .{files}. in its command" $'[tool.x]\nrun = "true"\nfiles = ["*.txt"]'
 bad_manifest "with, on a tool that is neither pip nor node" "tool .cppcheck.: .with. adds packages beside a pip or node tool only" $'[tool.cppcheck]\nwith = ["extra"]'
+# A version is compared with the number a tool reports and is written into
+# the image's install commands, so it is that number and nothing a shell, a
+# Dockerfile or a package manager reads as more. Each is a TOML string's text.
+for bad in 'v21' '21.' '24.8.0; echo x' "21\$(id)" '3.12.0 /etc /x' '1.89\nUSER root' ''; do
+	bad_manifest "the version \`$bad\` is refused" "tool .shfmt.: .version. is numbers between dots" "$(printf '[tool.shfmt]\nversion = "%s"' "$bad")"
+done
 rm -f bad.toml
 out=$("$TK" nosuch 2>&1)
 expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"

@@ -206,6 +206,23 @@ pub struct Project {
 
 /* ----------------------------- Helpers ----------------------------- */
 
+/// Refuse a value of the tool `name` that is not what its key holds, before
+/// it is compared with anything or written into a generated file.
+fn validate(name: &str, entry: &ToolEntry) -> Result<(), String> {
+    // The version is compared with the dotted number a tool reports, and it
+    // becomes part of package names, image tags and lines of the generated
+    // Dockerfile, none of which carries anything else.
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if let Some(version) = &entry.version
+        && !version.split('.').all(number)
+    {
+        return Err(format!(
+            "tool `{name}`: `version` is numbers between dots, such as 21 or 3.12.0"
+        ));
+    }
+    Ok(())
+}
+
 /// The manifest entry `entry` laid over its catalogue entry, or made a
 /// project tool when the catalogue has none of that name.
 fn resolve(
@@ -392,6 +409,7 @@ impl Project {
                     return Err(format!("tool `{name}` names tier `{tier}`, not in [tiers]"));
                 }
             }
+            validate(&name, &entry)?;
             tools.push(resolve(name, entry, &mut catalogue)?);
         }
         for (hook, tier) in &file.hooks {
