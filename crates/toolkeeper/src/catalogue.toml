@@ -38,7 +38,7 @@
 # image         a published image that carries the tool as one static
 #               executable, at `image_path`. The generated image copies it.
 #               `{version}` is the manifest's version as written; with none,
-#               the tag is dropped and the registry's default applies.
+#               the tag is `latest`.
 
 [clang-format]
 files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]

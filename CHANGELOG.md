@@ -142,6 +142,11 @@ entry that begins with **Breaking:**.
 - `--help` or `-h` after a command, anywhere ahead of a `--`, prints the
   usage text; it was refused as an unknown option. An option ahead of the
   command is told that the command comes first.
+- `toolkeeper image`: a copied tool without a version is named with the
+  tag `latest`, which its reference already meant; hadolint took the
+  reference without a tag for a stage the Dockerfile lacks. Run
+  `toolkeeper image` again, and `toolkeeper image --lock` where a lock
+  file names such a tool.
 - `toolkeeper image`: the compose service runs under docker's init, so an
   interrupted `docker compose run` stops the run in the container; it went
   on to its end, under `--fix` still writing the project. Run

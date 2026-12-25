@@ -74,14 +74,18 @@ fn package(recipe: &str, version: Option<&str>) -> String {
 }
 
 /// An image reference from a catalogue recipe: `{version}` filled as written,
-/// or the tag dropped when no version is wanted.
+/// or the tag `latest` when no version is wanted. That is what a reference
+/// without a tag means, and written out, hadolint does not take the
+/// reference for the name of a stage the Dockerfile lacks.
 fn image_ref(recipe: &str, version: Option<&str>) -> String {
     match version {
         Some(v) => recipe.replace("{version}", v),
-        None => recipe
-            .rsplit_once(':')
-            .map_or(recipe, |(repository, _)| repository)
-            .to_owned(),
+        None => format!(
+            "{}:latest",
+            recipe
+                .rsplit_once(':')
+                .map_or(recipe, |(repository, _)| repository)
+        ),
     }
 }
 
@@ -682,15 +686,15 @@ mod tests {
         assert_eq!(package("ccache={given}*", None), "ccache");
     }
 
-    /// @test An image recipe takes the version as written, or loses its tag.
+    /// @test An image recipe takes the version as written, or the tag `latest`.
     #[test]
-    fn an_image_recipe_takes_the_version_as_written_or_drops_its_tag() {
+    fn an_image_recipe_takes_the_version_as_written_or_the_latest_tag() {
         let recipe = "ghcr.io/gitleaks/gitleaks:v{version}";
         assert_eq!(
             image_ref(recipe, Some("8.30.1")),
             "ghcr.io/gitleaks/gitleaks:v8.30.1"
         );
-        assert_eq!(image_ref(recipe, None), "ghcr.io/gitleaks/gitleaks");
+        assert_eq!(image_ref(recipe, None), "ghcr.io/gitleaks/gitleaks:latest");
     }
 
     /// @test The hash agrees with the published FNV-1a test vectors.

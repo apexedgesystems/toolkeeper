@@ -640,6 +640,7 @@ project commits both and uses them the same way on a workstation and in CI.
 - A tool copied from its image lands in `/opt/toolkeeper/bin` under the
   name of its executable, so a `bin` the manifest gives it is a file name
   of letters, digits and `. _ + -`, or `image` refuses the manifest.
+  Without a `version` it is copied from its image's tag `latest`.
 - `[image] base`, `node` and `name` are each written as given into a line
   of a generated file, so each holds letters, digits and `. _ - / : @`
   only, and begins with a letter or digit.
@@ -784,6 +785,9 @@ The [examples](#examples) show a job.
   or node package is held to a checksum. The image tag therefore says
   "same recipe", not "same bytes", and a `TOOLKEEPER` build argument
   gives a different image under the same tag.
+- hadolint reports a node package without a version in the generated
+  Dockerfile (DL3016): a project that lints that file gives each node tool
+  a `version`, and each `with` package beside one its own.
 - `image --lock` needs docker with its buildx plugin and every image in a
   registry that answers. An image that is only on the build machine, or
   a registry that refuses the request as Docker Hub does past its rate

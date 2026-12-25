@@ -1416,6 +1416,10 @@ expect "gitleaks is given the root as ., so its paths and its config's path rule
 printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "shfmt-3"\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
 expect "a copied tool is installed under the executable name the manifest gives" 0 $? '^COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt-3$' "$(cat toolkeeper.Dockerfile)"
+# Without a tag hadolint takes the reference for a stage the file lacks.
+printf '[tool.shfmt]\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a copied tool without a version is copied from the tag latest, which a reference without one means" 0 $? '^COPY --from=mvdan/shfmt:latest /bin/shfmt /opt/toolkeeper/bin/shfmt$' "$(cat toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 for bad in '../../usr/bin/env' 'shfmt /etc/' 'shfmt\nUSER root' "\$PATH" '..' ''; do
 	printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "%s"\n' "$bad" >toolkeeper.toml
@@ -1519,7 +1523,7 @@ expect "and another version than the tool's is unusable, naming the tool's" 2 $?
 sed -i '/^version = /d' own.toml
 "$TK" image --manifest own.toml >/dev/null 2>&1
 expect "and the image holds the tool under its own name, not the shell's its command begins with" 0 $? \
-	'^COPY --from=tamasfe/taplo /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
+	'^COPY --from=tamasfe/taplo:latest /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 rm -r bad.toml pbin shbin 'p;bin' out err r.json
 
@@ -1610,7 +1614,7 @@ expect "and neither leaves another lock file" 0 "$(code cmp toolkeeper.lock "$W/
 # The lock file takes the manifest's name.
 printf '[tool.shfmt]\n' >other.toml
 lock --lock --manifest other.toml >/dev/null
-expect "a manifest of another name has a lock file of that name, and an image without a tag is in it" 0 $? '^"mvdan/shfmt" = "sha256:' "$(cat other.lock 2>/dev/null)"
+expect "a manifest of another name has a lock file of that name, and a tool without a version is in it under the tag that means" 0 $? '^"mvdan/shfmt:latest" = "sha256:' "$(cat other.lock 2>/dev/null)"
 cp other.toml named.lock
 out=$("$TK" image --manifest named.lock 2>&1)
 expect "a manifest with its lock file's name is refused, and is left as it was" 2 $? "named.lock: a manifest may not have its lock file's name$" "$out$(cmp other.toml named.lock)"
