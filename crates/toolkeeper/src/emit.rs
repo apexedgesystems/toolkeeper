@@ -36,7 +36,7 @@ const NODE: &str = "22-bookworm-slim";
 /// `text` as one word of a make recipe line: quoted for the shell, with `$`
 /// doubled so make leaves it alone.
 fn make_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''").replace('$', "$$"))
+    shell_word(text).replace('$', "$$")
 }
 
 /// Refuse `path` when it holds one of `bad`, the characters `what` cannot
@@ -150,7 +150,7 @@ fn lines(mut items: Vec<String>) -> String {
     for item in &mut items {
         let plain = |c: char| c.is_ascii_alphanumeric() || "._=@/+-[]*:".contains(c);
         if !item.chars().all(plain) {
-            *item = format!("'{}'", item.replace('\'', "'\\''"));
+            *item = shell_word(item);
         }
     }
     items.join(" \\\n      ")
@@ -342,6 +342,11 @@ fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
 }
 
 /* ----------------------------- API ----------------------------- */
+
+/// `text` as one word of a POSIX shell command.
+pub fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
 
 /// The tools with their tiers and policy, one per line.
 pub fn list(tools: &[&Tool]) -> String {

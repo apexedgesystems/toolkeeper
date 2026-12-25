@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::emit;
+use crate::emit::{self, shell_word};
 use crate::git;
 use crate::manifest::{HOOKS, Project};
 
@@ -23,11 +23,6 @@ const MARK: &str = "# Installed by toolkeeper.";
 /// worktree and a configured `core.hooksPath` are both honoured.
 fn hooks_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(root.join(git::line(root, &["rev-parse", "--git-path", "hooks"])?))
-}
-
-/// `text` as one word of a POSIX shell command.
-fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Whether the file at `path` is a hook script toolkeeper wrote.
