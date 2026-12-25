@@ -78,23 +78,24 @@ entry that begins with **Breaking:**.
   image runs as an ordinary user where no user is named. An image built
   `FROM` it writes `USER root` before it installs anything.
 - **Breaking:** `toolkeeper image`: every tool that is not a distribution
-  package is in `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`,
-  and none in `/usr/local/bin`, `/opt/node` or `/opt/rust`. Reach a tool
-  through the image's `PATH`, and build with BuildKit, which reads the
-  Dockerfile's here-document.
+  package, toolkeeper among them, is in `bin`, `python`, `node` or `rust`
+  under `/opt/toolkeeper`, and none in `/usr/local/bin`, `/opt/node` or
+  `/opt/rust`; the Python environment was `/opt/toolkeeper` itself. Reach a
+  tool through the image's `PATH`, and build with BuildKit, which reads
+  the Dockerfile's here-document. An image that copied the tools from the
+  old paths copies `/opt/toolkeeper`, and a hook that `install-hooks` wrote
+  inside the image names toolkeeper at its old path: write it again.
 - The built-in checks take less time at a commit in a repository of many
   files.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
-- `toolkeeper image`: every tool that is not a distribution package,
-  toolkeeper among them, is in `bin`, `python`, `node` or `rust` under
-  `/opt/toolkeeper`, and none in `/usr/local/bin`, `/opt/node` or
-  `/opt/rust`; the Python environment was `/opt/toolkeeper` itself. The
-  Dockerfile holds a here-document, which BuildKit reads. An image that
-  copied the tools from the old paths copies `/opt/toolkeeper`, and a hook
-  that `install-hooks` wrote inside the image names toolkeeper at its old
-  path: write it again.
+- `toolkeeper image`: the compose file names its project `toolkeeper`.
+  Docker named it after the file's directory, so beside a project's own
+  compose file a run in the tools image reported that project's containers
+  as orphans. Run `toolkeeper image` again.
+- `toolkeeper run --fix` prints a tool's output once that tool and those
+  named before it have ended; it waited for the last fixer.
 
 ### Fixed
 
@@ -108,10 +109,6 @@ entry that begins with **Breaking:**.
 - `toolkeeper install-hooks`: each script is moved into place whole, so
   one of two installs at once no longer stops at a hook it takes for
   someone else's.
-- A `version` that is not digits and dots, such as `^1.2`, `v3.12.0` or
-  `latest`, is refused when the manifest is read. It was accepted, matched
-  no installed version, and went into the image's install commands as
-  written.
 - `toolkeeper run`: a tool that a signal ended, as the system does to a
   process out of memory, is `unusable` and the run exits 2; it was counted
   as findings, which `on_finding = "report"` let pass with exit 0.
@@ -123,9 +120,6 @@ entry that begins with **Breaking:**.
 - `trailing-whitespace` and `mixed-line-ending` read a binary file's
   first 8,000 bytes and no more; a binary file larger than memory made
   both unusable.
-- A `version` with a suffix, such as `2.13.1-beta`, is compared without
-  it; the tool the image installed under that version was reported as a
-  wrong version, and no run used it.
 - `toolkeeper image`: an `[image] toolkeeper_git` or `toolkeeper_rev` that
   begins with `-` is refused; cargo read it as an option of its own, and
   the image build stopped there.
