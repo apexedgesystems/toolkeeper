@@ -1139,6 +1139,27 @@ expect "and it keeps the script that installs its distribution packages, a tool'
 	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
 expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
+# A repository the image names already is left as it is: apt refuses one
+# named twice under two keys. The script runs here on a directory in place
+# of /etc/apt, with stand-ins for apt-get and curl.
+mkdir -p "$W/apt/sources.list.d" "$W/apt/keyrings" "$W/aptbin"
+printf '#!/bin/sh\n' >"$W/aptbin/apt-get"
+cat >"$W/aptbin/curl" <<EOF
+#!/bin/sh
+: >"\$5"
+EOF
+chmod +x "$W/aptbin/apt-get" "$W/aptbin/curl"
+printf 'VERSION_CODENAME=noble\n' >"$W/os-release"
+sed -e "s|/etc/apt|$W/apt|g" -e "s|/etc/os-release|$W/os-release|" -e "s|/var/lib/apt/lists|$W/lists|" "$W/apt.sh" >"$W/apt-here.sh"
+PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
+expect "the script adds a tool's repository to an image that does not name it" 0 $? \
+	'^deb .signed-by=.*/keyrings/toolkeeper-0.asc. https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main$' "$(cat "$W/apt/sources.list.d/toolkeeper-0.list")"
+rm "$W/apt/sources.list.d/toolkeeper-0.list"
+printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' >"$W/apt/sources.list.d/llvm.list"
+PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
+expect "and leaves one the image names already, under another key and scheme, as it is" 0 $? \
+	'^llvm.list$' "$(cd "$W/apt/sources.list.d" && echo *)"
+rm -r "$W/apt" "$W/aptbin" "$W/os-release" "$W/apt-here.sh"
 rm "$W/apt.sh"
 # The scanners of the whole project: two copied from their images, one a
 # pip package. A stand-in prints what each is given, and as semgrep answers

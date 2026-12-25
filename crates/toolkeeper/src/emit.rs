@@ -201,13 +201,18 @@ fn apt_script(project: &Project) -> Result<String, String> {
     if !repos.is_empty() {
         // `{codename}` in a source line is the base image's release name.
         out.push_str(". /etc/os-release\n");
+        // A repository the image has already, as one that copies the tools
+        // directory may, is left as it is: apt refuses a source named twice
+        // with two keys. It is known by its line without the scheme.
         for (i, (key, source)) in repos.iter().enumerate() {
+            let source = source.replace("{codename}", "${VERSION_CODENAME}");
+            let known = source.split_once("://").map_or(&*source, |(_, rest)| rest);
             let _ = write!(
                 out,
-                "curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n\
-                 echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {}\" \\\n      \
-                   > /etc/apt/sources.list.d/toolkeeper-{i}.list\n",
-                source.replace("{codename}", "${VERSION_CODENAME}")
+                "if ! grep -rqsF \"{known}\" /etc/apt/sources.list /etc/apt/sources.list.d; then\n  \
+                   curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n  \
+                   echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {source}\" \\\n      \
+                     > /etc/apt/sources.list.d/toolkeeper-{i}.list\nfi\n"
             );
         }
         let _ = writeln!(out, "{install}{}", lines(apt));

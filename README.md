@@ -676,6 +676,8 @@ docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.ym
   the copied tools load there, a `python3` for the environment and
   `libatomic1` for node. Without it the copied executables and the Rust
   toolchain run, and the Python, node and apt tools do not.
+  A tool's repository that the copying image names already, in a one-line
+  `.list` entry, is left as it is and its key is not fetched.
 - The path line is the tools image's own, and the copying image may move
   an entry to the other side of `${PATH}`. With `/opt/toolkeeper/rust/bin`
   behind, an image keeps its own Rust toolchain for its builds: toolkeeper

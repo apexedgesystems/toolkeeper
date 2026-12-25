@@ -98,6 +98,10 @@ entry that begins with **Breaking:**.
 
 ### Fixed
 
+- `apt.sh` leaves a tool's repository that the image names already as it
+  is. It added the repository a second time under its own key, and apt
+  then read no source at all: an image that installs its compiler from
+  that repository could not take the tools by the copy recipe.
 - `toolkeeper run`: a batch holds at most 128 KiB of paths, so a tool given
   many files with long paths is no longer unusable with the system's
   `Argument list too long`.
