@@ -171,6 +171,11 @@ expect "the summary shows the first lines and counts the rest" 0 0 '^59960 more 
 printf '[tool.wide]\nrun = ["sh", "-c", "printf %%300000s x; exit 1"]\n' >wide.toml
 "$TK" run --manifest wide.toml --tool wide --summary out/s5.md >/dev/null 2>&1
 expect "a line longer than a summary takes is cut there" 0 "$(code test "$(wc -c <out/s5.md)" -lt 10000)"
+# A reason names the executable as the manifest gives it.
+printf '[tool.gone]\nrun = ["no\\nsuch|program"]\n' >m12.toml
+"$TK" run --manifest m12.toml --summary out/s6.md >/dev/null 2>&1
+expect "a reason with a line break and a bar stays in its cell of the summary's table" 0 0 \
+	'^| gone | unusable: .no such\\|program. is not installed, or not executable | 0 | [0-9.]* |$' "$(cat out/s6.md)"
 out=$("$TK" list --report x.json 2>&1)
 expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list.$" "$out"
 

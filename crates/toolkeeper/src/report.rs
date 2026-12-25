@@ -140,8 +140,15 @@ impl Report {
              | --- | --- | --- | --- |\n"
         );
         for e in &self.entries {
+            // A reason may name an executable or a path as the manifest or
+            // the system gives it; a bar or a line break in it would end
+            // the cell or the row.
             let result = match &e.reason {
-                Some(why) => format!("{}: {}", e.result, why.replace('|', "\\|")),
+                Some(why) => format!(
+                    "{}: {}",
+                    e.result,
+                    why.replace('|', "\\|").replace(['\n', '\r'], " ")
+                ),
                 None => e.result.to_owned(),
             };
             let _ = writeln!(

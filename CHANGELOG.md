@@ -107,6 +107,8 @@ entry that begins with **Breaking:**.
 - A `version` with a suffix, such as `2.13.1-beta`, is compared without
   it; the tool the image installed under that version was reported as a
   wrong version, and no run used it.
+- `toolkeeper run --summary`: a line break in the reason a tool is
+  unusable no longer ends its row of the table.
 - `toolkeeper run --summary`: a failing tool's output that holds a code
   fence stays inside the summary's code block; a line of four backticks
   ended the block, and the lines after it were read as Markdown.
