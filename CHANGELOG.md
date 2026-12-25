@@ -54,6 +54,9 @@ entry that begins with **Breaking:**.
   catalogue's; it took them before. Give the tool its own `files`. A name
   added to the catalogue therefore changes no command of a manifest that
   already used it.
+- The built-in checks ask git less at a commit: with the seven in the hook
+  tier and one file staged, a repository of 100,000 files took 0.25 s
+  before and takes 0.14 s.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.

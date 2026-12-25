@@ -809,6 +809,11 @@ The [examples](#examples) show a job.
   which a wanted `4.7` does not match.
 - The image's base is Debian or Ubuntu: its packages are installed with
   apt, whatever `base` names, and `image` does not check it.
+- A tool with an apt repository of its own, as clang-format and
+  clang-tidy have at a wanted version, does not install on Ubuntu 20.04:
+  that base has no `/etc/apt/keyrings`, and with it made, its apt does not
+  take the key as the script leaves it. On Debian 11 the build stops
+  sooner, its archive no longer serving the packages the script asks for.
 - The image tag does not name the processor. Runners of two processors
   that share one `TOOLKEEPER_IMAGE` would take each other's image under
   the same tag; give each processor a name of its own.
