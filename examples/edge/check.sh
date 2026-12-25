@@ -2340,5 +2340,20 @@ done >python.toml
 out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
 expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
 
+# The action's one step, as its file gives it, with a stand-in for docker
+# that records the user it is given and its arguments, and fails.
+awk '/^      run: \|$/ { on = 1; next } on' "$EXAMPLES/../action.yml" | sed 's/^        //' >"$W/step.sh"
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+printf '%s\n' "$TOOLKEEPER_UID:$TOOLKEEPER_GID" "$@" >"$SEEN"
+exit 3
+S
+chmod +x "$W/stub/docker"
+SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash "$W/step.sh"
+expect "the action's step runs the tier in the compose file's service as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
+	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
+rm -r "$W/stub" "$W/seen" "$W/step.sh"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
