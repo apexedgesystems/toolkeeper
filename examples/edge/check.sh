@@ -2089,5 +2089,35 @@ SEEN="$W/seen" TOOLKEEPER_UID=other TOOLKEEPER_GID=other PATH="$W/stub:$PATH" gi
 expect "the image hook gives docker the caller's user and group, whatever the environment held" 0 $? "^$(id -u):$(id -g)\$" "$(cat "$W/seen" 2>&1)"
 rm -rf "$W/stub" "$W/seen"
 
+# The make fragment.
+fresh
+mkdir cfg "it's" build
+cp toolkeeper.toml cfg/
+cp toolkeeper.toml "it's/t.toml"
+printf '[]\n' >build/compile_commands.json
+printf '[tool.db]\nrun = ["test", "-f", "{build_dir}/compile_commands.json"]\nneeds = "compile-db"\n' >db.toml
+printf 'bad   \n' >b.txt
+"$TK" make --manifest cfg/toolkeeper.toml --root . >root.mk
+out=$(make -s -f root.mk TOOLKEEPER="$TK" check-trailing-whitespace 2>&1)
+expect "make: --root is carried into the fragment, and its targets read that root" 2 $? "^b.txt: trailing whitespace$" "$out"
+make -s -f root.mk TOOLKEEPER="$TK" check-fix >/dev/null 2>&1
+expect "make: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
+"$TK" make --prefix lint- >prefix.mk
+out=$(make -s -f prefix.mk TOOLKEEPER="$TK" lint-echo 2>&1)
+expect "make takes --prefix, for its rules as for the names it declares" 0 $? "args:" "$out"
+"$TK" make --manifest "it's/t.toml" >quote.mk
+out=$(make -s -f quote.mk TOOLKEEPER="$TK" check-echo 2>&1)
+expect "make: a manifest path with a single quote survives" 0 $? "args:" "$out"
+"$TK" make --manifest db.toml >db.mk
+out=$(make -s -f db.mk TOOLKEEPER="$TK" check-db TOOLKEEPER_OPTS="--manifest db.toml --build-dir build" 2>&1)
+expect "make: TOOLKEEPER_OPTS gives a tool that needs the compile database its build directory" 0 $? "^db .*pass" "$out"
+# What the CMake fragment cannot carry, beside the cases above.
+for bad in "c\$d" 'c\d' 'c]d'; do
+	mkdir "$bad"
+	cp toolkeeper.toml "$bad/"
+	"$TK" cmake --manifest "$bad/toolkeeper.toml" >out 2>err
+	expect "cmake: a path that holds ${bad:1:1} is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
+done
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
