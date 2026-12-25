@@ -87,6 +87,14 @@ entry that begins with **Breaking:**.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
+- `toolkeeper image`: every tool that is not a distribution package,
+  toolkeeper among them, is in `bin`, `python`, `node` or `rust` under
+  `/opt/toolkeeper`, and none in `/usr/local/bin`, `/opt/node` or
+  `/opt/rust`; the Python environment was `/opt/toolkeeper` itself. The
+  Dockerfile holds a here-document, which BuildKit reads. An image that
+  copied the tools from the old paths copies `/opt/toolkeeper`, and a hook
+  that `install-hooks` wrote inside the image names toolkeeper at its old
+  path: write it again.
 
 ### Fixed
 
