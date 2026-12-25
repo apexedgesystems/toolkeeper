@@ -882,6 +882,20 @@ git add -A
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 4 >/dev/null 2>&1
 expect "nine files and four jobs are batches of four, four and one: a batch per job, of at least four files" 0 "$(code cmp <(sort "$W/calls") <(printf '1\n4\n4\n'))"
 rm -f "$W/calls"
+fresh
+cat >argc.sh <<'S'
+#!/bin/sh
+echo "$#" >>"$CALLS"
+S
+chmod +x argc.sh
+printf '[tool.split]\nrun = ["./argc.sh", "{files}"]\nfiles = ["*.py"]\n' >m6.toml
+deep=$(python3 -c "print(('d' * 250 + '/') * 12)")
+mkdir -p "$deep"
+for i in $(seq 800); do : >"$deep$i.py"; done
+git add -A
+CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 1 >/dev/null 2>&1
+expect "800 paths of 2.4 MB, past one command line: batches of 128 KiB, 43 files at most" 0 $? '^800 43$' "$(awk '{n += $1; if ($1 > m) m = $1} END {print n, m}' "$W/calls")"
+rm -f "$W/calls"
 
 # --- what git's index says -------------------------------------------------------
 fresh

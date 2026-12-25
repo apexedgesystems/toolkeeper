@@ -38,6 +38,10 @@ const STAGED: &[&str] = &[
 /// The most staged files git is asked about by name.
 const NAMED_FILES: usize = 16;
 
+/// The most bytes of paths one batch holds: what `xargs` puts on a command
+/// line unless told otherwise, and below every system's limit.
+const BATCH_BYTES: usize = 128 * 1024;
+
 /// The most of a whole-project tool's output kept for the report and the
 /// summary, in bytes. What it prints beyond that still reaches the terminal.
 const KEPT_BYTES: usize = 1024 * 1024;
@@ -220,7 +224,18 @@ fn run_batches(
         // One batch per job: a tool's start-up, an interpreter's above all,
         // costs more than an uneven share of the files does.
         let size = files.len().div_ceil(ctx.jobs).clamp(4, 1000);
-        files.chunks(size).collect()
+        // A batch also ends before the path that would take it past what
+        // one command line is sure to hold.
+        let (mut count, mut bytes) = (0, 0);
+        let fits = |path: &String, next: &String| {
+            (count, bytes) = (count + 1, bytes + path.len() + 1);
+            let fits = count < size && bytes + next.len() < BATCH_BYTES;
+            if !fits {
+                (count, bytes) = (0, 0);
+            }
+            fits
+        };
+        files.chunk_by(fits).collect()
     };
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![None; batches.len()]);

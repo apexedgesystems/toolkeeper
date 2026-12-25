@@ -96,9 +96,9 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `-- <args>`        | Arguments added to the one tool `--tool` selects (optional).                                       |
 
 - A tool with file globs runs in parallel batches, about one per job, of at
-  most 1,000 files and at least 4 where there are that many. Only a failing
-  batch's output is printed. A tool the catalogue marks `serial` (mypy,
-  rustfmt) is given every file in one invocation.
+  most 1,000 files or 128 KiB of paths, and at least 4 files where there are
+  that many. Only a failing batch's output is printed. A tool the catalogue
+  marks `serial` (mypy, rustfmt) is given every file in one invocation.
 - When checking, the tools with file globs run at the same time and share
   `--jobs` processes; their output is printed in the order of their names.
   A tool's time includes its wait for a free process, so the times do not

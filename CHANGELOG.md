@@ -68,6 +68,9 @@ entry that begins with **Breaking:**.
 
 ### Fixed
 
+- `toolkeeper run`: a batch holds at most 128 KiB of paths, so a tool given
+  many files with long paths is no longer unusable with the system's
+  `Argument list too long`.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build
