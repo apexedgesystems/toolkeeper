@@ -100,7 +100,8 @@ impl Slots {
     }
 }
 
-/// One tool's part of a run.
+/// What running one tool gave, before its `on_finding` says how findings
+/// count. The report's entry is made from it.
 struct Done {
     outcome: Outcome,
     /// How many files the tool was given.
@@ -145,6 +146,9 @@ fn pip_version(bin: &Path, package: &str) -> Option<String> {
     version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
 }
 
+/// The arguments of one invocation of `tool` over `files`: `template` with
+/// its placeholders filled in and the run's extra arguments added, ahead of
+/// the first file list or, without one, at the end.
 fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
     let build = ctx
         .build_dir
@@ -575,8 +579,9 @@ fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
 ///
 /// The tools that read files run at the same time when checking, sharing
 /// `ctx.jobs` processes, and one at a time when fixing, since two fixers may
-/// write the same file. Their output is shown in the order of their names. The tools
-/// without a file list then run one at a time with the terminal attached.
+/// write the same file. Their output is shown in the order of their names.
+/// The tools without a file list then run one at a time with the terminal
+/// attached.
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
     let (reading, whole): (Vec<usize>, Vec<usize>) =
