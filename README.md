@@ -164,9 +164,9 @@ manifest's tools.
 toolkeeper image [--check | --lock]
 ```
 
-| Option    | Description                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--check` | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
+| Option    | Description                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `--check` | Write nothing; exit 1 when a file is missing or stale (optional).                                                          |
 | `--lock`  | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image-1) (optional). |
 
 ### cmake
@@ -732,6 +732,9 @@ docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.ym
 - An image with its own `node` runs the node tools on it. Moving
   `/opt/toolkeeper/node/bin` ahead of `${PATH}` runs them, and everything
   else in the image, on the tools image's.
+- An image that runs no Rust tool leaves the toolchain behind, about
+  600 MB, with `COPY --from=tools --exclude=rust`; `doctor` then reports
+  the Rust tools as missing.
 
 CI pulls the tag, and builds and pushes only when the pull finds nothing.
 `TOOLKEEPER_IMAGE` names the repository; unset, the image is local under
@@ -834,9 +837,10 @@ The [examples](#examples) show a job.
 - CMake cannot rewrite the run path of a packed executable at install: one
   that links a shared library of the build tree is installed still naming
   that tree, without a message, unless `CMAKE_BUILD_WITH_INSTALL_RPATH`
-  links it with the installed run path from the start. `cmake --install
-  --strip` installs each packed file as packed, with `strip`'s refusal
-  printed; `-s` on the link line strips before the packing.
+  links it with the installed run path from the start.
+  `cmake --install --strip` installs each packed file as packed, with
+  `strip`'s refusal printed; `-s` on the link line strips before the
+  packing.
 - Linux is the supported system, and x86_64 the only processor it has been
   run on. Nothing in it is written for one processor.
 
