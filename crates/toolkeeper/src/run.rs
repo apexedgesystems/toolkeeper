@@ -44,7 +44,8 @@ const NAMED_FILES: usize = 16;
 const BATCH_BYTES: usize = 128 * 1024;
 
 /// The most of a whole-project tool's output kept for the report and the
-/// summary, in bytes. What it prints beyond that still reaches the terminal.
+/// summary, in bytes. What it prints beyond that still reaches the terminal,
+/// and of each line there the end is kept, a byte, which the summary counts.
 const KEPT_BYTES: usize = 1024 * 1024;
 
 /// The longest wait between two looks at a running tool and its output.
@@ -414,13 +415,20 @@ fn run_whole(
         .stderr(writer)
         .spawn()
         .map_err(failed)?;
-    let mut kept = Vec::new();
+    let (mut kept, mut last) = (Vec::new(), b'\n');
     let mut terminal = std::io::stdout();
     let read = attend(&mut child, &[pipe.as_fd()], |_, said| {
         deliver("standard output", &mut terminal, said);
         let room = KEPT_BYTES.saturating_sub(kept.len());
-        kept.extend_from_slice(&said[..said.len().min(room)]);
+        let (whole, ends) = said.split_at(said.len().min(room));
+        kept.extend_from_slice(whole);
+        kept.extend(ends.iter().filter(|&&byte| byte == b'\n'));
+        last = *said.last().unwrap_or(&last);
     });
+    // A last line without its end, past what is kept, is a line too.
+    if kept.len() >= KEPT_BYTES && last != b'\n' {
+        kept.push(b'\n');
+    }
     // The child is waited for even when reading failed, with the pipe closed
     // so a child still writing ends: none outlives its check.
     drop(pipe);

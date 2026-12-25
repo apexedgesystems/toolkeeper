@@ -172,6 +172,12 @@ printf '[tool.loud]\nrun = ["sh", "-c", "yes line | head -n 60000; exit 1"]\n' >
 "$TK" run --manifest m11.toml --tool loud --report out/r4.json --summary out/s4.md >/dev/null 2>&1
 expect "output over the report's limit is cut, and the report says so" 0 0 '"output_truncated": true' "$(cat out/r4.json)"
 expect "the summary shows the first lines and counts the rest" 0 0 '^59960 more lines in the log.$' "$(cat out/s4.md)"
+# 2 MB on 300,000 lines, and one more without its end: more than is kept of a whole-project tool's output.
+printf '[tool.long]\nrun = ["sh", "-c", "seq 300000; exit 1"]\n[tool.open]\nrun = ["sh", "-c", "seq 300000; printf last; exit 1"]\n' >m13.toml
+"$TK" run --manifest m13.toml --tool long --summary out/s7.md >/dev/null 2>&1
+expect "the summary counts the lines past what is kept of the output" 0 0 '^299960 more lines in the log.$' "$(cat out/s7.md)"
+"$TK" run --manifest m13.toml --tool open --summary out/s8.md >/dev/null 2>&1
+expect "and a last line without its end" 0 0 '^299961 more lines in the log.$' "$(cat out/s8.md)"
 # One line of 300 KB from a tool that fails: a summary keeps its start.
 printf '[tool.wide]\nrun = ["sh", "-c", "printf %%300000s x; exit 1"]\n' >wide.toml
 "$TK" run --manifest wide.toml --tool wide --summary out/s5.md >/dev/null 2>&1

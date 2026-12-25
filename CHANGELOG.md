@@ -118,6 +118,8 @@ entry that begins with **Breaking:**.
   a fetched dependency is, defines nothing and says so; it read the
   top-level project's manifest, and failed the configure where that project
   had none or had called it too. Call it in the top-level project.
+- `toolkeeper run --summary`: the count of further lines holds every line
+  a whole-project tool printed; past 1 MiB of output it left the rest out.
 - `toolkeeper run` and `doctor`: a process a tool leaves running with its
   output open, such as a server started in the background, holds the run
   for half a second after the tool has ended, and no longer until that
