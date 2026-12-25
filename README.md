@@ -238,7 +238,8 @@ The keys of a `[tool.<name>]` table:
 - A catalogue name that gives its own `run` runs as written: its `files`,
   `fix` and `needs` are the manifest's alone, and `config` reaches it as
   `{config}` only. The catalogue still says how the image installs the
-  tool and how its version is asked.
+  tool and how its version is asked. The version is asked of the command's
+  first word: a command that begins with a shell names no `version`.
 - Tool and tier names become target names in CMake and make: letters,
   digits, `.`, `_`, `+` and `-`, at most 255 of them. `all`, `fix` and
   `doctor` are reserved, and a tool and a tier may not share a name.

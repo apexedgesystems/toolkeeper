@@ -224,9 +224,9 @@ fn dockerfile(
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
-            Recipe::Copy { image, path } => {
+            Recipe::Copy { image, path, bin } => {
                 let from = pinned(&image_ref(image, version))?;
-                let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{}", t.bin);
+                let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
             }
             Recipe::Pip(name) => {
                 pip.push(package(name, version));

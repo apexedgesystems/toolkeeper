@@ -1150,6 +1150,10 @@ out=$("$TK" run --manifest own.toml 2>&1)
 expect "a catalogue name with its own run takes nothing of how the catalogue runs it" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
 out=$("$TK" run --manifest own.toml --fix 2>&1)
 expect "and has no fix mode the manifest does not give" 0 $? '^taplo .*skipped: no fix mode$' "$out"
+"$TK" image --manifest own.toml >/dev/null 2>&1
+expect "and the image holds the tool under its own name, not the shell's its command begins with" 0 $? \
+	'^COPY --from=tamasfe/taplo /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
+rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 rm -r bad.toml pbin 'p;bin' out err r.json
 
 # --- the lock file of image digests -------------------------------------------------

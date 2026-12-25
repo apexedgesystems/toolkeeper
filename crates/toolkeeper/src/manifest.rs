@@ -148,8 +148,13 @@ pub enum Recipe {
     /// A component of the Rust toolchain. The tool's version is the
     /// toolchain's, and every such tool in a manifest shares it.
     Rustup(String),
-    /// One executable copied from a published image, at this path in it.
-    Copy { image: String, path: String },
+    /// One executable copied from a published image, at this path in it,
+    /// and installed under the name `bin`.
+    Copy {
+        image: String,
+        path: String,
+        bin: String,
+    },
     /// Part of toolkeeper itself.
     Builtin,
     /// The project's own command: not in the catalogue, nothing to install.
@@ -218,6 +223,9 @@ fn resolve(
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
     }
 
+    // The name the image installs a copied tool under. It is never the first
+    // word of a `run`: that may be a shell, which the image holds already.
+    let installed = entry.bin.clone().or(def.bin.take());
     let (bin, mut check) = match entry.run.map(Cmd::into_args) {
         Some(mut args) if !args.is_empty() => {
             let bin = args.remove(0);
@@ -230,10 +238,7 @@ fn resolve(
                 env!("CARGO_PKG_VERSION")
             ));
         }
-        None => (
-            entry.bin.or(def.bin).unwrap_or_else(|| name.clone()),
-            def.check,
-        ),
+        None => (installed.clone().unwrap_or_else(|| name.clone()), def.check),
     };
     // A catalogue entry without `check` is provided to the build. No run
     // calls it, so a tier that named it would check nothing.
@@ -280,7 +285,11 @@ fn resolve(
         let copied = def.image.zip(def.image_path);
         let repo = def.apt_key.zip(def.apt_repo);
         copied
-            .map(|(image, path)| Recipe::Copy { image, path })
+            .map(|(image, path)| Recipe::Copy {
+                image,
+                path,
+                bin: installed.unwrap_or_else(|| name.clone()),
+            })
             .or(def.apt.map(|package| Recipe::Apt { package, repo }))
             .or(def.pip.map(Recipe::Pip))
             .or(def.npm.map(Recipe::Npm))

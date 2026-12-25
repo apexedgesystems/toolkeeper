@@ -76,6 +76,9 @@ entry that begins with **Breaking:**.
   as findings, which `on_finding = "report"` let pass with exit 0.
 - A tool or tier name of more than 255 characters is refused; `run`,
   `list` and `doctor` ended without a result on one of more than 65,535.
+- `toolkeeper image`: a catalogue tool with a `run` of its own is copied
+  into the image under its own name; one whose command begins with a shell
+  was copied over the name `sh`, ahead of the image's shell on the path.
 - `trailing-whitespace` and `mixed-line-ending` read a binary file's
   first 8,000 bytes and no more; a binary file larger than memory made
   both unusable.
