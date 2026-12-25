@@ -1851,5 +1851,47 @@ expect "eighteen files and four jobs are four batches, one per job" 0 "$(code cm
 out=$(python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' "$TK" run --manifest run.toml --tool terminal 2>&1)
 expect "a whole-project tool runs with the terminal attached" 0 $? "^terminal .*pass" "$out"
 
+# What a report and a summary keep.
+fresh
+cat >keep.toml <<'T'
+[tool.advice]
+run        = ["sh", "-c", "echo advice-line; exit 1"]
+on_finding = "report"
+
+[tool.exact]
+run = ["sh", "-c", "head -c 262144 /dev/zero | tr '\\0' x; exit 1"]
+
+[tool.forty]
+run = ["sh", "-c", "seq 40; exit 1"]
+
+[tool.gone]
+run = "/no/such/program"
+
+[tool.marker]
+run = ["sh", "-c", "echo marker-line; exit 1"]
+
+[tool.over]
+run = ["sh", "-c", "head -c 262145 /dev/zero | tr '\\0' x; exit 1"]
+T
+"$TK" run --manifest keep.toml --tool marker --summary s.md >/dev/null 2>&1
+expect "--summary alone keeps a whole-project tool's output too" 1 $? '^marker-line$' "$(cat s.md)"
+"$TK" run --manifest keep.toml --tool advice --summary sr.md >/dev/null 2>&1
+expect "findings that are only reported: the summary says passed, and shows the result without the output" 0 $? \
+	'^### toolkeeper: selected tools: passed .*| advice | reported | .* output=0$' "$(tr -s '\n' ' ' <sr.md)output=$(grep -c advice-line sr.md)"
+"$TK" run --manifest keep.toml --tool gone --summary su.md >/dev/null 2>&1
+expect "an unusable tool: the summary says a tool could not run, and why" 2 $? \
+	'^### toolkeeper: selected tools: a tool could not run .*| gone | unusable: .* is not installed' "$(tr -s '\n' ' ' <su.md)"
+"$TK" run --manifest keep.toml --tool forty --summary s40.md >/dev/null 2>&1
+expect "a failing tool's forty lines are all in the summary, with no count of more" 1 $? '^40 0$' "$(grep -c '^[0-9][0-9]*$' s40.md) $(grep -c 'more lines' s40.md)"
+"$TK" run --manifest keep.toml --tool exact --tool over --report r.json >/dev/null 2>&1
+expect "output of exactly 256 KiB is kept whole in the report, and one byte more is cut to it" 1 $? '^exact 262144 False over 262144 True$' \
+	"$(python3 -c 'import json; print(*[x for t in json.load(open("r.json"))["tools"] for x in (t["name"], len(t["output"]), t["output_truncated"])])')"
+printf 'bad   \n' >b.txt
+git add b.txt
+"$TK" run --tier commit --staged --report r.json >/dev/null 2>&1
+expect "the report records the toolkeeper, the manifest, the root and what was asked, and each tool's count of files" 1 $? \
+	"^1 $("$TK" --version | cut -d ' ' -f 2) $PWD/toolkeeper.toml $PWD commit True False 1 echo:0 trailing-whitespace:1\$" \
+	"$(python3 -c 'import json; d = json.load(open("r.json")); print(d["schema"], d["toolkeeper"], d["manifest"], d["root"], d["tier"], d["staged"], d["fix"], d["exit_code"], *[t["name"] + ":" + str(t["files"]) for t in d["tools"]])')"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
