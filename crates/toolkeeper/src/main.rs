@@ -389,7 +389,9 @@ fn run_tools(
     let fix = o.on("--fix");
     let staged = staged.then(|| run::staged(&root)).transpose()?;
     let same_as_staged = |root: &Path, staged: &Option<Vec<String>>, found: &str, to_do: &str| {
-        let (Some(staged), false) = (staged, fix) else {
+        // With nothing staged no file can differ, and git, given no name,
+        // would compare every file of the project.
+        let (Some(staged), false) = (staged.as_ref().filter(|s| !s.is_empty()), fix) else {
             return Ok(());
         };
         let partly = run::partly_staged(root, staged)?;

@@ -97,6 +97,8 @@ entry that begins with **Breaking:**.
   inside the image names toolkeeper at its old path: write it again.
 - The built-in checks take less time at a commit in a repository of many
   files.
+- A commit with nothing staged, as `git commit --amend` of the message
+  alone, takes less time in a repository of many files.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
