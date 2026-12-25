@@ -458,6 +458,6 @@ mod tests {
         let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
         let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
         let project = Project::parse(&tables.join("\n")).unwrap();
-        assert_eq!(project.tools.len(), 38);
+        assert_eq!(project.tools.len(), catalogue.len());
     }
 }
