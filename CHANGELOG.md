@@ -76,6 +76,12 @@ entry that begins with **Breaking:**.
   as findings, which `on_finding = "report"` let pass with exit 0.
 - A tool or tier name of more than 255 characters is refused; `run`,
   `list` and `doctor` ended without a result on one of more than 65,535.
+- `trailing-whitespace` and `mixed-line-ending` read a binary file's
+  first 8,000 bytes and no more; a binary file larger than memory made
+  both unusable.
+- A `version` with a suffix, such as `2.13.1-beta`, is compared without
+  it; the tool the image installed under that version was reported as a
+  wrong version, and no run used it.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build

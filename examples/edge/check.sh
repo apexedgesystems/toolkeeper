@@ -472,6 +472,13 @@ chmod 000 locked.txt
 out=$("$TK" run --manifest m8.toml --tool trailing-whitespace 2>&1)
 expect "a file check that cannot read a file: unusable, exit 2" 2 $? "UNUSABLE: locked.txt: Permission denied" "$out"
 chmod 644 locked.txt
+# A binary file is told from its first bytes and read no further: one too
+# large to hold in memory is passed over, and the text beside it is read.
+truncate -s 1T sparse.bin
+printf 'bad   \n' >beside.txt
+out=$("$TK" run --manifest m8.toml --tool trailing-whitespace 2>&1)
+expect "a binary file larger than memory is passed over, and the text beside it read" 0 $? "^beside.txt: trailing whitespace$" "$out"
+rm sparse.bin beside.txt
 
 # --- links that cannot be examined -------------------------------------------------
 # A directory without search permission hides what is in it: a link below it

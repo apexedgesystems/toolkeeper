@@ -4,6 +4,7 @@
 //! run in the project root.
 
 use std::collections::HashSet;
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::git;
@@ -36,6 +37,19 @@ const MAX_LINKS: usize = 40;
 /// applies.
 fn binary(data: &[u8]) -> bool {
     data[..data.len().min(SNIFF)].contains(&0)
+}
+
+/// What `file` holds when it is text; `None` for a binary file, which is
+/// told from its first bytes and read no further, whatever its size.
+fn read_text(file: &str) -> std::io::Result<Option<Vec<u8>>> {
+    let mut from = std::fs::File::open(file)?;
+    let mut data = Vec::new();
+    from.by_ref().take(SNIFF as u64).read_to_end(&mut data)?;
+    if binary(&data) {
+        return Ok(None);
+    }
+    from.read_to_end(&mut data)?;
+    Ok(Some(data))
 }
 
 /// `data` with spaces, tabs, vertical tabs and form feeds removed from the
@@ -94,10 +108,9 @@ fn text(
         if !regular(Path::new("."), file, &mut real)? {
             continue;
         }
-        let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-        if binary(&data) {
+        let Some(data) = read_text(file).map_err(|e| format!("{file}: {e}"))? else {
             continue;
-        }
+        };
         let wanted = clean(&data);
         if wanted == data {
             continue;
