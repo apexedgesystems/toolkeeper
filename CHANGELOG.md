@@ -59,6 +59,17 @@ entry that begins with **Breaking:**.
 
 ### Fixed
 
+- `toolkeeper image`: a `with` package or a version that holds more than a
+  plain name, such as `setuptools<81`, is one quoted word of the install
+  command; unquoted, the shell read `<81` as a file to open and the build
+  failed.
+- `toolkeeper run --summary`: a line of a failing tool's output is cut at
+  6.4 KiB, so one long line no longer makes a summary of megabytes.
+- `toolkeeper cmake`: the fragment says which provided tool is not usable,
+  and `toolkeeper_upx()` no longer advises adding a `[tool.upx]` that is
+  there.
+- `toolkeeper run` with provided tools alone selected is refused; it
+  exited 0 with nothing checked.
 - `toolkeeper image`: the stage that builds toolkeeper installs it into a
   directory on the path, so the image build no longer prints cargo's
   warning about one that is not.

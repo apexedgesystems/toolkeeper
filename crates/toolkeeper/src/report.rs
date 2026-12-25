@@ -158,7 +158,7 @@ impl Report {
             let shown = lines.len().min(SUMMARY_LINES);
             let _ = write!(out, "\n**{}**\n\n````text\n", e.name);
             for line in &lines[..shown] {
-                out.push_str(line);
+                out.push_str(limited(line, OUTPUT_LIMIT / SUMMARY_LINES).0);
                 out.push('\n');
             }
             out.push_str("````\n");

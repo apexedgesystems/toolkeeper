@@ -141,10 +141,18 @@ fn extra_packages(project: &Project) -> Result<Vec<String>, String> {
     Ok(project.image.packages.clone())
 }
 
-/// `items` sorted, without repeats, one per continued line.
+/// `items` sorted, without repeats, one per continued line. An item that
+/// holds more than a plain package name, such as `setuptools<81`, is one
+/// single-quoted word, so the shell passes it on as written.
 fn lines(mut items: Vec<String>) -> String {
     items.sort_unstable();
     items.dedup();
+    for item in &mut items {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._=@/+-[]*:".contains(c);
+        if !item.chars().all(plain) {
+            *item = format!("'{}'", item.replace('\'', "'\\''"));
+        }
+    }
     items.join(" \\\n      ")
 }
 

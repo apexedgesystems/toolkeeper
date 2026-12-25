@@ -202,8 +202,9 @@ Paths on the command line are taken from the directory toolkeeper is
 started in. Paths in the manifest, such as a `run` of `./check.sh` or a
 `config` file, are taken from the project root, where every tool runs.
 
-An option is refused with a command whose result it does not change:
-`run --check` and `image --tool x` are errors.
+`--tier` and `--tool` together select the tools that are in both. An option
+is refused with a command whose result it does not change: `run --check`
+and `image --tool x` are errors.
 
 ---
 
@@ -357,7 +358,8 @@ why.
   git ignores too. It fetches its vulnerability database, 1.9 GB, when it
   holds none or a newer one is due; the image holds none, so each run in a
   new container fetches it. `args = ["--scanners", "secret"]` leaves the
-  database out and needs no network.
+  database out and needs no network. The default arguments need a trivy
+  that knows `--skip-version-check`: 0.65.0 does, 0.58.1 does not.
 - `osv-scanner` reads the lock files git does not ignore and asks
   `api.osv.dev` about their packages at every run. A project with no lock
   file is a status other than 0 too.
@@ -575,6 +577,10 @@ ARGS="--severity=error"` passes `ARGS` after `--`, and `TOOLKEEPER` and
 a temporary file means a manifest toolkeeper refuses leaves no empty
 fragment for the next run to include. `toolkeeper make` refuses a manifest
 or root path that holds `#` or a line break; a path with spaces is carried.
+
+The fragment names no build directory. A tool that needs the compile
+database is given one through the variable:
+`make check-clang-tidy TOOLKEEPER_OPTS="--manifest toolkeeper.toml --build-dir build"`.
 
 ### Sanitizer builds
 
@@ -825,6 +831,9 @@ The [examples](#examples) show a job.
   the tools for its language. The large-file limit and the batch size are
   not settings.
 - A tool's usage error is counted as findings.
+- No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and
+  leaves the tools it started running; an interrupt from the terminal
+  reaches them all.
 - `check-symlinks` puts each link to the system once. On the one
   workstation it was measured on, Linux 6.8 now and then refused a path
   through more than 20 links that it otherwise follows. The check is then

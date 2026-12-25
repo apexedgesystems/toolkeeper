@@ -142,6 +142,10 @@ printf '[tool.loud]\nrun = ["sh", "-c", "yes line | head -n 60000; exit 1"]\n' >
 "$TK" run --manifest m11.toml --tool loud --report out/r4.json --summary out/s4.md >/dev/null 2>&1
 expect "output over the report's limit is cut, and the report says so" 0 0 '"output_truncated": true' "$(cat out/r4.json)"
 expect "the summary shows the first lines and counts the rest" 0 0 '^59960 more lines in the log.$' "$(cat out/s4.md)"
+# One line of 300 KB from a tool that fails: a summary keeps its start.
+printf '[tool.wide]\nrun = ["sh", "-c", "printf %%300000s x; exit 1"]\n' >wide.toml
+"$TK" run --manifest wide.toml --tool wide --summary out/s5.md >/dev/null 2>&1
+expect "a line longer than a summary takes is cut there" 0 "$(code test "$(wc -c <out/s5.md)" -lt 10000)"
 out=$("$TK" list --report x.json 2>&1)
 expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list.$" "$out"
 
@@ -963,10 +967,11 @@ rm -r "$W/stub" "$W/stage.sh" "$W/args"
 # What the image installs: a pip tool with the packages beside it, and one
 # Rust toolchain for the tools that come with it.
 fresh
-printf '[tool.flake8]\nversion = "7.1.1"\nwith = ["flake8-bugbear"]\n[tool.rustfmt]\nversion = "1.89"\n[tool.cargo-fmt]\nversion = "1.89"\n' >toolkeeper.toml
+printf '[tool.flake8]\nversion = "7.1.1"\nwith = ["flake8-bugbear", "setuptools<81"]\n[tool.rustfmt]\nversion = "1.89"\n[tool.cargo-fmt]\nversion = "1.89"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "the image installs a pip tool at its version with the packages beside it, and the Rust toolchain" 0 $? \
 	"FROM rust:1.89-slim AS rust .*pip install --no-cache-dir .* flake8-bugbear .* flake8==7.1.1 " "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
+expect "and a package that carries a specifier is one quoted word of that command" 0 "$(code grep -e "^ *'setuptools<81'\$" toolkeeper.Dockerfile)"
 # The toolchain is moved out of rustup's directory and put ahead of the
 # base image's entries on the path, so its tools are found before any the
 # base image holds and a toolchain file in the project has nothing to steer.
