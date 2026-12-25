@@ -89,13 +89,10 @@ endfunction()
 # toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])
 #
 # With TOOLKEEPER_UPX on, packs the executable <target> each time it is
-# linked: in place, so the packed file is the one that is run, tested and
-# installed, or into OUTPUT, which leaves the executable as linked and is
-# removed by the build's clean. With the option off, the default, only
-# <target> is checked. ARGS go to UPX ahead of the file; without them UPX
-# chooses the compression. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and
-# no other: the targets fragment sets it for a manifest that names upx, so no
-# second lookup can choose a UPX the manifest's version check refused.
+# linked, in place or into OUTPUT; with it off, the default, only <target>
+# is checked. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and no other:
+# the targets fragment sets it for a manifest that names upx, so no second
+# lookup can choose a UPX the manifest's version check refused.
 function(toolkeeper_upx _target)
   option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
