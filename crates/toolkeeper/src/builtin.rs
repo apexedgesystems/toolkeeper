@@ -258,9 +258,11 @@ pub fn main(args: &[String]) -> Result<u8, String> {
             Ok(code)
         }
         "check-merge-conflict" => {
-            let merging = merging()?;
+            if !merging()? {
+                return Ok(0);
+            }
             let mut code = 0;
-            for file in files.iter().filter(|_| merging) {
+            for file in files {
                 let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
                 for line in conflict_lines(&data) {
                     say(&format!("{file}:{line}: merge conflict marker"));
