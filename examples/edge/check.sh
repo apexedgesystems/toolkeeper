@@ -1893,5 +1893,37 @@ expect "the report records the toolkeeper, the manifest, the root and what was a
 	"^1 $("$TK" --version | cut -d ' ' -f 2) $PWD/toolkeeper.toml $PWD commit True False 1 echo:0 trailing-whitespace:1\$" \
 	"$(python3 -c 'import json; d = json.load(open("r.json")); print(d["schema"], d["toolkeeper"], d["manifest"], d["root"], d["tier"], d["staged"], d["fix"], d["exit_code"], *[t["name"] + ":" + str(t["files"]) for t in d["tools"]])')"
 
+# The files a run is given, and where its tools run.
+fresh
+for i in $(seq 10 21); do printf 'x\n' >"p$i.txt"; done
+git add p1*.txt p2*.txt
+for i in $(seq 10 21); do printf 'y\n' >>"p$i.txt"; done
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "twelve staged files with unstaged changes: ten are named and the rest counted" 2 $? \
+	"^toolkeeper: 12 staged file(s) .*: p10.txt, .*, p19.txt and 2 more\. Stage" "$out"
+fresh
+mkdir sub
+manifest sub/toolkeeper.toml
+printf 'good\n' >sub/p.txt
+git add sub
+printf 'bad   \n' >sub/p.txt
+out=$(cd sub && "$TK" run --hook pre-commit 2>&1)
+expect "below the repository top too, a staged file whose working copy differs is refused, by its path from the root" 2 $? \
+	"1 staged file(s) .*: p.txt\. Stage" "$out"
+fresh
+git mv a.txt renamed.txt
+out=$("$TK" files --staged --tool trailing-whitespace 2>&1)
+expect "a staged rename gives a tool the file under its new name" 0 $? '^trailing-whitespace	renamed.txt$' "$out"
+fresh
+git checkout -q -b other
+printf 'theirs\n' >a.txt
+git commit -q -am theirs
+git checkout -q main
+printf 'ours\n' >a.txt
+git commit -q -am ours
+git merge -q other >/dev/null 2>&1
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a file in conflict, which the index holds once per side, is given to a tool once" 0 $? '^1$' "$(printf '%s\n' "$out" | grep -c '	a.txt$')"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
