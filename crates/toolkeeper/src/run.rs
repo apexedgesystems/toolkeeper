@@ -403,7 +403,7 @@ pub fn symlink_in(root: &Path, path: &Path) -> Option<PathBuf> {
     path.components().find_map(|part| {
         at.push(part);
         at.symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
+            .is_ok_and(|m| m.is_symlink())
             .then(|| at.clone())
     })
 }
@@ -439,7 +439,7 @@ pub fn regular(root: &Path, file: &str, real: &mut HashSet<String>) -> Result<bo
             continue;
         }
         match root.join(dir).symlink_metadata() {
-            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
+            Ok(meta) if meta.is_symlink() => return Ok(false),
             Ok(_) => _ = real.insert(dir.to_owned()),
             Err(_) => {}
         }

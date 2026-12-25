@@ -198,7 +198,7 @@ fn leads_nowhere(link: &Path) -> bool {
         at.extend(target.components());
         match examine(&at, false) {
             Ok(None) => return true,
-            Ok(Some(meta)) if meta.file_type().is_symlink() => {}
+            Ok(Some(meta)) if meta.is_symlink() => {}
             _ => return false,
         }
     }
@@ -283,7 +283,7 @@ pub fn main(args: &[String]) -> Result<u8, String> {
                 let failed = |e| format!("{link}: {e}");
                 let is_link = examine(at, false)
                     .map_err(failed)?
-                    .is_some_and(|meta| meta.file_type().is_symlink());
+                    .is_some_and(|meta| meta.is_symlink());
                 if !is_link {
                     continue;
                 }
