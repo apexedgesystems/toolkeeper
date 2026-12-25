@@ -10,7 +10,7 @@ use std::sync::{Condvar, Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
 use crate::git;
-use crate::manifest::{OnFinding, Project, Recipe, Tool, globs};
+use crate::manifest::{OnFinding, Project, Recipe, Tool};
 use crate::report::{Entry, Report};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -98,12 +98,6 @@ impl Slots {
         self.freed.notify_one();
         out
     }
-}
-
-/// The project's files that tools may be given: inside the manifest's
-/// `include` when it has one, outside its `exclude`.
-pub struct Scope {
-    files: Vec<String>,
 }
 
 /// One tool's part of a run.
@@ -323,7 +317,7 @@ fn run_whole(
 }
 
 /// Run one tool, or say why it was not run.
-fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done, String> {
+fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     let start = Instant::now();
     let done = |outcome, files, output| Done {
         outcome,
@@ -332,26 +326,26 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done
         output,
     };
     let template = match (ctx.fix, &tool.check, &tool.fix) {
-        (_, None, _) => return Ok(done(Outcome::Skipped("provided, not run"), 0, Vec::new())),
+        (_, None, _) => return done(Outcome::Skipped("provided, not run"), 0, Vec::new()),
         (false, Some(check), _) => check,
         (true, _, Some(fix)) => fix,
-        (true, _, None) => return Ok(done(Outcome::Skipped("no fix mode"), 0, Vec::new())),
+        (true, _, None) => return done(Outcome::Skipped("no fix mode"), 0, Vec::new()),
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
-        return Ok(done(Outcome::Unusable(why), 0, Vec::new()));
+        return done(Outcome::Unusable(why), 0, Vec::new());
     }
     // A tool with nothing to read is skipped before it is looked for: a
     // commit that touches none of its files does not pay for its start-up,
     // and does not need it installed.
-    let matched = scope.files_for(tool)?;
+    let matched = files_for(scope, tool);
     if !tool.files.is_empty() && matched.is_empty() {
-        return Ok(done(Outcome::Skipped("no matching files"), 0, Vec::new()));
+        return done(Outcome::Skipped("no matching files"), 0, Vec::new());
     }
     // Asking a tool its version starts a process too, so it takes a slot.
     let bin = match slots.hold(|| usable(tool, &ctx.root, ctx.build_dir.as_deref())) {
         Ok(bin) => bin,
-        Err(why) => return Ok(done(Outcome::Unusable(why), 0, Vec::new())),
+        Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
     };
     // A tool that takes no file list runs once with the terminal attached, so
     // a long project command shows its progress as it goes. Only a tool that
@@ -362,11 +356,11 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done
     } else {
         run_batches(&bin, template, tool, ctx, slots, &matched)
     };
-    Ok(match ran {
+    match ran {
         Ok((true, output)) => done(Outcome::Pass, matched.len(), output),
         Ok((false, output)) => done(Outcome::Findings, matched.len(), output),
         Err(why) => done(Outcome::Unusable(why), 0, Vec::new()),
-    })
+    }
 }
 
 /* ----------------------------- API ----------------------------- */
@@ -549,39 +543,30 @@ pub fn partly_staged(root: &Path) -> Result<Vec<String>, String> {
     Ok(both)
 }
 
-impl Scope {
-    /// The project's files under `root`, or only the staged ones, narrowed
-    /// by the manifest's `include` and `exclude`. Paths are relative to
-    /// `root`, so a manifest below the repository's top works.
-    pub fn of(project: &Project, root: &Path, staged: bool) -> Result<Self, String> {
-        let include = globs(&project.include)?;
-        let exclude = globs(&project.exclude)?;
-        // A symlink, or a file below one, is not given to a tool: a fixer
-        // would write through it, possibly outside the project.
-        // `check-symlinks` reads them from the index.
-        let (mut files, mut real) = (Vec::new(), HashSet::new());
-        for f in git::paths(root, if staged { STAGED } else { ALL })? {
-            if (project.include.is_empty() || include.is_match(&f))
-                && !exclude.is_match(&f)
-                && regular(root, &f, &mut real)?
-            {
-                files.push(f);
-            }
+/// The project's files that tools may be given: those under `root`, or only
+/// the staged ones, inside the manifest's `include` when it has one, outside
+/// its `exclude`. Paths are relative to `root`, so a manifest below the
+/// repository's top works.
+fn scope(project: &Project, root: &Path, staged: bool) -> Result<Vec<String>, String> {
+    // A symlink, or a file below one, is not given to a tool: a fixer
+    // would write through it, possibly outside the project.
+    // `check-symlinks` reads them from the index.
+    let (mut files, mut real) = (Vec::new(), HashSet::new());
+    for f in git::paths(root, if staged { STAGED } else { ALL })? {
+        if (project.include.is_empty() || project.include.is_match(&f))
+            && !project.exclude.is_match(&f)
+            && regular(root, &f, &mut real)?
+        {
+            files.push(f);
         }
-        Ok(Self { files })
     }
+    Ok(files)
+}
 
-    /// The files `tool` is given, in path order.
-    pub fn files_for(&self, tool: &Tool) -> Result<Vec<String>, String> {
-        let want = globs(&tool.files)?;
-        let skip = globs(&tool.exclude)?;
-        Ok(self
-            .files
-            .iter()
-            .filter(|f| want.is_match(f) && !skip.is_match(f))
-            .cloned()
-            .collect())
-    }
+/// The files of `scope` that `tool` is given, in path order.
+fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
+    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
+    scope.iter().filter(given).cloned().collect()
 }
 
 /// Run `tools` and print a summary. The report's code is the process exit
@@ -597,17 +582,17 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let (reading, whole): (Vec<usize>, Vec<usize>) =
         (0..tools.len()).partition(|&i| !tools[i].files.is_empty());
     let scope = if reading.is_empty() {
-        Scope { files: Vec::new() }
+        Vec::new()
     } else {
-        Scope::of(project, &ctx.root, ctx.staged)?
+        scope(project, &ctx.root, ctx.staged)?
     };
     let slots = Slots::new(ctx.jobs);
 
-    let mut done: Vec<Option<Result<Done, String>>> = tools.iter().map(|_| None).collect();
+    let mut done: Vec<Option<Done>> = tools.iter().map(|_| None).collect();
     std::thread::scope(|s| {
         let (tx, rx) = mpsc::channel();
         for &i in &reading {
-            let (tx, scope, slots) = (tx.clone(), &scope, &slots);
+            let (tx, scope, slots) = (tx.clone(), &*scope, &slots);
             let worker = s.spawn(move || {
                 let _ = tx.send((i, run_tool(tools[i], ctx, scope, slots)));
             });
@@ -620,9 +605,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
         for (i, result) in rx {
             done[i] = Some(result);
             while let Some(Some(next)) = reading.get(shown).map(|&j| &done[j]) {
-                if let Ok(d) = next {
-                    deliver("standard output", std::io::stdout(), &d.output);
-                }
+                deliver("standard output", std::io::stdout(), &next.output);
                 shown += 1;
             }
         }
@@ -636,14 +619,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let mut table = String::new();
     let mut entries = Vec::with_capacity(tools.len());
     for (tool, d) in tools.iter().zip(done) {
-        // A tool that could not be started is a result like any other, so the
-        // rest of the run and its report still stand.
-        let d = d.expect("every tool was run").unwrap_or_else(|why| Done {
-            outcome: Outcome::Unusable(why),
-            files: 0,
-            secs: 0.0,
-            output: Vec::new(),
-        });
+        let d = d.expect("every tool was run");
         let (result, reason, label) = match &d.outcome {
             Outcome::Pass => ("pass", None, "pass".to_owned()),
             Outcome::Findings if tool.on_finding == OnFinding::Report => {
@@ -706,10 +682,10 @@ pub fn files(
     root: &Path,
     staged: bool,
 ) -> Result<String, String> {
-    let scope = Scope::of(project, root, staged)?;
+    let scope = scope(project, root, staged)?;
     let mut out = String::new();
     for tool in tools.iter().filter(|t| !t.files.is_empty()) {
-        for f in scope.files_for(tool)? {
+        for f in files_for(&scope, tool) {
             let _ = writeln!(out, "{}\t{f}", tool.name);
         }
     }

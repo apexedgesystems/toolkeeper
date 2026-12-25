@@ -183,8 +183,10 @@ pub struct Tool {
     pub version_bin: Option<String>,
     pub tiers: Vec<String>,
     pub on_finding: OnFinding,
-    pub files: Vec<String>,
-    pub exclude: Vec<String>,
+    /// The files the tool is given, and those among them it is not. Empty
+    /// `files`: the tool is run once, with no file list.
+    pub files: GlobSet,
+    pub exclude: GlobSet,
     /// Arguments after the binary, with `{...}` placeholders unexpanded.
     /// `None` for a provided tool: the build calls it, and no run does.
     pub check: Option<Vec<String>>,
@@ -205,8 +207,8 @@ pub struct Tool {
 #[derive(Debug)]
 pub struct Project {
     pub tiers: BTreeMap<String, String>,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
+    pub include: GlobSet,
+    pub exclude: GlobSet,
     pub image: Image,
     pub hooks: BTreeMap<String, String>,
     pub tools: Vec<Tool>,
@@ -306,6 +308,11 @@ fn resolve(
         ));
     }
 
+    // A pattern that is no glob is the manifest's error, whichever command
+    // reads it.
+    let globs = |patterns| globs(patterns).map_err(|e| format!("tool `{name}`: {e}"));
+    let (files, exclude) = (globs(&files)?, globs(&entry.exclude)?);
+
     Ok(Tool {
         bin,
         version: entry.version,
@@ -316,7 +323,7 @@ fn resolve(
         tiers: entry.tiers,
         on_finding: entry.on_finding,
         files,
-        exclude: entry.exclude,
+        exclude,
         check,
         fix,
         config: entry.config,
@@ -341,7 +348,7 @@ pub fn target_name(text: &str) -> bool {
 }
 
 /// `patterns` as one matcher, or the pattern that is not a glob.
-pub fn globs(patterns: &[String]) -> Result<GlobSet, String> {
+fn globs(patterns: &[String]) -> Result<GlobSet, String> {
     let mut set = GlobSetBuilder::new();
     for p in patterns {
         set.add(Glob::new(p).map_err(|e| e.to_string())?);
@@ -398,19 +405,10 @@ impl Project {
                 ));
             }
         }
-        // A pattern that is no glob is the manifest's error, whichever
-        // command reads it.
-        globs(&file.include)?;
-        globs(&file.exclude)?;
-        for t in &tools {
-            for patterns in [&t.files, &t.exclude] {
-                globs(patterns).map_err(|e| format!("tool `{}`: {e}", t.name))?;
-            }
-        }
         Ok(Self {
             tiers: file.tiers,
-            include: file.include,
-            exclude: file.exclude,
+            include: globs(&file.include)?,
+            exclude: globs(&file.exclude)?,
             image: file.image,
             hooks: file.hooks,
             tools,
