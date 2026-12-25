@@ -152,12 +152,12 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         .map(|p| p.to_string_lossy())
         .unwrap_or_default();
     let mut args = Vec::with_capacity(template.len() + ctx.extra.len() + files.len());
-    let mut extra = Some(&ctx.extra);
+    let mut extra = ctx.extra.as_slice();
     for a in template {
         if a == "{files}" {
             // Options go ahead of the paths: some tools stop reading them at
             // the first path.
-            args.extend(extra.take().into_iter().flatten().cloned());
+            args.extend_from_slice(std::mem::take(&mut extra));
             // A path is never read as an option: `-x` is passed as `./-x`.
             args.extend(files.iter().map(|f| {
                 if f.starts_with('-') {
@@ -174,7 +174,7 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
             );
         }
     }
-    args.extend(extra.take().into_iter().flatten().cloned());
+    args.extend_from_slice(extra);
     args
 }
 
