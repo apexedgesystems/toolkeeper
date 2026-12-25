@@ -34,7 +34,7 @@ cargo install --locked --path toolkeeper/crates/toolkeeper   # puts toolkeeper i
 
 This needs Rust 1.89 or newer and git. toolkeeper itself is one executable
 of about 2 MB. The tools a manifest names are separate programs: they come
-from the host or from the [generated image](#image-1), and `toolkeeper
+from the host or from the [generated image](#image), and `toolkeeper
 doctor` says which are present. The [built-in checks](#catalogue) need
 nothing else.
 
@@ -107,95 +107,35 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 - A selection that names no tool (an empty tier) is an error: a gate that
   checked nothing does not pass.
 
-### list
+### Other commands
 
-Prints the selected tools: version, policy, catalogue, custom or provided,
-tiers.
+| Command         | Synopsis                                                                   | Result                                                                                                                        |
+| --------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `list`          | `toolkeeper list [--tier <name>] [--tool <name>]...`                       | Prints the selected tools: version, policy, catalogue, custom or provided, tiers.                                             |
+| `files`         | `toolkeeper files [--tier <name>] [--tool <name>]... [--staged]`           | Prints the files each selected tool is given, as `tool<TAB>path`.                                                             |
+| `doctor`        | `toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]` | Prints each selected tool's path and installed version against the wanted one.                                                |
+| `install-hooks` | `toolkeeper install-hooks [--image]`                                       | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                                       |
+| `remove-hooks`  | `toolkeeper remove-hooks`                                                  | Removes the git hooks toolkeeper wrote.                                                                                       |
+| `image`         | `toolkeeper image [--check \| --lock]`                                     | Writes a Dockerfile and a compose file for an [image](#image) of the manifest's tools.                                        |
+| `cmake`         | `toolkeeper cmake [--prefix <text>]`                                       | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and the path of each [provided tool](#provided-tools). |
+| `make`          | `toolkeeper make [--prefix <text>]`                                        | Prints a [make](#make) fragment with a target per tool and per tier.                                                          |
 
-```text
-toolkeeper list [--tier <name>] [--tool <name>]...
-```
+### Options
 
-### files
+The options of `run` alone are in its table.
 
-Prints the files each selected tool is given, as `tool<TAB>path`.
-
-```text
-toolkeeper files [--tier <name>] [--tool <name>]... [--staged]
-```
-
-### doctor
-
-Prints each selected tool's path and installed version against the wanted
-one. With `--build-dir` it also checks that the directory holds the compile
-database a tool needs, as a run with that directory would.
-
-```text
-toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]
-```
-
-### install-hooks
-
-Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.
-
-```text
-toolkeeper install-hooks [--image]
-```
-
-| Option    | Description                                             |
-| --------- | ------------------------------------------------------- |
-| `--image` | The hooks run their tier in the tools image (optional). |
-
-### remove-hooks
-
-Removes the git hooks toolkeeper wrote.
-
-```text
-toolkeeper remove-hooks
-```
-
-### image
-
-Writes a Dockerfile and a compose file for an [image](#image-1) of the
-manifest's tools.
-
-```text
-toolkeeper image [--check | --lock]
-```
-
-| Option    | Description                                                                                                                |
-| --------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `--check` | Write nothing; exit 1 when a file is missing or stale (optional).                                                          |
-| `--lock`  | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image-1) (optional). |
-
-### cmake
-
-Prints a [CMake](#cmake-1) fragment with a target per tool and per tier,
-and the path of each [provided tool](#provided-tools).
-
-```text
-toolkeeper cmake [--prefix <text>]
-```
-
-### make
-
-Prints a [make](#make-1) fragment with a target per tool and per tier.
-
-```text
-toolkeeper make [--prefix <text>]
-```
-
-### Common options
-
-| Option              | Commands                         | Description                                                                                    |
-| ------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `--manifest <file>` | every command                    | The manifest (default: `toolkeeper.toml` in the current directory).                            |
-| `--root <dir>`      | every command                    | The project root (default: the manifest's directory).                                          |
-| `--tier <name>`     | `run`, `list`, `files`, `doctor` | Select the tools in one tier (optional).                                                       |
-| `--tool <name>`     | `run`, `list`, `files`, `doctor` | Select one tool; repeatable (optional).                                                        |
-| `--staged`          | `run`, `files`                   | Give tools only the files staged for commit (optional).                                        |
-| `--build-dir <dir>` | `run`, `doctor`                  | The build directory, for tools that need the compile database.                                 |
-| `--prefix <text>`   | `cmake`, `make`                  | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` (default: `check-`). |
+| Option              | Commands                         | Description                                                                                                              |
+| ------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--manifest <file>` | every command                    | The manifest (default: `toolkeeper.toml` in the current directory).                                                      |
+| `--root <dir>`      | every command                    | The project root (default: the manifest's directory).                                                                    |
+| `--tier <name>`     | `run`, `list`, `files`, `doctor` | Select the tools in one tier (optional).                                                                                 |
+| `--tool <name>`     | `run`, `list`, `files`, `doctor` | Select one tool; repeatable (optional).                                                                                  |
+| `--staged`          | `run`, `files`                   | Give tools only the files staged for commit (optional).                                                                  |
+| `--build-dir <dir>` | `run`, `doctor`                  | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.        |
+| `--prefix <text>`   | `cmake`, `make`                  | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` (default: `check-`).                           |
+| `--check`           | `image`                          | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
+| `--lock`            | `image`                          | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image) (optional). |
+| `--image`           | `install-hooks`                  | The hooks run their tier in the tools image (optional).                                                                  |
 
 Paths on the command line are taken from the directory toolkeeper is
 started in. Paths in the manifest, such as a `run` of `./check.sh` or a
@@ -601,7 +541,7 @@ the call stays in the project and each build directory chooses, with
 
 A sanitizer run joins a tier as a project command, with a build directory
 of its own. It runs where the compiler is, which is not the generated
-[image](#image-1):
+[image](#image):
 
 ```toml
 [tool.asan]
@@ -740,7 +680,7 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 ### GitHub Actions
 
 This repository is also an action: a step that runs one tier in the
-project's [image](#image-1), on a runner with docker and its compose plugin.
+project's [image](#image), on a runner with docker and its compose plugin.
 The [examples](#examples) show a job.
 
 | Input          | Description                                                                                                                                 |
