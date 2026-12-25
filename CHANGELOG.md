@@ -55,15 +55,16 @@ entry that begins with **Breaking:**.
 - **Breaking:** the generated Dockerfile ends with `USER 1000:1000`, so the
   image runs as an ordinary user where no user is named. An image built
   `FROM` it writes `USER root` before it installs anything.
+- **Breaking:** `toolkeeper image`: every tool that is not a distribution
+  package is in `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`,
+  and none in `/usr/local/bin`, `/opt/node` or `/opt/rust`. Reach a tool
+  through the image's `PATH`, and build with BuildKit, which reads the
+  Dockerfile's here-document.
 - The built-in checks take less time at a commit in a repository of many
   files.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
-- `toolkeeper image`: every tool that is not a distribution package is in
-  `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`, and none in
-  `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a
-  here-document, which BuildKit reads.
 
 ### Fixed
 
