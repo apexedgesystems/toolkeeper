@@ -2254,5 +2254,48 @@ for base in short other; do
 done
 rm -r "$W/stub"
 
+# The command each catalogue tool is given by default, for the tools no row
+# above runs: a stand-in under each name records its arguments. A tool with a
+# config flag is given a config, which leads. `@B` is the build directory,
+# `@R` the root and `@A` every file.
+fresh
+CAT="$W/catalogue"
+rm -rf "$CAT"
+mkdir "$CAT"
+printf '[]\n' >"$CAT/compile_commands.json"
+cat >"$CAT/stand-in" <<S
+#!/bin/sh
+echo "\${0##*/} \$*" >>"$CAT/calls"
+S
+chmod +x "$CAT/stand-in"
+: >toolkeeper.toml
+all=(CMakeLists.txt Dockerfile a.cpp a.json a.md a.py a.rs a.sh a.txt a.xml a.yaml toolkeeper.toml)
+touch "${all[@]}"
+# The command the stand-in for a tool was given, against the one wanted.
+given() { # <tool> <check|fix> <wanted arguments> [--fix]
+	local want=$3
+	want=${want//@B/$CAT}
+	want=${want//@R/$PWD}
+	want=${want//@A/${all[*]}}
+	rm -f "$CAT/calls"
+	PATH="$CAT:$PATH" "$TK" run --tool "$1" --build-dir "$CAT" --jobs 1 "${@:4}" >/dev/null 2>&1 </dev/null
+	expect "catalogue: the command $1 is given to $2" 0 "$(code cmp "$CAT/calls" <(echo "$1 $want"))" . "$(cat "$CAT/calls" 2>&1)"
+}
+while IFS='|' read -r name config check fix; do
+	cp "$CAT/stand-in" "$CAT/$name"
+	printf '[tool.%s]\n' "$name" >>toolkeeper.toml
+	[ -z "$config" ] || printf 'config = "cfg"\n' >>toolkeeper.toml
+	given "$name" check "$check"
+	[ -z "$fix" ] || given "$name" fix "$fix" --fix
+done <<'T'
+clang-format|c|--style=file:cfg --dry-run --Werror a.cpp|--style=file:cfg -i a.cpp
+clang-tidy|c|--config-file=cfg -p @B --quiet --warnings-as-errors=* a.cpp|
+cppcheck||--enable=warning,style,performance,portability --inline-suppr --quiet --error-exitcode=1 a.cpp|
+cmake-format|c|-c cfg --check CMakeLists.txt|-c cfg -i CMakeLists.txt
+cmake-lint|c|-c cfg CMakeLists.txt|
+shfmt||-d a.sh|-w a.sh
+shellcheck||a.sh|
+T
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
