@@ -12,7 +12,8 @@ RUN npm install --global --prefix /opt/toolkeeper/node \
       prettier@3.1.0 \
  && cp /usr/local/bin/node /opt/toolkeeper/node/bin/
 FROM rust:1.89-slim AS rust
-RUN rustup component add rustfmt \
+RUN rustup component add clippy \
+      rustfmt \
  && mv "$(rustc --print sysroot)" /opt/rust
 FROM ubuntu:24.04
 COPY <<'EOF' /opt/toolkeeper/apt.sh

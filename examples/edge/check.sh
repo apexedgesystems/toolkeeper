@@ -1194,6 +1194,60 @@ out=$("$TK" image --manifest named.lock 2>&1)
 expect "a manifest with its lock file's name is refused, and is left as it was" 2 $? "named.lock: a manifest may not have its lock file's name$" "$out$(cmp other.toml named.lock)"
 rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
 
+# --- the catalogue's clippy, taplo and include-what-you-use ---------------------------
+# Stand-ins record the command each is given. Only rustc, taplo and
+# include-what-you-use give a version, so a tool that ran had it asked of
+# the executable the catalogue names for that.
+fresh
+mkdir bin build
+printf '[]\n' >build/compile_commands.json
+stand_in() { # <name> [<version line>]: an executable that records its call
+	cat >"bin/$1" <<S
+#!/bin/sh
+[ "\$1" = --version ] && echo "${2:-}" && exit
+echo "$1 \$*" >>calls
+S
+	chmod +x "bin/$1"
+}
+stand_in cargo
+stand_in rustc "rustc 1.89.0"
+stand_in taplo "taplo 0.10.0"
+stand_in iwyu_tool
+stand_in include-what-you-use "include-what-you-use 0.21 based on clang version 17.0.6"
+cat >toolkeeper.toml <<'T'
+[tool.clippy]
+version = "1.89"
+args    = ["--locked"]
+
+[tool.taplo]
+version = "0.10.0"
+
+[tool.include-what-you-use]
+version = "0.21"
+T
+printf 'int main() { return 0; }\n' >a.cpp
+git add a.cpp
+called() { # <toolkeeper argument>...: the commands the stand-ins were given
+	rm -f calls
+	PATH="$PWD/bin:$PATH" "$TK" "$@" >/dev/null 2>&1
+	sort calls 2>/dev/null | tr '\n' ';'
+}
+expect "clippy denies warnings over the workspace, the manifest's args ahead of the lint levels" 0 0 \
+	'^cargo clippy --workspace --all-targets --locked -- -D warnings;$' "$(called run --tool clippy)"
+expect "arguments after -- are cargo's too" 0 0 \
+	'^cargo clippy --workspace --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
+expect "taplo checks the format of the TOML files" 0 0 \
+	'^taplo format --check toolkeeper.toml;$' "$(called run --tool taplo)"
+expect "and with --fix writes it" 0 0 \
+	'^taplo format toolkeeper.toml;$' "$(called run --tool taplo --fix)"
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use 2>&1)
+expect "include-what-you-use without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+expect "with one, iwyu_tool is given the files, and --error so that a suggestion fails" 0 0 \
+	"^iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
+"$TK" image >/dev/null
+expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
+	"RUN rustup component add clippy .* iwyu .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+
 # --- a reader that has gone, and what the command line refuses -----------------------
 fresh
 printf 'x  \n' >b.txt

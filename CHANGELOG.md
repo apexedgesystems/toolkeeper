@@ -13,6 +13,9 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `clippy`, `taplo` and `include-what-you-use` in the catalogue, each with
+  its default arguments and its recipe for the image; taplo has a fix
+  mode.
 - `trivy`, `osv-scanner` and `semgrep` in the catalogue, with default
   arguments that fail on a finding and a recipe for the image. `semgrep`
   needs a `config` that names its rules.

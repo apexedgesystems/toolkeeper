@@ -285,7 +285,8 @@ The keys of a `[tool.<name>]` table:
 - `{root}`, `{build_dir}` and `{config}` expand in `run`, `fix` and `args`.
   `{files}` is where the matched files go: a tool with `files` must have it
   in its command, and a tool without `files` runs once, for the whole
-  project.
+  project. `args` go ahead of `{files}`, which a tool without `files` may
+  hold to say where, and else at the end.
 - A name in the [catalogue](#catalogue) needs only its tiers, and semgrep
   its `config` as well; any other name must give `run`. An unknown key, a
   tier not in `[tiers]`, a glob that does not parse and `with` on a tool
@@ -301,13 +302,28 @@ run, which files it reads, and how the image gets it:
 
 | The image installs it as                              | Tools                                                                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck (the distribution's package)                                                                                              |
+| An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck and include-what-you-use (the last two the distribution's packages)                                                       |
 | An apt package, at the wanted version or not at all   | upx, doxygen, ccache: the [provided tools](#provided-tools)                                                                                                  |
 | A pip package, in one virtual environment             | cmake-format, cmake-lint, black, isort, flake8, mypy, semgrep; check-json, check-toml, check-xml, check-yaml and check-docstring-first from pre-commit-hooks |
 | A node package                                        | prettier, markdownlint                                                                                                                                       |
-| One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks, trivy, osv-scanner                                                                                                    |
-| A component of the Rust toolchain                     | rustfmt (given files) and cargo-fmt (given the workspace); their version is the toolchain's                                                                  |
+| One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks, trivy, osv-scanner, taplo                                                                                             |
+| A component of the Rust toolchain                     | rustfmt (given files), cargo-fmt and clippy (given the workspace); their version is the toolchain's                                                          |
 | Nothing: toolkeeper carries it                        | the seven checks below                                                                                                                                       |
+
+- `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
+  Its `args`, and the arguments after `--` on the command line, are cargo's
+  and go ahead of that `--`: `args = ["--locked"]`. It has no fix mode
+  here: cargo's rewrites source beyond its format, and passes what it
+  leaves.
+- `taplo` is the formatter, `taplo format`. A file it cannot parse is a
+  finding; a key given twice is not, and is `check-toml`'s. It reads a
+  `.taplo.toml` in the project root by itself; another file is named with
+  `args = ["--config", "<file>"]`.
+- `include-what-you-use` runs `iwyu_tool` on the files with the compile
+  database, and with `--error`, so that a suggested change is a finding;
+  `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,
+  such as `["-o", "clang"]`. Arguments for include-what-you-use itself
+  follow a `--` after the files, which takes the manifest's own `run`.
 
 The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
@@ -702,6 +718,14 @@ project commits both and uses them the same way on a workstation and in CI;
 - The image holds the check and provided tools, not compilers: a tool that
   needs the project's build, such as clang-tidy with its compile database,
   is not served by it. A project command that needs only a shell runs there.
+- Two such tools run there once the manifest brings the rest. clippy
+  compiles the project's dependencies: without a network they must be in
+  the tree, where `cargo vendor` puts them, and a build script or a
+  procedural macro among them is linked, which takes
+  `packages = ["gcc", "libc6-dev"]`. The include-what-you-use package of
+  Ubuntu 24.04 brings clang and the C++ library's headers, so with
+  `packages = ["cmake", "make"]` a database configured there with
+  `clang++` serves it.
 
 A project's own image on the same base takes the tools from the tools
 image with one copy, one command and one path line:
@@ -796,6 +820,15 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
   directory toolkeeper was started from. Under rustup that is the toolchain
   a `rust-toolchain.toml` there selects. In the generated image both are
   the image's toolchain.
+- clippy fetches a dependency that is not in the tree at every run in the
+  image, into a home directory that ends with the container; without a
+  network the run ends as findings, with cargo's message.
+- include-what-you-use passes over a file the compile database does not
+  hold, with a warning that a passing run does not show. Its package
+  carries no version: Ubuntu 24.04 gives 0.21, built on clang 17, the one
+  it has been run at.
+- taplo's image holds the executable where the recipe looks from 0.10.0
+  on; the image for 0.9.3 does not build.
 - A serial tool's files must fit one command line; when they do not, the
   tool is unusable and the system's reason is shown.
 - Files are chosen by name: a script without an extension is not given to

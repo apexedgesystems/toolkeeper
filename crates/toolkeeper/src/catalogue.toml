@@ -8,6 +8,8 @@
 #               Without `check` the tool is provided to the build and not
 #               run: the image installs it, `doctor` reports it and the
 #               CMake fragment names its path.
+#               The manifest's `args` go ahead of `{files}`, which an entry
+#               without `files` may hold to place them, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list.
 # config_args   placed first when the manifest sets `config`.
@@ -58,6 +60,16 @@ apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} m
 files = ["*.cc", "*.cpp", "*.cxx"]
 check = ["--enable=warning,style,performance,portability", "--inline-suppr", "--quiet", "--error-exitcode=1", "{files}"]
 apt   = "cppcheck"
+
+# iwyu_tool gives each file its command from the database and exits with
+# the worst status of its runs, which --error makes 1 for a suggestion.
+[include-what-you-use]
+bin   = "iwyu_tool"
+files = ["*.cc", "*.cpp", "*.cxx"]
+check = ["-p", "{build_dir}", "{files}", "--", "-Xiwyu", "--error"]
+needs = "compile-db"
+version_bin = "include-what-you-use"
+apt   = "iwyu"
 
 [cmake-format]
 files = ["**/CMakeLists.txt", "*.cmake"]
@@ -128,6 +140,15 @@ fix   = ["--fix", "{files}"]
 config_args = ["--config", "{config}"]
 npm   = "markdownlint-cli@{version}"
 
+# The formatter: a file it cannot parse is a finding too. From 0.10.0 on
+# the image holds the executable at this path.
+[taplo]
+files = ["*.toml"]
+check = ["format", "--check", "{files}"]
+fix   = ["format", "{files}"]
+image = "tamasfe/taplo:{version}"
+image_path = "/taplo"
+
 [hadolint]
 files = ["**/Dockerfile", "**/Dockerfile.*", "*.Dockerfile", "*.dockerfile"]
 check = ["{files}"]
@@ -191,6 +212,14 @@ check = ["fmt", "--all", "--check"]
 fix   = ["fmt", "--all"]
 version_bin = "rustc"
 rustup = "rustfmt"
+
+# The manifest's `args` are cargo's, ahead of the lint levels. No fix mode:
+# cargo's rewrites source beyond its format, and passes what it leaves.
+[clippy]
+bin   = "cargo"
+check = ["clippy", "--workspace", "--all-targets", "{files}", "--", "-D", "warnings"]
+version_bin = "rustc"
+rustup = "clippy"
 
 # --- Syntax checks from the pre-commit-hooks Python package ---------------
 
