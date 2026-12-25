@@ -60,6 +60,9 @@ T
 }
 fresh() {
 	cd "$W" || exit 2
+	# A run that was stopped may have left a directory it had closed, which
+	# cannot be removed until its owner may search and write it again.
+	chmod -R u+rwx repo 2>/dev/null
 	rm -rf repo
 	if ! { mkdir repo && cd repo &&
 		git init -q -b main . &&
@@ -78,6 +81,18 @@ bad_manifest() { # <label> <reason pattern> <manifest text>: the manifest is ref
 	out=$("$TK" list --manifest bad.toml 2>&1)
 	expect "$1" 2 $? "$2" "$out"
 }
+# A stand-in for a program: an executable that prints <version line> when
+# asked its version and, called any other way, runs <command> in a shell.
+stand_in() { # <file> <version line> <command>
+	cat >"$1" <<S
+#!/bin/sh
+[ "\$1" = --version ] && echo "$2" && exit
+$3
+S
+	chmod +x "$1"
+}
+# What a stand-in runs to write its arguments, one a line, to the file ARGS names.
+record_args="printf '%s\n' \"\$@\" >\"\$ARGS\""
 
 # --- extra arguments ---------------------------------------------------------
 fresh
@@ -95,6 +110,7 @@ out=$("$TK" list -- x 2>&1)
 expect "-- outside run is refused" 2 $? "^toolkeeper: -- does not apply to .list.$" "$out"
 
 # --- empty selections and bad names ------------------------------------------
+fresh
 out=$("$TK" run --tier empty 2>&1)
 expect "a tier with no tools does not pass" 2 $? "no tools are selected" "$out"
 out=$("$TK" run --tier nosuch 2>&1)
@@ -104,19 +120,41 @@ expect "an unknown tool is an error" 2 $? "not in the manifest" "$out"
 bad_manifest "a tier named all is refused" "reserved" $'[tiers]\nall = "x"'
 bad_manifest "a tool and a tier with one name are refused" "both a tool and a tier" $'[tiers]\ngate = "x"\n[tool.gate]\nrun = "true"'
 bad_manifest "a name with a space is refused" "letters, digits" $'[tiers]\n"a b" = "x"'
+bad_manifest "a name longer than the tables can pad is refused" "at most 255 characters" "$(printf '[tool.%070000d]\nrun = "true"' 0)"
 bad_manifest "an unsupported hook is refused" "only pre-commit and pre-push" $'[tiers]\ngate = "x"\n[hooks]\ncommit-msg = "gate"'
 bad_manifest "a hook naming an unknown tier is refused" "not in \[tiers\]" $'[tiers]\ngate = "x"\n[hooks]\npre-commit = "nosuch"'
 bad_manifest "a tool naming an unknown tier is refused" "tool .x. names tier .nosuch." $'[tool.x]\nrun = "true"\ntiers = ["nosuch"]'
 bad_manifest "an unknown key is refused" "unknown field .nosuch." 'nosuch = 1'
 bad_manifest "an unknown key of a tool is refused" "unknown field .nosuch." $'[tool.x]\nrun = "true"\nnosuch = 1'
-bad_manifest "a name the catalogue does not hold needs a run" "not in the catalogue; give it a .run." '[tool.x]'
+bad_manifest "a name the catalogue does not hold needs a run" "not in the catalogue of toolkeeper [0-9.]*; give it a .run." '[tool.x]'
 bad_manifest "a run that is neither a string nor a list is refused" "a string or a list of strings" $'[tool.x]\nrun = 5'
 bad_manifest "a glob that does not parse is refused, by every command" "tool .x.: error parsing glob" $'[tool.x]\nrun = "true {files}"\nfiles = ["[abc"]'
-bad_manifest "files, and no {files} in the command to take them" "tool .x. has .files., and no .{files}. in its command" $'[tool.x]\nrun = "true"\nfiles = ["*.txt"]'
 bad_manifest "with, on a tool that is neither pip nor node" "tool .cppcheck.: .with. adds packages beside a pip or node tool only" $'[tool.cppcheck]\nwith = ["extra"]'
+# A version is compared with the number a tool reports and is written into
+# the image's install commands, so it is that number and nothing a shell, a
+# Dockerfile or a package manager reads as more. Each is a TOML string's text.
+for bad in 'v21' '21.' '24.8.0; echo x' "21\$(id)" '3.12.0 /etc /x' '1.89\nUSER root' ''; do
+	bad_manifest "the version \`$bad\` is refused" "tool .shfmt.: .version. is numbers between dots" "$(printf '[tool.shfmt]\nversion = "%s"' "$bad")"
+done
+# A package beside a tool is one quoted word of the image's install command,
+# which no quoting keeps on its line or keeps from being an option.
+for bad in '' '-r/etc/hosts' '--index-url=http://mirror.example' 'plugin\nUSER root' 'plug\tin'; do
+	bad_manifest "the with package \`$bad\` is refused" "tool .flake8.: a .with. package is not empty, does not begin with .-. and holds no control character" "$(printf '[tool.flake8]\nwith = ["%s"]' "$bad")"
+done
 rm -f bad.toml
 out=$("$TK" nosuch 2>&1)
 expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"
+mkdir -p "$W/nomanifest"
+out=$(cd "$W/nomanifest" && "$TK" nosuch --fix 2>&1)
+expect "and where there is no manifest, and ahead of its options" 2 $? "^toolkeeper: unknown command .nosuch.$" "$out"
+out=$("$TK" --manifest toolkeeper.toml list 2>&1)
+expect "an option ahead of the command is refused, and says the command comes first" 2 $? "^toolkeeper: the command comes first, ahead of .--manifest.$" "$out"
+for h in --help -h; do
+	out=$("$TK" run --tier nosuch "$h" 2>&1)
+	expect "$h after a command prints the usage text, whatever else the line holds" 0 $? "^toolkeeper <command> \[options\]$" "$out"
+done
+out=$("$TK" run --tool echo -- --help -h 2>&1)
+expect "after -- both are the tool's own arguments" 0 $? "args:2 \[--help\] \[-h\]" "$out"
 out=$("$TK" run --tier 2>&1)
 expect "an option without its value says so" 2 $? "^toolkeeper: --tier needs a value$" "$out"
 
@@ -142,8 +180,37 @@ printf '[tool.loud]\nrun = ["sh", "-c", "yes line | head -n 60000; exit 1"]\n' >
 "$TK" run --manifest m11.toml --tool loud --report out/r4.json --summary out/s4.md >/dev/null 2>&1
 expect "output over the report's limit is cut, and the report says so" 0 0 '"output_truncated": true' "$(cat out/r4.json)"
 expect "the summary shows the first lines and counts the rest" 0 0 '^59960 more lines in the log.$' "$(cat out/s4.md)"
+# 2 MB on 300,000 lines, and one more without its end: more than is kept of a whole-project tool's output.
+printf '[tool.long]\nrun = ["sh", "-c", "seq 300000; exit 1"]\n[tool.open]\nrun = ["sh", "-c", "seq 300000; printf last; exit 1"]\n' >m13.toml
+"$TK" run --manifest m13.toml --tool long --summary out/s7.md >/dev/null 2>&1
+expect "the summary counts the lines past what is kept of the output" 0 0 '^299960 more lines in the log.$' "$(cat out/s7.md)"
+"$TK" run --manifest m13.toml --tool open --summary out/s8.md >/dev/null 2>&1
+expect "and a last line without its end" 0 0 '^299961 more lines in the log.$' "$(cat out/s8.md)"
+# One line of 300 KB from a tool that fails: a summary keeps its start.
+printf '[tool.wide]\nrun = ["sh", "-c", "printf %%300000s x; exit 1"]\n' >wide.toml
+"$TK" run --manifest wide.toml --tool wide --summary out/s5.md >/dev/null 2>&1
+expect "a line longer than a summary takes is cut there" 0 "$(code test "$(wc -c <out/s5.md)" -lt 10000)"
+# A reason names the executable as the manifest gives it.
+printf '[tool.gone]\nrun = ["no\\nsuch|program"]\n' >m12.toml
+"$TK" run --manifest m12.toml --summary out/s6.md >/dev/null 2>&1
+expect "a reason with a line break and a bar stays in its cell of the summary's table" 0 0 \
+	'^| gone | unusable: .no such\\|program. is not installed, or not executable | 0 | [0-9.]* |$' "$(cat out/s6.md)"
 out=$("$TK" list --report x.json 2>&1)
 expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list.$" "$out"
+# A run that stops before its tools start writes both files all the same:
+# neither is left saying what an earlier run found.
+fresh
+"$TK" run --tier commit --report r.json --summary s.md >/dev/null 2>&1
+expect "a run that passes writes exit code 0" 0 $? '"exit_code": 0' "$(cat r.json)"
+printf 'good\n' >p.txt
+git add p.txt
+printf 'bad   \n' >p.txt
+out=$("$TK" run --tier commit --staged --report r.json --summary s.md 2>&1)
+expect "a second run that stops early says why, as before" 2 $? "^toolkeeper: 1 staged file(s) also have unstaged changes" "$out"
+expect "and leaves a report that says 2 and why, with no tools" 0 0 \
+	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) also have unstaged changes.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
+expect "and a summary whose last heading says so" 0 0 \
+	'^### toolkeeper: tier .commit.: stopped: 1 staged file(s) also have unstaged changes' "$(grep '^### ' s.md | tail -n 1)"
 
 # --- staged files, and a manifest below the repository top --------------------
 fresh
@@ -160,6 +227,16 @@ expect "nothing staged: the command runs and the file tool is skipped" 0 $? "ech
 git rm -q --cached a.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "a staged deletion is not handed to a tool" 0 $? "skipped: no matching files" "$out"
+# A link that became a file is neither added nor modified: its type changed.
+fresh
+ln -s a.txt was-link
+git add was-link
+git commit -q -m link
+rm was-link
+printf 'bad   \n' >was-link
+git add was-link
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a staged file that was a symlink is handed to the tools" 1 $? "^was-link: trailing whitespace$" "$out"
 fresh
 mkdir -p sub/deep other
 manifest sub/toolkeeper.toml
@@ -174,6 +251,82 @@ printf 'y \n' >$'new\nline.txt'
 git add -A
 out=$("$TK" run --tool trailing-whitespace --staged 2>&1)
 expect "file names with a space and a newline are read" 1 $? "    2 files" "$out"
+
+# --- a command without {files}, run once when a file of its tool's is in the run ---
+fresh
+mkdir bin
+# Each start of a stand-in adds one line: its name and its arguments.
+starts="echo \"\${0##*/} \$*\" >>\"\$STARTS\""
+stand_in once.sh "" "$starts"
+stand_in bin/cargo "" "$starts"
+stand_in bin/taplo "taplo 0.10.0" "$starts"
+cat >trig.toml <<'T'
+[tool.once]
+run     = ["./once.sh", "whole"]
+fix     = ["mend"]
+files   = ["f*.txt"]
+exclude = ["f41.txt"]
+
+[tool.mixed]
+run   = ["./once.sh", "{files}"]
+fix   = ["mend"]
+files = ["f0*.txt"]
+
+[tool.never]
+run   = "./once.sh"
+files = ["*.nosuch"]
+
+[tool.taplo]
+run   = ["./once.sh", "own"]
+files = ["f*.txt"]
+
+[tool.cargo-fmt]
+files = ["*.rs", "Cargo.toml"]
+T
+# What a run started, as its count of starts and their lines.
+started() { # <toolkeeper arguments>...
+	rm -f "$W/starts"
+	out=$(STARTS="$W/starts" PATH="$PWD/bin:$PATH" "$TK" run --manifest trig.toml "$@" 2>&1)
+	rc=$?
+	said="$(wc -l 2>/dev/null <"$W/starts" || echo 0) $(tr '\n' ';' 2>/dev/null <"$W/starts")"
+}
+out=$("$TK" list --manifest trig.toml 2>&1)
+expect "a tool with files and no {files} in its command is taken" 0 $? "^once " "$out"
+for i in $(seq -w 41); do : >"f$i.txt"; done
+started --tool once --jobs 4
+expect "with 40 files of its own and --jobs 4 it is started once, with its command as written" 0 $rc '^1 once.sh whole;$' "$said"
+expect "and its row counts the files that match" 0 $rc "^once  *40 files .* pass$" "$out"
+out=$("$TK" files --manifest trig.toml --tool once 2>&1)
+expect "files lists them" 0 $? '^40 once	f01.txt$' "$(printf '%s\n' "$out" | wc -l) $(printf '%s\n' "$out" | head -n 1)"
+started --tool once --fix
+expect "its fix without {files} is started once too" 0 $rc '^1 once.sh mend;$' "$said"
+started --tool mixed --fix
+expect "so is a fix without {files} where the check takes the files" 0 $rc '^1 once.sh mend;$' "$said"
+started --tool taplo
+expect "a run of the manifest's own under a catalogue name is started once, as written" 0 $rc '^1 once.sh own;$' "$said"
+started --tool never
+expect "with no file of its own in the project it is skipped, and not started" 0 $rc "^0 never .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep never)"
+started --tool cargo-fmt
+expect "a catalogue tool given files is skipped while none is there" 0 $rc "^0 cargo-fmt .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep cargo-fmt)"
+: >lib.rs
+started --tool cargo-fmt
+expect "and runs for the whole project once one is" 0 $rc "^1 cargo fmt --all --check;cargo-fmt  *1 files .* pass$" "$said$(printf '%s' "$out" | grep cargo-fmt)"
+started --tool cargo-fmt --fix
+expect "to fix as well" 0 $rc '^1 cargo fmt --all;$' "$said"
+git add trig.toml f01.txt
+git commit -q -m own
+git add once.sh
+started --tool once --staged
+expect "with none of its files staged it is skipped" 0 $rc "^0 once .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep once)"
+# A link and a deletion are in no tool's list, so neither makes it run.
+ln -s f02.txt flink.txt
+git add flink.txt f41.txt
+git rm -q --cached f01.txt
+started --tool once --staged
+expect "a staged link, a staged deletion and a staged file it excludes do not make it run" 0 $rc "^0 once .*skipped: no matching files$" "$said$(printf '%s' "$out" | grep once)"
+git add f07.txt
+started --tool once --staged
+expect "one staged file of its own does, and the command is not given its name" 0 $rc "^1 once.sh whole;once  *1 files .* pass$" "$said$(printf '%s' "$out" | grep once)"
 
 # --- staged content that differs from the working copy -------------------------
 fresh
@@ -200,6 +353,60 @@ git add p.txt
 rm p.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "a staged file deleted from the working copy is refused" 2 $? "p.txt" "$out"
+fresh
+printf 'good\n' >':odd.txt'
+git add -A
+printf 'bad   \n' >':odd.txt'
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a name git could read as a pattern is asked about as a name, and refused when it differs" 2 $? "unstaged changes.*: :odd.txt. Stage or stash" "$out"
+fresh
+for i in $(seq 1 17); do printf 'good\n' >"p$i.txt"; done
+git add -A
+printf 'bad   \n' >p9.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "with more staged files than git is asked about by name, one that differs is refused" 2 $? "1 staged file(s) also have unstaged changes.*: p9.txt. Stage or stash" "$out"
+# A tool of the hook's tier that writes a file it is given leaves the index
+# as it was: the commit would record what the tool did not leave behind.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+commit = "at commit"
+later  = "after it"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.rewrite]
+run   = ["sed", "-i", "s/old/new/", "{files}"]
+files = ["*.txt"]
+tiers = ["commit"]
+
+[tool.touch]
+run   = ["touch", "-d", "2001-01-01", "{files}"]
+files = ["*.txt"]
+tiers = ["later"]
+T
+"$TK" install-hooks >/dev/null
+printf 'old\n' >p.txt
+git add -A
+out=$(git commit -m rewritten 2>&1)
+expect "the hook refuses the commit when a tool of its tier rewrites a staged file, and names the file" 1 $? \
+	"1 staged file(s) were changed by a tool during the run.*: p.txt. Stage them, then commit again" "$out"
+git checkout -q p.txt
+out=$("$TK" run --tier commit --staged 2>&1)
+expect "and so does a run of the staged files, as a command that stopped" 2 $? "staged file(s) were changed by a tool during the run.*: p.txt" "$out"
+git checkout -q p.txt
+"$TK" run --tier commit --staged --report "$W/rw.json" >/dev/null 2>&1
+expect "whose report says 2 and why, beside the result of the tool that ran" 2 $? \
+	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) were changed by a tool during the run.*"name": "rewrite", "result": "pass"' "$(tr -s '\n ' ' ' <"$W/rw.json")"
+git add p.txt
+out=$(git commit -m staged-again 2>&1)
+expect "staged as the message says, the commit goes through: the tool writes the files again and changes nothing in them" 0 $? "^rewrite .* 1 files .*pass" "$out"
+printf 'more\n' >>p.txt
+git add p.txt
+out=$("$TK" run --tier later --staged 2>&1)
+expect "a tool that changes only a file's modification time does not stop the run" 0 $? "^touch .* 1 files .*pass" "$out"
+expect "and it did change the time" 0 0 '^2001-01-01$' "$(date -r p.txt +%F)"
 
 # --- commits that stage into a temporary index ---------------------------------
 fresh
@@ -224,13 +431,11 @@ printf '\n[image]\ndir = "ci"\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 out=$("$TK" install-hooks --image 2>&1)
 expect "then it is written" 0 $? "in the tools image" "$out"
+expect "it sets the caller's ids, then exports them: an export of a command's output would pass over the command's failure" 0 0 \
+	"^TOOLKEEPER_UID=\$(id -u) TOOLKEEPER_GID=\$(id -g) export TOOLKEEPER_UID TOOLKEEPER_GID\$" "$(grep TOOLKEEPER_UID .git/hooks/pre-commit | tr '\n' ' ' | sed 's/ $//')"
 # The hook is run with a stand-in for docker that records what it is given.
 mkdir "$W/stub"
-cat >"$W/stub/docker" <<'S'
-#!/bin/sh
-printf '%s\n' "$@" >"$ARGS"
-S
-chmod +x "$W/stub/docker"
+stand_in "$W/stub/docker" "" "$record_args"
 printf 'more\n' >>a.txt
 ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
 expect "commit -a: the hook gives docker the compose file, the index git names as a path in the tree, and the hook's run" 0 $? \
@@ -267,6 +472,7 @@ printf '\n[image]\ndir = "ci/img"\n' >>toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "[image] dir places the two files" 0 "$(code ls ci/img/toolkeeper.Dockerfile ci/img/docker-compose.toolkeeper.yml)"
 expect "and the compose file mounts the project root from there" 0 0 '^      - ../..:/work$' "$(cat ci/img/docker-compose.toolkeeper.yml)"
+expect "and names its compose project, so one of the project's own beside it is another" 0 0 '^name: toolkeeper$' "$(cat ci/img/docker-compose.toolkeeper.yml)"
 out=$("$TK" image --check 2>&1)
 expect "image --check reads the same directory with no option" 0 $?
 printf '# edited\n' >>ci/img/toolkeeper.Dockerfile
@@ -280,6 +486,22 @@ fresh
 printf '\n[image]\ndir = "/tmp"\n' >>toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "an image directory outside the root is refused" 2 $? "under the project root" "$out"
+# The base, the node tag and the image's name are each written into a line
+# of a generated file as they are, so each is the text of a reference and
+# nothing that either file reads as more. Each is a TOML string's text.
+fresh
+printf '\n[image]\nbase = "registry.example:5000/Team_a/base-img:1.2"\nnode = "22.1-bookworm-slim"\nname = "team/proj_tools.v2"\n[tool.prettier]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
+expect "a base with a registry and a port, a node tag and a name with a path are written as given" 0 $? "^3$" \
+	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e '^FROM registry.example:5000/Team_a/base-img:1.2$' -e '^FROM node:22.1-bookworm-slim AS node$' -e "^    image: \${TOOLKEEPER_IMAGE:-team/proj_tools.v2}:[0-9a-f]*\$")"
+for bad in 'base = ubuntu AS toolkeeper' 'base = --platform=linux/arm64' "base = ubuntu:\${TOOLKEEPER}" 'base = ubuntu\nUSER root' \
+	'node = 22 AS toolkeeper' 'node = 22\nRUN id' 'name = tools}:x\n    privileged: true' 'name = tools #x' 'name = '; do
+	fresh
+	printf '\n[image]\n%s = "%s"\n[tool.prettier]\n' "${bad%% = *}" "${bad#* = }" >>toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "[image] $bad, which is more than a reference, is refused, and nothing is written" 2 $? \
+		"^toolkeeper: \[image\] ${bad%% = *} takes letters, digits and .* beginning with a letter or digit$" "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
+done
 
 # --- the make fragment ---------------------------------------------------------
 fresh
@@ -287,15 +509,20 @@ fresh
 printf 'include tk.mk\n' >Makefile
 out=$(make -s TOOLKEEPER="$TK" check-echo ARGS='--flag "a b"' 2>&1)
 expect "make: one tool, with ARGS, each one whole" 0 $? "args:2 \[--flag\] \[a b\]" "$out"
+out=$(make -s --warn-undefined-variables TOOLKEEPER="$TK" check-echo 2>&1)
+expect "make: without ARGS the tool is given none, and a make that warns of undefined variables has none to name" 0 $? \
+	'^0 args:0$' "$(printf '%s' "$out" | grep -c 'undefined variable') $(printf '%s' "$out" | grep '^args:')"
 out=$(make -s TOOLKEEPER="$TK" check-empty 2>&1)
 expect "make: a tier's target runs that tier, here one with no tool" 2 $? "no tools are selected" "$out"
 out=$(make -s TOOLKEEPER="$TK" check-doctor 2>&1)
 expect "make: the doctor target runs doctor" 0 $? "^echo .*wanted any" "$out"
 # A prefix begins each target's name. One that is empty, holds a character a
-# name may not, or begins like an option is refused, and no fragment written:
-# the text is the count of bytes on standard output, then the diagnostic.
+# name may not, or begins like an option or like one of make's special targets
+# (with a tool named PHONY, `.` would write `.PHONY:` with a recipe) is
+# refused, and no fragment written: the text is the count of bytes on
+# standard output, then the diagnostic.
 for c in make cmake; do
-	for bad in "" "my checks-" "-x"; do
+	for bad in "" "my checks-" "-x" "." ".x-"; do
 		"$TK" $c --prefix "$bad" >out 2>err
 		expect "$c: the prefix '$bad' is refused, and nothing is written" 2 $? "^0 toolkeeper: --prefix takes letters, digits and" "$(wc -c <out) $(cat err)"
 	done
@@ -314,6 +541,22 @@ mkdir "sp ace"
 cp toolkeeper.toml "sp ace/"
 out=$("$TK" cmake --manifest "sp ace/toolkeeper.toml" 2>&1)
 expect "cmake: a manifest path with a space is carried, quoted" 0 $? "^set(_tk_opts --manifest \"$PWD/sp ace/toolkeeper.toml\" --root \"$PWD/sp ace\" " "$out"
+# The fragment is included into the project's own scope. A project whose
+# policies predate CMake 3.21 keeps a loop variable after its loop.
+"$TK" cmake >tk.cmake
+mkdir scope
+cat >scope/CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.20)
+project(scope NONE)
+include("$PWD/tk.cmake")
+foreach(name _t _tk _tk_opts)
+  if(DEFINED \${name})
+    message(SEND_ERROR "left: \${name}")
+  endif()
+endforeach()
+T
+out=$(cmake -S scope -B scope/build 2>&1)
+expect "cmake: the fragment leaves none of its variables in the project that includes it" 0 $? "Build files have been written" "$out"
 # What a fragment cannot carry is refused, and no fragment written.
 uncarried() { # <generator> <what the name holds> <directory name>
 	mkdir "$3"
@@ -392,6 +635,22 @@ done
 rm -f r.json
 out=$("$TK" run --manifest m3.toml --tool nostart-whole --report r.json 2>&1)
 expect "nostart-whole: the same with its output captured for a report" 2 $? '"name": "nostart-whole", "result": "unusable"' "$(cat r.json)"
+# A tool a signal ends did not run to its end: unusable too, and what it had
+# printed is still shown.
+cat >m5.toml <<'T'
+[tool.killed-files]
+run        = ["sh", "-c", "echo before; kill -KILL $$", "sh", "{files}"]
+files      = ["*.txt"]
+on_finding = "report"
+
+[tool.killed-whole]
+run        = ["sh", "-c", "echo before; kill -KILL $$"]
+on_finding = "report"
+T
+for t in killed-files killed-whole; do
+	out=$("$TK" run --manifest m5.toml --tool $t 2>&1)
+	expect "$t: ended by a signal, unusable, exit 2" 2 $? "^before .*UNUSABLE: ended by signal: 9 " "$(printf '%s' "$out" | tr '\n' ' ')"
+done
 out=$("$TK" doctor --manifest m3.toml --tool denied-whole 2>&1)
 expect "doctor: a file whose execute bits are not the caller's is missing" 2 $? "MISSING" "$out"
 out=$("$TK" run --manifest m3.toml --tool unsought 2>&1)
@@ -430,6 +689,13 @@ chmod 000 locked.txt
 out=$("$TK" run --manifest m8.toml --tool trailing-whitespace 2>&1)
 expect "a file check that cannot read a file: unusable, exit 2" 2 $? "UNUSABLE: locked.txt: Permission denied" "$out"
 chmod 644 locked.txt
+# A binary file is told from its first bytes and read no further: one too
+# large to hold in memory is passed over, and the text beside it is read.
+truncate -s 1T sparse.bin
+printf 'bad   \n' >beside.txt
+out=$("$TK" run --manifest m8.toml --tool trailing-whitespace 2>&1)
+expect "a binary file larger than memory is passed over, and the text beside it read" 0 $? "^beside.txt: trailing whitespace$" "$out"
+rm sparse.bin beside.txt
 
 # --- links that cannot be examined -------------------------------------------------
 # A directory without search permission hides what is in it: a link below it
@@ -440,14 +706,12 @@ links() { # a new repository with check-symlinks under each finding policy
 	printf '[tiers]\ng = "x"\n[tool.check-symlinks]\ntiers = ["g"]\n' >fail.toml
 	printf '[tiers]\ng = "x"\n[tool.check-symlinks]\non_finding = "report"\ntiers = ["g"]\n' >report.toml
 }
-denied() { # <label> <path the reason names> [<reason>]: unusable under both policies, shown and in the report
-	local out m why=${3:-Permission denied}
-	for m in fail report; do
-		rm -f r.json
-		out=$("$TK" run --manifest $m.toml --tier g --report r.json 2>&1)
-		expect "$1: unusable with findings set to $m, the path and the reason shown and in the report" 2 $? \
-			"toolkeeper: $2: $why.*\"result\": \"unusable\", \"reason\": \"$2: $why" "$(printf '%s\n' "$out" "$(cat r.json)" | tr '\n' ' ')"
-	done
+denied() { # <label> <path the reason names> [<reason>]: unusable, shown and in the report
+	local out why=${3:-Permission denied}
+	rm -f r.json
+	out=$("$TK" run --manifest fail.toml --tier g --report r.json 2>&1)
+	expect "$1: unusable, the path and the reason shown and in the report" 2 $? \
+		"toolkeeper: $2: $why.*\"result\": \"unusable\", \"reason\": \"$2: $why" "$(printf '%s\n' "$out" "$(cat r.json)" | tr '\n' ' ')"
 }
 links
 mkdir shut
@@ -533,6 +797,7 @@ expect "a target below a directory link that leads to itself cannot be examined:
 # --- links the system follows, and those it refuses --------------------------------
 # Linux follows 40 links in one lookup, the links in the directory part of a
 # path counted with the rest. Each row is first put to the system itself.
+# `links` and `denied` are the section above's.
 maze() { # <directory links> <other links, via among them> [<last name>]: via leads to real/<last name>
 	local i prev=real
 	links
@@ -550,14 +815,12 @@ maze() { # <directory links> <other links, via among them> [<last name>]: via le
 	ln -s "$prev" via
 	git add via
 }
-sound() { # <label>: the system follows via, and the check passes under both policies
-	local out m
+sound() { # <label>: the system follows via, and the check passes
+	local out
 	expect "$1: the system follows it" 0 "$(code test -e via)"
-	for m in fail report; do
-		rm -f r.json
-		out=$("$TK" run --manifest $m.toml --tier g --report r.json 2>&1)
-		expect "$1: the check passes with findings set to $m" 0 $? '"name": "check-symlinks", "result": "pass"' "$(cat r.json)"
-	done
+	rm -f r.json
+	out=$("$TK" run --manifest fail.toml --tier g --report r.json 2>&1)
+	expect "$1: the check passes" 0 $? '"name": "check-symlinks", "result": "pass"' "$(cat r.json)"
 }
 refused() { # <label>: the system does not follow via, and the check is unusable
 	expect "$1: the system does not follow it" 1 "$(code test -e via)"
@@ -657,6 +920,18 @@ out=$("$TK" install-hooks 2>&1)
 expect "a script that only quotes the mark is not toolkeeper's, and is not overwritten" 2 $? "not written by toolkeeper" "$out"
 "$TK" remove-hooks >/dev/null 2>&1
 expect "nor removed" 0 "$(code test -f .git/hooks/pre-commit)"
+# Each of two installs at once finds the other's script whole or not yet
+# there, and never one it would take for someone else's.
+fresh
+refused=0
+for _ in $(seq 60); do
+	"$TK" install-hooks >/dev/null 2>&1 &
+	"$TK" install-hooks >/dev/null 2>&1 || refused=$((refused + 1))
+	wait $! || refused=$((refused + 1))
+done
+expect "two installs at once both succeed, sixty times over" 0 $refused
+out=$(git commit --allow-empty -m hooked 2>&1)
+expect "and the hook they leave runs its tier" 0 $? "trailing-whitespace .* skipped: no matching files" "$out"
 
 # --- paths given relative to another directory ----------------------------------
 fresh
@@ -681,48 +956,45 @@ out=$(cd "$W" && "$TK" run --manifest repo/m4.toml --build-dir repo/build --tool
 expect "--build-dir is taken from where toolkeeper starts, in the check and the run" 0 $? "pass" "$out"
 out=$(cd "$W" && "$TK" run --manifest repo/m4.toml --tool local 2>&1)
 expect "a project command ./x is found from the project root" 0 $? "pass" "$out"
+# Every tool starts in the root, so a root that cannot be entered is refused
+# before a tool is called unusable for it: a file, and a closed directory.
+out=$("$TK" run --manifest m4.toml --tool local --root local.sh 2>&1)
+expect "--root that names a file is refused, and no tool is blamed" 2 $? "^toolkeeper: --root $PWD/local.sh: Not a directory" "$out"
+mkdir closed
+chmod 000 closed
+out=$("$TK" run --manifest m4.toml --tool local --root closed 2>&1)
+expect "so is a directory without search permission" 2 $? "^toolkeeper: --root $PWD/closed: Permission denied" "$out"
+rmdir closed
 # One name, two files: version 1.0 where toolkeeper is started, 2.0 in the
 # project root, where the tool runs.
-tool() { # <version> <file>
-	cat >"$2" <<S
-#!/bin/sh
-[ "\$1" = --version ] && echo "pathtool $1" && exit 0
-echo "ran $1"
-S
-	chmod +x "$2"
-}
 printf '[tiers]\ng = "x"\n[tool.pathtool]\nrun = "pathtool"\nversion = "1.0"\ntiers = ["g"]\n' >m9.toml
 mkdir bin "$W/from" "$W/from/bin"
-tool 2.0 bin/pathtool
-tool 2.0 pathtool
-tool 1.0 "$W/from/bin/pathtool"
-tool 1.0 "$W/from/pathtool"
+stand_in bin/pathtool "pathtool 2.0" "echo ran 2.0"
+stand_in pathtool "pathtool 2.0" "echo ran 2.0"
+stand_in "$W/from/bin/pathtool" "pathtool 1.0" "echo ran 1.0"
+stand_in "$W/from/pathtool" "pathtool 1.0" "echo ran 1.0"
 out=$(cd "$W/from" && PATH="bin:$PATH" "$TK" run --manifest "$W/repo/m9.toml" --tool pathtool 2>&1)
 expect "a relative PATH entry: the file whose version was asked is the file run" 0 $? "^ran 1.0$" "$out"
 out=$(cd "$W/from" && PATH=":$PATH" "$TK" run --manifest "$W/repo/m9.toml" --tool pathtool 2>&1)
 expect "and the same for an empty one" 0 $? "^ran 1.0$" "$out"
 rm -r "$W/from"
 # Side-by-side installs: <name>-<major> is taken before <name>.
-tool 1.0 bin/pathtool-1
+stand_in bin/pathtool-1 "pathtool 1.0" "echo ran 1.0"
 out=$(PATH="$PWD/bin:$PATH" "$TK" run --manifest m9.toml --tool pathtool 2>&1)
 expect "a binary named for the wanted major version is the one run" 0 $? "^ran 1.0$" "$out"
 # The Rust toolchain's tools have no such name: the first cargo and rustfmt
 # on the path run, and the rustc beside each gives the version, whatever a
 # later directory holds under a suffixed name.
 mkdir first later
-rust() { # <directory> <name> <rustc version>: a stand-in that records its call
-	printf '#!/bin/sh\necho "%s/%s $*" >>"%s/sel"\n' "$1" "$2" "$PWD" >"$1/$2"
-	printf '#!/bin/sh\necho "rustc %s"\n' "$3" >"$1/rustc"
-	chmod +x "$1/$2" "$1/rustc"
-}
+for at in first/cargo first/rustfmt later/cargo-1 later/rustfmt-1; do
+	stand_in "$at" "" "echo \"$at \$*\" >>sel"
+done
+stand_in first/rustc "rustc 1.89.0" :
 printf '[tool.cargo-fmt]\nversion = "1.89"\n[tool.rustfmt]\nversion = "1.89"\n' >m10.toml
 printf 'fn main() {}\n' >sel.rs
 git add sel.rs
 for sibling in 1.88.0 1.89.0; do
-	rust first cargo 1.89.0
-	rust first rustfmt 1.89.0
-	rust later cargo-1 "$sibling"
-	rust later rustfmt-1 "$sibling"
+	stand_in later/rustc "rustc $sibling" :
 	rm -f sel
 	PATH="$PWD/first:$PWD/later:$PATH" "$TK" run --manifest m10.toml >/dev/null 2>&1
 	expect "the first cargo and rustfmt on the path run, not a later cargo-1 or rustfmt-1 beside rustc $sibling" 0 $? \
@@ -734,6 +1006,7 @@ rm -r first later sel.rs
 # --- a hook and a tier ----------------------------------------------------------------
 # Each names the tier to run. The hook's tier passes and the other fails, so
 # which one ran shows in the exit status.
+fresh
 cat >m10.toml <<'T'
 [tiers]
 fast = "passes"
@@ -766,6 +1039,10 @@ out=$("$TK" run --manifest m13.toml --tier g 2>&1)
 expect "a named tier leaves it out" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^tiered ') $(printf '%s' "$out" | grep -c '^untiered ')"
 
 # --- options and the commands they belong to --------------------------------------
+fresh
+mkdir build
+printf '[]\n' >build/compile_commands.json
+printf '[tiers]\ng = "x"\n[tool.db]\nrun = ["test", "-f", "{build_dir}/compile_commands.json"]\nneeds = "compile-db"\ntiers = ["g"]\n[tool.local]\nrun = "true"\ntiers = ["g"]\n' >m4.toml
 out=$("$TK" run --manifest m4.toml --tool local --check 2>&1)
 expect "an option for another command is refused" 2 $? "^toolkeeper: --check does not apply to .run.$" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --prefix x- 2>&1)
@@ -774,7 +1051,7 @@ out=$("$TK" doctor --manifest m4.toml --jobs 3 2>&1)
 expect "and --jobs outside run" 2 $? "^toolkeeper: --jobs does not apply to .doctor.$" "$out"
 out=$("$TK" files --manifest m4.toml --hook pre-commit 2>&1)
 expect "and --hook outside run" 2 $? "^toolkeeper: --hook does not apply to .files.$" "$out"
-for o in --fix --staged "--summary s.md" --image; do
+for o in --fix --staged "--summary s.md" --image --lock; do
 	# shellcheck disable=SC2086
 	out=$("$TK" list --manifest m4.toml $o 2>&1)
 	expect "list refuses ${o%% *}" 2 $? "^toolkeeper: ${o%% *} does not apply to .list.$" "$out"
@@ -806,8 +1083,32 @@ out=$("$TK" doctor --manifest m4.toml --tool db --build-dir nosuch 2>&1)
 expect "and says when it is not there, as a run would" 2 $? "^db .* NO COMPILE DB " "$out"
 out=$("$TK" run --manifest m4.toml --tool db --build-dir nosuch 2>&1)
 expect "the run with that directory is unusable too" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+printf '[tool.place]\nrun = ["test", "-d", "{build_dir}/"]\n' >place.toml
+out=$("$TK" run --manifest place.toml 2>&1)
+expect "a command that names {build_dir} is unusable without --build-dir" 2 $? "UNUSABLE: its command names {build_dir}: pass --build-dir" "$out"
+out=$("$TK" run --manifest place.toml --build-dir build 2>&1)
+expect "and runs with one" 0 $? "pass" "$out"
+printf '[tool.mend]\nrun = ["test", "-d", "."]\nfix = ["-d", "{build_dir}/"]\n' >mend.toml
+out=$("$TK" run --manifest mend.toml --fix 2>&1)
+expect "so is a fix that names it" 2 $? "UNUSABLE: its command names {build_dir}: pass --build-dir" "$out"
+out=$("$TK" run --manifest mend.toml 2>&1)
+expect "and the check of that tool, which does not, runs" 0 $? "pass" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --nosuch 2>&1)
 expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." "$out"
+# A second value would replace the first: of two tiers the failing one would
+# not run, and the passing one would be the whole result.
+out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool may be$" "$out"
+for o in --manifest --root --build-dir --hook --jobs --report --summary; do
+	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
+	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
+done
+out=$("$TK" make --manifest m4.toml --prefix a- --prefix b- 2>&1)
+expect "--prefix twice is refused" 2 $? "^toolkeeper: --prefix is given twice" "$out"
+out=$("$TK" run --manifest m4.toml --fix --tool local --fix 2>&1)
+expect "an option that takes no value too" 2 $? "^toolkeeper: --fix is given twice" "$out"
+out=$("$TK" list --manifest m4.toml --tool local --tool db 2>&1)
+expect "--tool twice selects both" 0 $? "^db .*local " "$(printf '%s' "$out" | tr '\n' ' ')"
 
 # --- processes at once, and a serial tool ---------------------------------------
 fresh
@@ -846,7 +1147,7 @@ for jobs in 1 4; do
 done
 rm -f "$W/overlap" "$W/calls"
 LOCKDIR="$W/lock" OVERLAP="$W/overlap" CALLS="$W/calls" "$TK" run --manifest m5.toml --tier g --jobs 4 --fix >/dev/null 2>&1
-expect "--fix with --jobs 4: the fixers run one at a time" 0 $? '^3 0$' "$(grep -c a.txt "$W/calls") $(wc -l <"$W/overlap" 2>/dev/null || echo 0)"
+expect "--fix with --jobs 4: the fixers run one at a time" 0 $? '^3 0$' "$(grep -c a.txt "$W/calls") $(wc -l 2>/dev/null <"$W/overlap" || echo 0)"
 rm -f "$W/overlap" "$W/calls"
 out=$(timeout 20 "$TK" run --manifest m5.toml --tool s1 --jobs 0 2>&1)
 expect "--jobs 0 runs with one process" 0 $? "^s1 .*pass" "$out"
@@ -873,6 +1174,44 @@ git add -A
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 4 >/dev/null 2>&1
 expect "nine files and four jobs are batches of four, four and one: a batch per job, of at least four files" 0 "$(code cmp <(sort "$W/calls") <(printf '1\n4\n4\n'))"
 rm -f "$W/calls"
+fresh
+cat >argc.sh <<'S'
+#!/bin/sh
+echo "$#" >>"$CALLS"
+S
+chmod +x argc.sh
+printf '[tool.split]\nrun = ["./argc.sh", "{files}"]\nfiles = ["*.py"]\n' >m6.toml
+deep=$(python3 -c "print(('d' * 250 + '/') * 12)")
+mkdir -p "$deep"
+for i in $(seq 800); do : >"$deep$i.py"; done
+git add -A
+CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 1 >/dev/null 2>&1
+expect "800 paths of 2.4 MB, past one command line: batches of 128 KiB, 43 files at most" 0 $? '^800 43$' "$(awk '{n += $1; if ($1 > m) m = $1} END {print n, m}' "$W/calls")"
+rm -f "$W/calls"
+# A tool that leaves a process holding its output open: the run takes what the
+# tool wrote and goes on once the tool has ended, half a minute before that
+# process does. Each such process is ended afterwards, by its id.
+fresh
+cat >left.sh <<'S'
+#!/bin/sh
+sleep 30 &
+echo $! >>"$LEFT"
+[ "$1" = --version ] && echo "left 1.0.0" && exit
+echo said
+echo erred >&2
+exit 1
+S
+chmod +x left.sh
+printf '[tool.files]\nrun = ["./left.sh", "{files}"]\nfiles = ["*.txt"]\n[tool.whole]\nrun = ["./left.sh"]\n' >m7.toml
+printf '[tool.asked]\nrun = ["./left.sh"]\nversion = "1.0"\n' >m8.toml
+out=$(LEFT="$W/left" timeout 10 "$TK" run --manifest m7.toml --tool files 2>&1)
+expect "a tool with file globs that leaves a process holding its output does not hold the run" 1 $? "^said erred  *files .*FINDINGS" "$(printf '%s' "$out" | tr '\n' ' ')"
+LEFT="$W/left" timeout 10 "$TK" run --manifest m7.toml --tool whole --report out/r7.json >/dev/null 2>&1
+expect "nor does a whole-project tool whose output a report keeps" 1 $? '^said erred$' "$(python3 -c 'import json; print(" ".join(json.load(open("out/r7.json"))["tools"][0]["output"].split()))' 2>&1)"
+out=$(LEFT="$W/left" timeout 10 "$TK" doctor --manifest m8.toml 2>&1)
+expect "nor a version query" 0 $? "^asked .*found 1.0.0 .*ok" "$out"
+while read -r pid; do kill "$pid" 2>/dev/null; done <"$W/left"
+rm -f "$W/left"
 
 # --- what git's index says -------------------------------------------------------
 fresh
@@ -893,6 +1232,23 @@ printf 'more\n' >>big.txt
 git add big.txt
 out=$("$TK" run --manifest m7.toml --tier g --staged 2>&1)
 expect "a large file already committed and modified is not an added one" 0 $?
+# A clean filter stores less than the file holds, as Git LFS does with its
+# pointer; the stand-in here stores one word for any content.
+git config filter.pointer.clean "sh -c 'cat >/dev/null; echo pointer'"
+printf '*.held filter=pointer\n' >.gitattributes
+cp big.txt large.held
+git add .gitattributes large.held
+out=$("$TK" run --manifest m7.toml --tier g --staged 2>&1)
+expect "an added large file whose filter stores a pointer is judged as stored" 0 $? "^check-added-large-files .* 3 files .*pass" "$out"
+# The index is asked by the path from the project root, which is not the
+# repository's top here, and by a name git could read as more than a path.
+mkdir below
+cp m7.toml below/toolkeeper.toml
+cp big.txt 'below/:(top) "odd" name'
+git add below
+out=$(cd below && "$TK" run --tier g --staged 2>&1)
+expect "one stored whole is a finding, in a project below the repository's top" 1 $? '^:(top) "odd" name: 586 KB' "$out"
+git rm -q -r --cached below
 printf 'x\n' >gone.txt
 git add gone.txt
 rm gone.txt
@@ -921,17 +1277,20 @@ git commit -q -am ours
 git merge -q other >/dev/null 2>&1
 out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
 expect "in a merge that left a conflict its markers are findings" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git merge --abort
+git cherry-pick other >/dev/null 2>&1
+out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
+expect "and so are those of a cherry-pick that left one" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git cherry-pick --abort
+git revert --no-edit HEAD~1 >/dev/null 2>&1
+out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
+expect "and of a revert" 1 $? "^a.txt:1: merge conflict marker$" "$out"
 
 # --- the repository and revision the image builds toolkeeper from -----------------
 # The generated command is run by a shell, with a stand-in for cargo that
 # records the arguments it is given.
 mkdir "$W/stub"
-cat >"$W/stub/cargo" <<'S'
-#!/bin/sh
-printf '%s\n' "$@" >"$ARGS"
-exit 1
-S
-chmod +x "$W/stub/cargo"
+stand_in "$W/stub/cargo" "" "$record_args; exit 1"
 given() { # <argument>...: whether the Dockerfile's source stage gives cargo exactly these
 	rm -f "$W/args"
 	sed -n '/^RUN cargo install/,/^FROM/p' toolkeeper.Dockerfile | sed -e 's/^RUN //' -e '/^FROM/d' >"$W/stage.sh"
@@ -942,7 +1301,7 @@ fresh
 "$TK" image >/dev/null
 version=$("$TK" --version)
 expect "the image builds toolkeeper from its repository at this version's tag" 0 "$(
-	given install --locked --root /opt/build --git https://github.com/apexedgesystems/toolkeeper --tag "v${version#toolkeeper }" toolkeeper
+	given install --locked --root /usr/local --git https://github.com/apexedgesystems/toolkeeper --tag "v${version#toolkeeper }" toolkeeper
 )"
 # What a mirror's address may hold; the shell must pass each on as written.
 # shellcheck disable=SC2016
@@ -951,7 +1310,7 @@ rev_at='0123abc(d);e'
 printf "\n[image]\ntoolkeeper_git = '%s'\ntoolkeeper_rev = '%s'\n" "$git_at" "$rev_at" >>toolkeeper.toml
 "$TK" image >/dev/null
 expect "a mirror's address and a revision with punctuation reach cargo as written" 0 "$(
-	given install --locked --root /opt/build --git "$git_at" --rev "$rev_at" toolkeeper
+	given install --locked --root /usr/local --git "$git_at" --rev "$rev_at" toolkeeper
 )"
 for bad in "rev = a b" "rev = a'b" 'rev = a\\b' "git = a'b"; do
 	fresh
@@ -959,23 +1318,52 @@ for bad in "rev = a b" "rev = a'b" 'rev = a\\b' "git = a'b"; do
 	out=$("$TK" image 2>&1)
 	expect "toolkeeper_$bad, which the command could not hold as one word, is refused" 2 $? "toolkeeper_${bad%% = *} takes no spaces, single quotes or backslashes" "$out"
 done
+for bad in "rev = -x" "git = --list"; do
+	fresh
+	printf '\n[image]\ntoolkeeper_%s = "%s"\n' "${bad%% = *}" "${bad#* = }" >>toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "toolkeeper_$bad, which cargo would read as an option, is refused" 2 $? "toolkeeper_${bad%% = *} takes no .* and does not begin with -$" "$out"
+done
 rm -r "$W/stub" "$W/stage.sh" "$W/args"
 # What the image installs: a pip tool with the packages beside it, and one
 # Rust toolchain for the tools that come with it.
 fresh
-printf '[tool.flake8]\nversion = "7.1.1"\nwith = ["flake8-bugbear"]\n[tool.rustfmt]\nversion = "1.89"\n[tool.cargo-fmt]\nversion = "1.89"\n' >toolkeeper.toml
+printf '[tool.flake8]\nversion = "7.1.1"\nwith = ["flake8-bugbear", "setuptools<81"]\n[tool.rustfmt]\nversion = "1.89"\n[tool.cargo-fmt]\nversion = "1.89"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "the image installs a pip tool at its version with the packages beside it, and the Rust toolchain" 0 $? \
 	"FROM rust:1.89-slim AS rust .*pip install --no-cache-dir .* flake8-bugbear .* flake8==7.1.1 " "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
-# The toolchain is moved out of rustup's directory and put first on the
-# path, so its tools are found before any the base image holds and a
-# toolchain file in the project has nothing to steer.
-moved=$(grep -c -e '&& mv .* /opt/rust$' -e '^COPY --from=rust /opt/rust /opt/rust$' -e '^ENV PATH="/opt/rust/bin:' toolkeeper.Dockerfile)
+expect "and a package that carries a specifier is one quoted word of that command" 0 "$(code grep -e "^ *'setuptools<81'\$" toolkeeper.Dockerfile)"
+# The toolchain is moved out of rustup's directory and put ahead of the
+# base image's entries on the path, so its tools are found before any the
+# base image holds and a toolchain file in the project has nothing to steer.
+moved=$(grep -c -e '&& mv .* /opt/rust$' -e '^COPY --from=rust /opt/rust /opt/toolkeeper/rust$' -e '^ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:' toolkeeper.Dockerfile)
 expect "and the image takes the toolchain alone, with no rustup beside it" 0 $? \
 	"^3 0$" "$moved $(grep -c -e 'COPY.*rustup' -e 'COPY.*cargo/bin' -e RUSTUP toolkeeper.Dockerfile)"
 sed -i 's/^version = "1.89"$/version = "1.88"/; t done; b; :done; n; b done' toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "two Rust tools that name different toolchains are refused" 2 $? "the Rust toolchain tools name different versions" "$out"
+# A widened version and an extra in brackets are patterns to a shell. Each
+# install command is run by one, with stand-ins that record their arguments,
+# in a directory that holds a file each pattern would match.
+printf '[tool.black]\nversion = "24"\nwith = ["black[d]"]\n[tool.ccache]\nversion = "4.9"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+mkdir -p "$W/stub/python/bin" "$W/stub/here"
+stand_in "$W/stub/python3" "" true
+stand_in "$W/stub/python/bin/pip" "" "$record_args"
+stand_in "$W/stub/apt-get" "" "printf '%s\n' \"\$@\" >>\"\$ARGS\""
+touch "$W/stub/here/black==24.x" "$W/stub/here/blackd" "$W/stub/here/ccache=4.9z"
+sed -n '/^RUN python3 -m venv /,/[^\\]$/p' toolkeeper.Dockerfile | sed -e 's/^RUN //' -e "s|/opt/toolkeeper|$W/stub|g" >"$W/stub/pip.sh"
+(cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/pip.sh")
+expect "a widened version and an extra in brackets reach pip as written, beside files the shell would match them to" 0 "$(
+	code cmp "$W/args" <(printf '%s\n' install --no-cache-dir 'black==24.*' 'black[d]')
+)"
+rm "$W/args"
+sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}" toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
+(cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/apt.sh")
+expect "and a package version that ends in a star reaches apt as written" 0 "$(
+	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends ca-certificates 'ccache=4.9*' git python3-venv)
+)"
+rm -r "$W/stub" "$W/args"
 # A node tool brings the library the copied node binary loads, and
 # [image] packages names what the project's own commands call.
 fresh
@@ -986,18 +1374,344 @@ expect "the image installs the packages the manifest names, and node's library b
 printf '[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "an image with no node tool installs no library for node" 1 "$(code grep -e libatomic1 -e ' make ' toolkeeper.Dockerfile)"
-for bad in 'make; id' 'Make' '-y' 'a b' ''; do
+for bad in 'make;id' 'Make' '-y' 'a b' ''; do
 	fresh
 	printf '\n[image]\npackages = ["%s"]\n' "$bad" >>toolkeeper.toml
 	out=$("$TK" image 2>&1)
 	expect "the package name \`$bad\`, which is not one, is refused" 2 $? "packages: .$bad. is not a distribution package name" "$out"
 done
+# One directory holds all the image installs that is not a distribution
+# package, and the script that installs those, so another image takes the
+# tools by copying it: a tool of every kind, and where each lands.
+fresh
+printf '[tool.%s]\nversion = "%s"\n' clang-format 21 black 24.8.0 prettier 3.1.0 rustfmt 1.89 shfmt 3.12.0 >toolkeeper.toml
+printf '[tool.cppcheck]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
+placed=$(grep -c -e '^RUN python3 -m venv /opt/toolkeeper/python ' -e '^RUN npm install --global --prefix /opt/toolkeeper/node ' toolkeeper.Dockerfile)
+expect "the image keeps every tool that is not a distribution package under one directory" 0 $? \
+	"^2 0$" "$placed $(grep '^COPY --from' toolkeeper.Dockerfile | grep -c -v ' /opt/toolkeeper/[a-z/]*$')"
+# The toolchain ahead of the base image's entries, and the Python
+# environment and node, which hold a python3, a pip and a node, behind them.
+expect "and names its directories in one path line" 0 $? \
+	"^ENV PATH=\"/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:\${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin\"\$" "$(grep PATH= toolkeeper.Dockerfile)"
+sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile >"$W/apt.sh"
+expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
+	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
+expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
+# The Python packages are installed once the distribution's python3 is
+# there and ahead of the copied tools, so a new version of one of those
+# leaves that layer in the build cache.
+expect "and it installs the Python packages after the distribution's and ahead of every copied tool" 0 0 \
+	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=toolkeeper ENV USER $' \
+	"$(sed -n '/^FROM ubuntu:24.04$/,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
+expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
+# A repository the image names already is left as it is: apt refuses one
+# named twice under two keys. The script runs here on a directory in place
+# of /etc/apt, with stand-ins for apt-get and curl.
+mkdir -p "$W/apt/sources.list.d" "$W/apt/keyrings" "$W/aptbin"
+printf '#!/bin/sh\n' >"$W/aptbin/apt-get"
+cat >"$W/aptbin/curl" <<EOF
+#!/bin/sh
+: >"\$5"
+EOF
+chmod +x "$W/aptbin/apt-get" "$W/aptbin/curl"
+printf 'VERSION_CODENAME=noble\n' >"$W/os-release"
+sed -e "s|/etc/apt|$W/apt|g" -e "s|/etc/os-release|$W/os-release|" -e "s|/var/lib/apt/lists|$W/lists|" "$W/apt.sh" >"$W/apt-here.sh"
+PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
+expect "the script adds a tool's repository to an image that does not name it" 0 $? \
+	'^deb .signed-by=.*/keyrings/toolkeeper-0.asc. https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main$' "$(cat "$W/apt/sources.list.d/toolkeeper-0.list")"
+rm "$W/apt/sources.list.d/toolkeeper-0.list"
+printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' >"$W/apt/sources.list.d/llvm.list"
+PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
+expect "and leaves one the image names already, under another key and scheme, as it is" 0 $? \
+	'^llvm.list$' "$(cd "$W/apt/sources.list.d" && echo *)"
+rm -r "$W/apt" "$W/aptbin" "$W/os-release" "$W/apt-here.sh"
+rm "$W/apt.sh"
+# The scanners of the whole project: two copied from their images, one a
+# pip package. A stand-in prints what each is given, and as semgrep answers
+# only the version query that looks for no newer version.
+fresh
+mkdir scan
+cat >scan/trivy <<'S'
+#!/bin/sh
+[ "$*" = "--version --disable-version-check" ] && echo 1.190.0 && exit
+echo "${0##*/} $*"
+S
+chmod +x scan/trivy
+cp scan/trivy scan/osv-scanner
+cp scan/trivy scan/semgrep
+printf '[tool.trivy]\nversion = "0.77.0"\n[tool.osv-scanner]\nversion = "2.8.1"\n[tool.semgrep]\nversion = "1.190.0"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "the image copies trivy and osv-scanner from their images and installs semgrep with pip" 0 $? \
+	"semgrep==1.190.0 COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy " \
+	"$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+out=$(PATH="$PWD/scan:$PATH" "$TK" doctor --tool semgrep 2>&1)
+expect "semgrep is asked its version without its look for a newer one" 0 $? "found 1.190.0 .* ok " "$out"
+printf '[tool.trivy]\nconfig = "t.yaml"\nargs = ["-x"]\n[tool.osv-scanner]\nconfig = "o.toml"\nargs = ["-x"]\n[tool.semgrep]\nconfig = "rules"\nargs = ["-x"]\n' >toolkeeper.toml
+out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | tr '\n' ' ')
+expect "a scanner runs once: its config leads, a finding fails it, and its args end the command" 0 0 \
+	"^osv-scanner --config o.toml --recursive $PWD -x semgrep --config rules --error --metrics=off --disable-version-check -x trivy --config t.yaml fs --exit-code 1 --skip-version-check --disable-telemetry $PWD -x " "$out"
+cp scan/trivy scan/gitleaks
+printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
+out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | head -n 1)
+expect "gitleaks is given the root as ., so its paths and its config's path rules are taken from the root" 0 0 \
+	'^gitleaks --config g.toml dir --no-banner --redact \.$' "$out"
+# A copied tool lands under the name of its executable, which the manifest
+# may give: a file name, and nothing that leaves the tools directory or
+# that a Dockerfile reads as more. Each is a TOML string's text.
+printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "shfmt-3"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a copied tool is installed under the executable name the manifest gives" 0 $? '^COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt-3$' "$(cat toolkeeper.Dockerfile)"
+# Without a tag hadolint takes the reference for a stage the file lacks.
+printf '[tool.shfmt]\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a copied tool without a version is copied from the tag latest, which a reference without one means" 0 $? '^COPY --from=mvdan/shfmt:latest /bin/shfmt /opt/toolkeeper/bin/shfmt$' "$(cat toolkeeper.Dockerfile)"
+rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
+for bad in '../../usr/bin/env' 'shfmt /etc/' 'shfmt\nUSER root' "\$PATH" '..' ''; do
+	printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "%s"\n' "$bad" >toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "the executable name \`$bad\` of a copied tool is refused, and nothing is written" 2 $? \
+		"^toolkeeper: tool .shfmt.: the image copies it under its executable's name, which must be a file name of letters, digits and . _ + -$" "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
+done
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
 expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+cp -r "$EXAMPLES/image_demo" demo
+"$TK" image --manifest demo/toolkeeper.toml >/dev/null 2>&1
+expect "and each tool of its pr tier has a file of the example to read, the image's Dockerfile among them" 0 \
+	"$(code cmp <("$TK" list --manifest demo/toolkeeper.toml --tier pr | cut -d' ' -f1) <("$TK" files --manifest demo/toolkeeper.toml --tier pr | cut -f1 | uniq))"
 out=$("$TK" list --manifest "$EXAMPLES/cmake_demo/toolkeeper.toml" 2>&1)
 expect "the CMake example's manifest lists its tools" 0 $? "^unit-tests .* custom " "$out"
+expect "and the tool its build calls" 0 0 "^ccache .* provided$" "$out"
+
+# --- tools the build calls and no tier runs -----------------------------------------
+# A catalogue tool without a check is provided: installed, located and
+# versioned like the others, and skipped by every run. Stand-ins answer for the tools on
+# a path that holds nothing else: upx at the wanted version, doxygen at
+# another, and no ccache.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+g = "x"
+
+[tool.quick]
+run   = "true"
+tiers = ["g"]
+
+[tool.upx]
+version = "4.2"
+
+[tool.ccache]
+
+[tool.doxygen]
+version = "1.9"
+T
+mkdir pbin 'p;bin'
+stand_in pbin/upx "pathtool 4.2.2" "echo ran 4.2.2"
+stand_in pbin/doxygen "pathtool 1.10.0" "echo ran 1.10.0"
+cp pbin/upx 'p;bin/'
+out=$("$TK" list 2>&1)
+expect "list shows a provided tool as provided, with no finding policy and no tier, and ends its row there" 0 $? "^upx  *4.2  *-  *provided$" "$out"
+out=$(PATH="$PWD/pbin" "$TK" doctor --tool upx --tool ccache --tool doxygen 2>&1)
+expect "doctor reports each provided tool: missing, at another version, and found" 2 $? \
+	"^ccache .* MISSING .*doxygen .*found 1.10.0 .*WRONG VERSION .*upx .*wanted 4.2 .*found 4.2.2 .* ok  *$PWD/pbin/upx$" "$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ $//')"
+rm -f r.json
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --report r.json 2>&1)
+expect "a run that names no tier runs the check and skips each provided tool, installed or not, without running it" 0 $? \
+	'^1 3 0 3$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c ' skipped: provided, not run$') $(printf '%s' "$out" | grep -c '^ran ') $(grep -c '"result": "skipped", "reason": "provided, not run"' r.json)"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tier g 2>&1)
+expect "a run of a tier does not name them" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c -e '^ran ' -e '^upx ' -e '^ccache ' -e '^doxygen ')"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
+expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tools are selected$' "$out"
+out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
+expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) message(STATUS \"toolkeeper: ccache is not usable here; check-doctor says why\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) message(STATUS \"toolkeeper: doxygen is not usable here; check-doctor says why\") set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
+PATH="$PWD/p;bin" "$TK" cmake >out 2>err
+expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
+out=$("$TK" make 2>&1)
+expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix check-doctor check-g check-quick$' "$out"
+"$TK" image >/dev/null 2>&1
+expect "the image installs each provided tool, asking apt for the wanted version" 0 $? \
+	" ca-certificates ccache 'doxygen=1.9\*' git 'upx-ucl=4.2\*' " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
+printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
+out=$("$TK" cmake --manifest bad.toml 2>&1)
+expect "cmake: bin names the executable a provided tool is, whatever the path holds" 0 $? "^set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" " "$out"
+printf '[tiers]\ng = "x"\n[tool.upx]\nrun = "upx -t"\ntiers = ["g"]\n' >bad.toml
+out=$("$TK" list --manifest bad.toml 2>&1)
+expect "given a run of its own, the same name is a check in a tier" 0 $? "^upx  *any  *fail  *catalogue  *g$" "$out"
+# A command of the manifest's own under a catalogue name runs as written:
+# no file list, config flag or fix arguments of the catalogue's reach it.
+# The tool is still what is asked its version, here a stand-in for it, and
+# not the shell its command begins with: one path holds the tool alone, one
+# the shell alone.
+stand_in pbin/taplo "taplo 0.10.0" "echo catalogue"
+mkdir shbin
+ln -s "$(command -v sh)" shbin/sh
+printf '[tool.taplo]\nrun = ["sh", "-c", "echo own $*", "sh"]\nconfig = "c.toml"\n' >own.toml
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
+expect "a catalogue name with its own run takes nothing of how the catalogue runs it" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
+out=$("$TK" run --manifest own.toml --fix 2>&1)
+expect "and has no fix mode the manifest does not give" 0 $? '^taplo .*skipped: no fix mode$' "$out"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" doctor --manifest own.toml 2>&1)
+expect "doctor: its version is the tool's, and its path the tool's, not the shell's" 0 $? "^taplo  *wanted any  *found 0.10.0  *ok  *$PWD/pbin/taplo$" "$out"
+out=$(PATH="$PWD/shbin" "$TK" run --manifest own.toml 2>&1)
+expect "the tool missing where the shell is there: unusable, naming the tool" 2 $? "UNUSABLE: .taplo. is not installed, or not executable$" "$out"
+out=$(PATH="$PWD/pbin" "$TK" doctor --manifest own.toml 2>&1)
+expect "doctor: the shell missing where the tool is there: missing, as the run finds it" 2 $? "^taplo .* MISSING  *-$" "$out"
+printf 'version = "0.10"\n' >>own.toml
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
+expect "a wanted version is compared with the tool's, and the command runs" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
+sed -i 's/^version = .*/version = "0.9"/' own.toml
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
+expect "and another version than the tool's is unusable, naming the tool's" 2 $? "UNUSABLE: installed 0.10.0, wanted 0.9$" "$out"
+sed -i '/^version = /d' own.toml
+"$TK" image --manifest own.toml >/dev/null 2>&1
+expect "and the image holds the tool under its own name, not the shell's its command begins with" 0 $? \
+	'^COPY --from=tamasfe/taplo:latest /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
+rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
+rm -r bad.toml pbin shbin 'p;bin' out err r.json
+
+# --- the lock file of image digests -------------------------------------------------
+# The registries are asked through docker. A stand-in records what it is asked
+# and answers a reference with a digest made from it.
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ARGS"
+for reference; do :; done
+case $reference in
+nosuch:*)
+	echo "no such image" >&2
+	exit 1
+	;;
+odd:*) echo latest ;;
+*) printf 'sha256:%s' "$(printf '%s' "$reference" | sha256sum | cut -c 1-64)" ;;
+esac
+S
+chmod +x "$W/stub/docker"
+digest() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -c 1-64)"; }
+lock() { ARGS="$W/args" PATH="$W/stub:$PATH" "$TK" image "$@" 2>&1; }
+tag() { sed -n 's/^ *image: .*:\([0-9a-f]*\)$/\1/p' docker-compose.toolkeeper.yml; }
+fresh
+printf '[tool.prettier]\nversion = "3.1.0"\n[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+cp toolkeeper.Dockerfile "$W/tagged"
+tagged=$(tag)
+expect "with no lock file the Dockerfile names its images by tag" 1 "$(code grep '@sha256:' toolkeeper.Dockerfile)"
+builder=$(sed -n 's/^FROM \(.*\) AS toolkeeper-source$/\1/p' toolkeeper.Dockerfile)
+images=(mvdan/shfmt:v3.12.0 node:22-bookworm-slim "$builder" ubuntu:24.04)
+out=$(lock --lock)
+expect "image --lock writes the lock file, then the image files" 0 $? "^wrote .*/toolkeeper.lock wrote .*/toolkeeper.Dockerfile wrote " "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "docker is asked for each image's digest, by a command that pulls nothing" 0 "$(
+	code cmp <(sort "$W/args") <(printf 'buildx imagetools inspect --format {{.Manifest.Digest}} %s\n' "${images[@]}")
+)"
+expect "the lock file holds a line per image, in the order of their names" 0 "$(
+	code cmp <(grep -v '^#' toolkeeper.lock) <(for i in "${images[@]}"; do printf '"%s" = "%s"\n' "$i" "$(digest "$i")"; done)
+)"
+expect "the Dockerfile names each image with its digest" 0 0 "^4$" "$(
+	grep -c -e "^FROM $builder@$(digest "$builder") AS toolkeeper-source$" -e "^FROM node:22-bookworm-slim@$(digest node:22-bookworm-slim) AS node$" \
+		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04)$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) /bin/shfmt " toolkeeper.Dockerfile
+)"
+expect "and is otherwise the Dockerfile without a lock file" 0 "$(code cmp <(sed 's/@sha256:[0-9a-f]*//' toolkeeper.Dockerfile) "$W/tagged")"
+locked=$(tag)
+expect "the image's tag is another once the digests are in the recipe" 1 "$(code test "$locked" = "$tagged")"
+: >"$W/args"
+lock >/dev/null && lock --check >/dev/null
+expect "with a lock file, image and image --check pass and ask docker nothing" 0 $? "^0$" "$(wc -c <"$W/args")"
+sed -i "s|^\"ubuntu:24.04\" = .*|\"ubuntu:24.04\" = \"$(digest moved)\"|" toolkeeper.lock
+out=$("$TK" image --check 2>&1)
+expect "a digest that changes in the lock file makes the image files stale" 1 $? "toolkeeper.Dockerfile is missing or stale" "$out"
+"$TK" image >/dev/null
+expect "and gives the image another tag" 0 0 "^1 1$" "$(grep -c "^FROM ubuntu:24.04@$(digest moved)$" toolkeeper.Dockerfile) $(code test "$(tag)" = "$locked")"
+cp toolkeeper.Dockerfile "$W/before"
+sed -i 's/3\.12\.0/3.11.0/' toolkeeper.toml
+for c in "" --check; do
+	out=$("$TK" image ${c:+"$c"} 2>&1)
+	expect "image${c:+ $c} refuses a lock file without the digest of an image the manifest now names" 2 $? \
+		"toolkeeper.lock: no digest for .mvdan/shfmt:v3.11.0.; run .toolkeeper image --lock.$" "$out"
+done
+expect "and the Dockerfile is not written again with a tag" 0 "$(code cmp toolkeeper.Dockerfile "$W/before")"
+printf '[tool.prettier]\nversion = "3.1.0"\n' >toolkeeper.toml
+out=$("$TK" image --check 2>&1)
+expect "a lock file with an image the manifest no longer names is refused too" 2 $? \
+	"toolkeeper.lock: the manifest no longer names .mvdan/shfmt:v3.12.0.; run .toolkeeper image --lock.$" "$out"
+out=$("$TK" image --lock --check 2>&1)
+expect "--lock with --check is refused" 2 $? "^toolkeeper: --check writes nothing and --lock a file; give one$" "$out"
+printf 'not a table\n' >toolkeeper.lock
+out=$("$TK" image 2>&1)
+expect "a lock file that is not TOML is refused by its name" 2 $? "^toolkeeper: .*/toolkeeper.lock: TOML parse error" "$out"
+# A base the manifest pins itself, one docker cannot resolve, and an answer
+# that is no digest.
+printf '[image]\nbase = "debian:12@%s"\n' "$(digest given)" >toolkeeper.toml
+: >"$W/args"
+lock --lock >/dev/null
+expect "a base the manifest gives a digest is written as given, and is not in the lock file" 0 $? "^1 0 0$" \
+	"$(grep -c "^FROM debian:12@$(digest given)$" toolkeeper.Dockerfile) $(grep -c debian toolkeeper.lock) $(grep -c debian "$W/args")"
+cp toolkeeper.lock "$W/before"
+printf '[image]\nbase = "nosuch:1"\n' >toolkeeper.toml
+out=$(lock --lock)
+expect "an image docker cannot resolve stops --lock, with docker's reason" 2 $? "^toolkeeper: docker could not resolve .nosuch:1.: no such image$" "$out"
+printf '[image]\nbase = "odd:1"\n' >toolkeeper.toml
+out=$(lock --lock)
+expect "an answer that is no digest is refused" 2 $? "^toolkeeper: .odd:1.: .latest. is not a sha256 digest$" "$out"
+expect "and neither leaves another lock file" 0 "$(code cmp toolkeeper.lock "$W/before")"
+# The lock file takes the manifest's name.
+printf '[tool.shfmt]\n' >other.toml
+lock --lock --manifest other.toml >/dev/null
+expect "a manifest of another name has a lock file of that name, and a tool without a version is in it under the tag that means" 0 $? '^"mvdan/shfmt:latest" = "sha256:' "$(cat other.lock 2>/dev/null)"
+cp other.toml named.lock
+out=$("$TK" image --manifest named.lock 2>&1)
+expect "a manifest with its lock file's name is refused, and is left as it was" 2 $? "named.lock: a manifest may not have its lock file's name$" "$out$(cmp other.toml named.lock)"
+rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
+
+# --- the catalogue's clippy, taplo and include-what-you-use ---------------------------
+# Stand-ins record the command each is given. Only rustc, taplo and
+# include-what-you-use give a version, so a tool that ran had it asked of
+# the executable the catalogue names for that.
+fresh
+mkdir bin build
+printf '[]\n' >build/compile_commands.json
+record="echo \"\${0##*/} \$*\" >>calls"
+stand_in bin/cargo "" "$record"
+stand_in bin/rustc "rustc 1.89.0" "$record"
+stand_in bin/taplo "taplo 0.10.0" "$record"
+stand_in bin/iwyu_tool "" "$record"
+stand_in bin/include-what-you-use "include-what-you-use 0.21 based on clang version 17.0.6" "$record"
+cat >toolkeeper.toml <<'T'
+[tool.clippy]
+version = "1.89"
+args    = ["--locked"]
+
+[tool.taplo]
+version = "0.10.0"
+
+[tool.include-what-you-use]
+version = "0.21"
+T
+printf 'int main() { return 0; }\n' >a.cpp
+git add a.cpp
+called() { # <toolkeeper argument>...: the commands the stand-ins were given
+	rm -f calls
+	PATH="$PWD/bin:$PATH" "$TK" "$@" >/dev/null 2>&1
+	sort calls 2>/dev/null | tr '\n' ';'
+}
+expect "clippy denies warnings over the workspace, the manifest's args ahead of the lint levels" 0 0 \
+	'^cargo clippy --workspace --all-targets --locked -- -D warnings;$' "$(called run --tool clippy)"
+expect "arguments after -- are cargo's too" 0 0 \
+	'^cargo clippy --workspace --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
+expect "taplo checks the format of the TOML files" 0 0 \
+	'^taplo format --check toolkeeper.toml;$' "$(called run --tool taplo)"
+expect "and with --fix writes it" 0 0 \
+	'^taplo format toolkeeper.toml;$' "$(called run --tool taplo --fix)"
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use 2>&1)
+expect "include-what-you-use without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+expect "with one, iwyu_tool is given the files, and --error so that a suggestion fails" 0 0 \
+	"^iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
+"$TK" image >/dev/null
+expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
+	"RUN rustup component add clippy .* iwyu .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 
 # --- a reader that has gone, and what the command line refuses -----------------------
 fresh
@@ -1063,7 +1777,7 @@ expect "a summary that cannot be written: exit 2, and the report says so beside 
 	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: No space left on device.*"result": "pass".*toolkeeper: could not write the summary: /dev/full' "$(cat r.json err | tr -s '\n ' ' ')"
 both /dev/full s.md
 expect "a report that cannot be written: exit 2, the reason, and the summary still written" 2 $? \
-	'| echo | pass | .*toolkeeper: /dev/full: No space left on device' "$(cat s.md err 2>&1 | tr -s '\n ' ' ')"
+	'| echo | pass | .*toolkeeper: could not write the report: /dev/full: No space left on device' "$(cat s.md err 2>&1 | tr -s '\n ' ' ')"
 # One file cannot hold both, however the path to it is written: refused
 # before anything runs, so the marker tool leaves no mark, no directory is
 # made and what a file held stays. Each name of a path is resolved by the
@@ -1128,7 +1842,7 @@ unreached() { # <path that cannot be reached> <the reason given>
 		"$([ -e ran ] && echo ran) $(tr -s '\n ' ' ' <r.json | grep -o '"output_error": .*')"
 	outputs "$1" r.json
 	expect "a report that cannot be reached ($1) is not the summary's file: the tool runs and the summary holds its result" 2 $? \
-		"^ran kept .*| mark | pass | .*toolkeeper: $1: $2" \
+		"^ran kept .*| mark | pass | .*toolkeeper: could not write the report: $1: $2" \
 		"$([ -e ran ] && echo ran) $(cat r.json err | tr -s '\n ' ' ')"
 }
 unreached plain/../r.json 'Not a directory'
@@ -1145,6 +1859,8 @@ expect "a manifest that is a directory is refused" 2 $? "^toolkeeper: /: Is a di
 mkdir -p "$W/plain"
 out=$(GIT_CEILING_DIRECTORIES=$W "$TK" files --root "$W/plain" 2>&1)
 expect "git's own reason is shown when it fails" 2 $? "git ls-files failed in .*: fatal: not a git repository" "$out"
+out=$(GIT_CEILING_DIRECTORIES=$W "$TK" files --root "$W/plain" --staged 2>&1)
+expect "and for the staged files too, in one line and not as git's usage text" 2 $? "^1 toolkeeper: git rev-parse failed in .*: fatal: not a git repository" "$(printf '%s\n' "$out" | wc -l) $out"
 # A Python tool's script names its interpreter on its first line, and that
 # is what is asked the package's version: here a stand-in that answers.
 mkdir pybin
@@ -1160,6 +1876,8 @@ out=$(PATH="$PWD/pybin:$PATH" "$TK" doctor --manifest py.toml 2>&1)
 expect "a Python tool's version is asked of the interpreter its script names through env" 0 $? "found 5.0.0 .* ok " "$out"
 # The keys that choose a project tool's files, arguments, fix mode and
 # executable, and the files a project names for every tool.
+fresh
+printf 'b\n' >b.txt
 printf 'skip.txt\n' >.gitignore
 printf 's\n' >skip.txt
 printf 'c\n' >c.txt
@@ -1190,6 +1908,733 @@ expect "without --fix the tool's run is what runs" 1 $?
 expect "with --fix its fix arguments replace run's, after the same executable" 0 $? '^a.txt$' "$(cat fixed.log 2>&1)"
 "$TK" run --manifest keys.toml --tool y >/dev/null 2>&1
 expect "bin is the executable, in place of run's first word, and args are added to its arguments" 0 $? '^added$' "$(cat args.log 2>&1)"
+
+# --- the CMake module's toolkeeper_init() ------------------------------------------------
+# A project that includes the module, with the toolkeeper under test in
+# place of one cargo would build. It is configured from another directory
+# than its own, as a build started by an editor or a script is.
+fresh
+cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p NONE)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init(MANIFEST toolkeeper.toml PREFIX tk-)
+T
+out=$(cd "$W" && cmake -S repo -B repo/build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build repo/build --target tk-echo 2>&1)
+expect "init: a relative MANIFEST is taken from the directory of the call, and a target runs its tool" 0 $? "^args:0$" "$out"
+# A word that is no keyword, and a keyword with nothing after it, are the
+# caller's mistake, and no default is taken in their place.
+for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX'; do
+	sed -i "s/^toolkeeper_init(.*/toolkeeper_init($call)/" CMakeLists.txt
+	out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "init: \`$call\` is refused when configuring" 1 $? \
+		"toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+done
+# A project built inside another, as a dependency is: its call makes no
+# targets and reads no manifest, so the build's are the top-level project's.
+mkdir dep
+printf '[tool.inner]\nrun = "true"\n' >dep/toolkeeper.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(dep NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init()\n' "$EXAMPLES" >dep/CMakeLists.txt
+sed -i 's/^toolkeeper_init(.*/toolkeeper_init()\nadd_subdirectory(dep)/' CMakeLists.txt
+out=$(cmake -S . -B inside -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "init: called by a project inside another it does nothing, and says so" 0 $? "^-- toolkeeper: no targets for dep, which is not the top-level project$" "$out"
+out=$(cmake --build inside --target check-echo 2>&1)
+expect "and the build's targets are the top-level project's, from its manifest" 0 $? "^args:0$" "$out"
+
+# --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
+# A C project that includes the module is configured and built with the
+# default generator. The stand-in marks the file it is given, or with -o a
+# copy that must not be there yet, as UPX does, and records its arguments
+# beside itself: the text of a case ends with every call made so far and
+# whether the executable holds the mark.
+P="$W/upx"
+rm -rf "$P"
+mkdir "$P"
+cd "$P" || exit 2
+cat >upx <<'S'
+#!/bin/sh
+echo "$@" >>"$0.calls"
+for file; do
+	[ "$last" = -o ] && out=$file
+	last=$file
+done
+if [ -n "$out" ]; then
+	[ ! -e "$out" ] && cp "$file" "$out" || exit 1
+	file=$out
+fi
+printf '\npacked\n' >>"$file"
+S
+chmod +x upx
+printf 'int main(void) { return 0; }\n' >app.c
+upx_project() { # <the call under test>
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+add_executable(app app.c)
+add_executable(ext IMPORTED)
+add_library(lib STATIC app.c)
+$1
+T
+}
+upx_build() { # <cmake option>...: configure and build
+	local log rc
+	log=$(cmake -S . -B build "$@" 2>&1 && cmake --build build 2>&1)
+	rc=$?
+	printf '%s\ncalls=%s packed=%s\n' "$log" "$(tr '\n' ' ' 2>/dev/null <upx.calls)" "$(grep -a -c '^packed$' build/app)"
+	return $rc
+}
+upx_project 'toolkeeper_upx(app)'
+out=$(upx_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/upx")
+expect "upx: off, the default, the executable is linked and not packed" 0 $? "^calls= packed=0$" "$out"
+out=$(upx_build -DTOOLKEEPER_UPX=ON)
+expect "upx: turned on, it is linked again and packed in place" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+out=$(upx_build)
+expect "upx: a build with nothing to link does not pack again" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+upx_project 'toolkeeper_upx(app ARGS --best --lzma)'
+rm upx.calls
+out=$(upx_build)
+expect "upx: ARGS go to UPX ahead of the file" 0 $? "^calls=--best --lzma $P/build/app  packed=1$" "$out"
+rm upx.calls
+out=$(upx_build -DTOOLKEEPER_UPX=OFF)
+expect "upx: turned off, it is linked again and left as linked" 0 $? "Linking C executable app .*calls= packed=0$" "$(printf '%s' "$out" | tr '\n' ' ')"
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)'
+: >upx.calls
+out=$(upx_build -DTOOLKEEPER_UPX=ON)
+expect "upx: OUTPUT takes the packed file, in a directory made for it, and the executable is left as linked" 0 $? \
+	"^calls=-o $P/build/packed/app.upx $P/build/app  packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+printf 'int main(void) { return 1; }\n' >app.c
+out=$(upx_build)
+expect "upx: the next link replaces the packed file" 0 $? " packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+out=$(cmake --build build --target clean 2>&1)
+expect "upx: the build's clean removes the packed file" 0 $? "^left=$" "$(printf '%s\nleft=%s' "$out" "$(ls build/packed 2>&1)")"
+upx_refused() { # <label> <reason pattern> <the call under test> [<cmake option>...]
+	local label=$1 reason=$2 out
+	upx_project "$3"
+	shift 3
+	out=$(cmake -S . -B build "$@" 2>&1)
+	expect "upx: $label" 1 $? "$reason" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
+upx_refused "a static library is refused, with packing off too" "toolkeeper: lib is not an executable this project builds" 'toolkeeper_upx(lib)'
+upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable this project builds" 'toolkeeper_upx(ext)'
+upx_refused "a word that is neither the target nor after a keyword is refused" "UPX's arguments after ARGS: --best" 'toolkeeper_upx(app --best)'
+upx_refused "OUTPUT without a file is refused, not taken as packing in place" "takes one file after OUTPUT" 'toolkeeper_upx(app OUTPUT ARGS --best)'
+upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
+	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
+
+# --- sanitizer builds from the CMake module ----------------------------------------
+# The one section that compiles: a C program with a signed overflow, built
+# through toolkeeper_sanitizers() and run as a project command.
+fresh
+cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(edge LANGUAGES C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_sanitizers()
+add_executable(overflow overflow.c)
+T
+cat >overflow.c <<'T'
+#include <limits.h>
+int main(int argc, char **argv) {
+	int big = INT_MAX;
+	(void)argv;
+	big += argc;
+	return big == 0;
+}
+T
+built() { # <name> <value of TOOLKEEPER_SANITIZER>: a tool that configures, builds and runs the program
+	cat <<T
+[tool.$1]
+run = ["sh", "-c", "cmake -S . -B build/$1 -DTOOLKEEPER_SANITIZER='$2' >/dev/null && cmake --build build/$1 && build/$1/overflow"]
+T
+}
+{
+	built plain ""
+	built commas "undefined,float-divide-by-zero"
+	built semicolons "float-divide-by-zero;undefined"
+	built nosuch nosuch
+} >san.toml
+out=$("$TK" run --manifest san.toml --tool plain 2>&1)
+expect "sanitizers: none named, the program with the overflow exits 0" 0 $? "^plain .* pass$" "$out"
+for form in commas semicolons; do
+	out=$("$TK" run --manifest san.toml --tool $form 2>&1)
+	expect "sanitizers: two named between $form, the overflow is reported and fails the tool" 1 $? "runtime error: signed integer overflow" "$out"
+done
+out=$("$TK" run --manifest san.toml --tool nosuch 2>&1)
+expect "sanitizers: a name the compiler does not know fails the build, in the compiler's words" 1 $? "error: .*nosuch" "$out"
+
+# --- by area again: limits at their edges, defaults, each generated text in use ------
+# A run's exit status, the order of its output and its batches.
+fresh
+cat >run.toml <<'T'
+[tool.a-gone]
+run = "/no/such/program"
+
+[tool.b-finds]
+run = "false"
+
+[tool.a-slow]
+run   = ["sh", "-c", "sleep 0.3; echo from-a; exit 1", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.b-fast]
+run   = ["sh", "-c", "echo from-b; exit 1", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.quiet]
+run   = ["sh", "-c", "echo said", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.count]
+run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
+files = ["n/*"]
+
+[tool.terminal]
+run = ["sh", "-c", "test -t 1 && test -t 2"]
+T
+out=$("$TK" run --manifest run.toml --tool a-gone --tool b-finds 2>&1)
+expect "an unusable tool and a later tool's finding: exit 2, not the finding's 1" 2 $? "^b-finds .*FINDINGS$" "$out"
+out=$("$TK" run --manifest run.toml --tool quiet 2>&1)
+expect "a passing file tool's output is not printed" 0 $? '^0$' "$(printf '%s\n' "$out" | grep -c '^said$')"
+out=$("$TK" run --manifest run.toml --tool a-slow --tool b-fast --jobs 2 2>&1)
+expect "file tools' output is printed in the order of their names, whichever ends first" 1 $? '^from-a from-b $' "$(printf '%s\n' "$out" | grep '^from-' | tr '\n' ' ')"
+mkdir n
+for i in $(seq 18); do : >"n/$i"; done
+"$TK" run --manifest run.toml --tool count --jobs 4 >/dev/null 2>&1
+expect "eighteen files and four jobs are four batches, one per job" 0 "$(code cmp <(sort calls) <(printf '3\n5\n5\n5\n'))"
+# A whole-project tool has the terminal toolkeeper has: here a new one, which
+# Python makes and reads.
+out=$(python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' "$TK" run --manifest run.toml --tool terminal 2>&1)
+expect "a whole-project tool runs with the terminal attached" 0 $? "^terminal .*pass" "$out"
+
+# What a report and a summary keep.
+fresh
+cat >keep.toml <<'T'
+[tool.advice]
+run        = ["sh", "-c", "echo advice-line; exit 1"]
+on_finding = "report"
+
+[tool.exact]
+run = ["sh", "-c", "head -c 262144 /dev/zero | tr '\\0' x; exit 1"]
+
+[tool.forty]
+run = ["sh", "-c", "seq 40; exit 1"]
+
+[tool.gone]
+run = "/no/such/program"
+
+[tool.marker]
+run = ["sh", "-c", "echo marker-line; exit 1"]
+
+[tool.over]
+run = ["sh", "-c", "head -c 262145 /dev/zero | tr '\\0' x; exit 1"]
+T
+"$TK" run --manifest keep.toml --tool marker --summary s.md >/dev/null 2>&1
+expect "--summary alone keeps a whole-project tool's output too" 1 $? '^marker-line$' "$(cat s.md)"
+"$TK" run --manifest keep.toml --tool advice --summary sr.md >/dev/null 2>&1
+expect "findings that are only reported: the summary says passed, and shows the result without the output" 0 $? \
+	'^### toolkeeper: selected tools: passed .*| advice | reported | .* output=0$' "$(tr -s '\n' ' ' <sr.md)output=$(grep -c advice-line sr.md)"
+"$TK" run --manifest keep.toml --tool gone --summary su.md >/dev/null 2>&1
+expect "an unusable tool: the summary says a tool could not run, and why" 2 $? \
+	'^### toolkeeper: selected tools: a tool could not run .*| gone | unusable: .* is not installed' "$(tr -s '\n' ' ' <su.md)"
+"$TK" run --manifest keep.toml --tool forty --summary s40.md >/dev/null 2>&1
+expect "a failing tool's forty lines are all in the summary, with no count of more" 1 $? '^40 0$' "$(grep -c '^[0-9][0-9]*$' s40.md) $(grep -c 'more lines' s40.md)"
+"$TK" run --manifest keep.toml --tool exact --tool over --report r.json >/dev/null 2>&1
+expect "output of exactly 256 KiB is kept whole in the report, and one byte more is cut to it" 1 $? '^exact 262144 False over 262144 True$' \
+	"$(python3 -c 'import json; print(*[x for t in json.load(open("r.json"))["tools"] for x in (t["name"], len(t["output"]), t["output_truncated"])])')"
+printf 'bad   \n' >b.txt
+git add b.txt
+"$TK" run --tier commit --staged --report r.json >/dev/null 2>&1
+expect "the report records the toolkeeper, the manifest, the root and what was asked, and each tool's count of files" 1 $? \
+	"^1 $("$TK" --version | cut -d ' ' -f 2) $PWD/toolkeeper.toml $PWD commit True False 1 echo:0 trailing-whitespace:1\$" \
+	"$(python3 -c 'import json; d = json.load(open("r.json")); print(d["schema"], d["toolkeeper"], d["manifest"], d["root"], d["tier"], d["staged"], d["fix"], d["exit_code"], *[t["name"] + ":" + str(t["files"]) for t in d["tools"]])')"
+
+# The files a run is given, and where its tools run.
+fresh
+for i in $(seq 10 21); do printf 'x\n' >"p$i.txt"; done
+git add p1*.txt p2*.txt
+for i in $(seq 10 21); do printf 'y\n' >>"p$i.txt"; done
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "twelve staged files with unstaged changes: ten are named and the rest counted" 2 $? \
+	"^toolkeeper: 12 staged file(s) .*: p10.txt, .*, p19.txt and 2 more\. Stage" "$out"
+fresh
+mkdir sub
+manifest sub/toolkeeper.toml
+printf 'good\n' >sub/p.txt
+git add sub
+printf 'bad   \n' >sub/p.txt
+out=$(cd sub && "$TK" run --hook pre-commit 2>&1)
+expect "below the repository top too, a staged file whose working copy differs is refused, by its path from the root" 2 $? \
+	"1 staged file(s) .*: p.txt\. Stage" "$out"
+fresh
+git mv a.txt renamed.txt
+out=$("$TK" files --staged --tool trailing-whitespace 2>&1)
+expect "a staged rename gives a tool the file under its new name" 0 $? '^trailing-whitespace	renamed.txt$' "$out"
+fresh
+git checkout -q -b other
+printf 'theirs\n' >a.txt
+git commit -q -am theirs
+git checkout -q main
+printf 'ours\n' >a.txt
+git commit -q -am ours
+git merge -q other >/dev/null 2>&1
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a file in conflict, which the index holds once per side, is given to a tool once" 0 $? '^1$' "$(printf '%s\n' "$out" | grep -c '	a.txt$')"
+
+# The order of a tool's files, what a path names, and where a tool runs.
+fresh
+printf 'x\n' >b.txt
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a tool's files are in the order of their paths, the tracked and the untracked together" 0 $? \
+	'^a.txt b.txt toolkeeper.toml $' "$(printf '%s\n' "$out" | cut -f 2 | tr '\n' ' ')"
+mkdir d
+printf 'x\n' >d/x.txt
+git add d/x.txt
+rm -r d
+printf 'y\n' >d
+out=$("$TK" files --tool trailing-whitespace 2>&1)
+expect "a tracked file whose directory is now a file is absent, not an error" 0 $? '^1 0$' "$(printf '%s\n' "$out" | grep -c '	d$') $(printf '%s\n' "$out" | grep -c 'd/x.txt')"
+mkdir -p first/dtool later
+printf '#!/bin/sh\necho ran-later\n' >later/dtool
+chmod +x later/dtool
+printf '[tool.dtool]\nrun = "dtool"\n' >d.toml
+out=$(PATH="$PWD/first:$PWD/later:$PATH" "$TK" run --manifest d.toml 2>&1)
+expect "a directory of the tool's name on the path is passed over for the file after it" 0 $? '^ran-later$' "$out"
+rm -r first later
+printf 'bad   \n' >b.txt
+printf '[tool.trailing-whitespace]\n[tool.where]\nrun = "pwd"\n' >w.toml
+out=$(cd "$W" && "$TK" run --manifest repo/w.toml 2>&1)
+expect "started elsewhere, a file tool reads the root's files by their paths from it" 1 $? '^b.txt: trailing whitespace$' "$out"
+expect "and a whole-project tool runs in the root" 0 0 "^$PWD\$" "$out"
+out=$(cd "$W" && "$TK" run --manifest repo/w.toml --tool where --summary repo/s.md 2>&1)
+expect "with its output kept for a summary as well" 0 $? "^$PWD\$" "$out"
+
+# What a manifest may hold, and what its keys take from the catalogue.
+fresh
+bad_manifest "a needs that is not compile-db is refused" 'tool .x.: unknown .needs = "other".' $'[tool.x]\nrun = "true"\nneeds = "other"'
+bad_manifest "an empty run is refused" "tool .x.: .run. is empty" $'[tool.x]\nrun = []'
+bad_manifest "an on_finding that is neither fail nor report is refused" "unknown variant .warn." $'[tool.x]\nrun = "true"\non_finding = "warn"'
+for name in fix doctor; do
+	bad_manifest "a tool named $name is refused" ".$name. is a reserved name" "[tool.$name]"$'\nrun = "true"'
+done
+rm -f bad.toml
+printf '[tiers]\n"t.1_a+b-c" = "x"\n[tool."A.2_d+e-f"]\nrun = "true"\ntiers = ["t.1_a+b-c"]\non_finding = "report"\n' >names.toml
+out=$("$TK" list --manifest names.toml 2>&1)
+expect "a tool and a tier are named with letters, digits and . _ + -" 0 $? '^A\.2_d+e-f .* t\.1_a+b-c$' "$out"
+expect "list shows report for a tool whose findings are only reported" 0 0 '^A\.2_d+e-f  *any  *report  *custom ' "$out"
+printf '#!/bin/sh\necho "mine $*"\ntouch ran\n' >mine.sh
+chmod +x mine.sh
+printf '[tool.clippy]\nbin = "./mine.sh"\n[tool.deploy]\nrun = "./mine.sh"\n' >bin.toml
+out=$("$TK" run --manifest bin.toml --tool clippy 2>&1)
+expect "bin replaces the executable the catalogue names for a tool" 0 $? '^mine clippy --workspace --all-targets -- -D warnings$' "$out"
+rm ran
+out=$("$TK" doctor --manifest bin.toml --tool deploy 2>&1)
+expect "doctor does not start a project command that wants no version" 1 "$(code test -e ran)" "^deploy  *wanted any  *found -  *ok " "$out"
+# A command of the manifest's own under the name of a catalogue tool that has
+# a config flag and needs the compile database, and under a serial one's,
+# with a stand-in for each tool on the path.
+mkdir owned
+stand_in owned/clang-tidy "tool 1.0" "echo catalogue"
+cp owned/clang-tidy owned/mypy
+cat >own.toml <<'T'
+[tool.clang-tidy]
+run    = ["sh", "-c", "echo own $*", "sh"]
+config = "c.yaml"
+
+[tool.mypy]
+run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
+files = ["*.py"]
+T
+out=$(PATH="$PWD/owned:$PATH" "$TK" run --manifest own.toml --tool clang-tidy 2>&1)
+expect "a catalogue name with its own run takes no config flag and no need of a compile database" 0 $? '^own$' "$out"
+for i in $(seq 9); do : >"$i.py"; done
+PATH="$PWD/owned:$PATH" "$TK" run --manifest own.toml --tool mypy --jobs 4 >/dev/null 2>&1
+expect "and is given its files in batches, though the catalogue's tool takes them in one invocation" 0 "$(code cmp <(sort calls) <(printf '1\n4\n4\n'))"
+
+# The built-in checks.
+fresh
+printf '[tool.mixed-line-ending]\n[tool.trailing-whitespace]\n[tool.check-added-large-files]\n[tool.forbid-new-submodules]\n[tool.check-merge-conflict]\n' >b.toml
+printf 'a\r\nb\r\nc\n' >mixed.txt
+printf 'a\r\nb\r\n' >crlf.txt
+out=$("$TK" run --manifest b.toml --tool mixed-line-ending 2>&1)
+expect "mixed-line-ending: a file with both endings is a finding, a file with one is not" 1 $? \
+	'^mixed.txt: mixed line endings $' "$(printf '%s\n' "$out" | grep ': mixed' | tr '\n' ' ')"
+"$TK" run --manifest b.toml --tool mixed-line-ending --fix >/dev/null 2>&1
+expect "and its fix writes the more frequent ending" 0 "$(code cmp mixed.txt <(printf 'a\r\nb\r\nc\r\n'))"
+rm mixed.txt crlf.txt
+printf 'x  \n\0' >early.txt
+{
+	head -c 7999 /dev/zero | tr '\0' x
+	printf '\0 \n'
+} >last.txt
+{
+	head -c 8000 /dev/zero | tr '\0' x
+	printf '\0 \n'
+} >late.txt
+out=$("$TK" run --manifest b.toml --tool trailing-whitespace 2>&1)
+expect "a file with a NUL in its first 8,000 bytes is left alone; with its first NUL after them it is read as text" 1 $? \
+	'^late.txt: trailing whitespace $' "$(printf '%s\n' "$out" | grep ': trailing' | tr '\n' ' ')"
+rm early.txt last.txt late.txt
+head -c 512000 /dev/zero >at.bin
+head -c 512001 /dev/zero >over.bin
+git add at.bin over.bin
+out=$("$TK" run --manifest b.toml --tool check-added-large-files 2>&1)
+expect "an added file of exactly 500 KB passes, and one byte more is a finding" 1 $? \
+	'^over.bin: 501 KB, over the 500 KB limit for an added file $' "$(printf '%s\n' "$out" | grep ' KB' | tr '\n' ' ')"
+git rm -q -f --cached at.bin over.bin
+rm at.bin over.bin
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),old"
+git commit -q -m submodule
+printf 'n\n' >new.txt
+git add new.txt
+out=$("$TK" run --manifest b.toml --tool forbid-new-submodules 2>&1)
+expect "a submodule already committed is not a new one, whatever else the index adds" 0 $? "^forbid-new-submodules .*pass" "$out"
+
+# A rebase stops at a conflict, and stops where nothing conflicts when a
+# command it runs fails: only the first leaves conflict markers.
+fresh
+printf '[tool.check-merge-conflict]\n' >b.toml
+printf 'Title\n=======\n' >t.txt
+git add t.txt
+git commit -q -m heading
+git checkout -q -b topic
+printf 'theirs\n' >a.txt
+git commit -q -am theirs
+git checkout -q main
+printf 'ours\n' >a.txt
+git commit -q -am ours
+git checkout -q topic
+git rebase -q main >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "in a rebase that stopped at a conflict its markers are findings" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git rebase --abort
+git rebase -q --exec false HEAD~1 >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "in a rebase stopped where nothing conflicts a line of equals signs is no marker" 0 $? "^check-merge-conflict .*pass" "$out"
+git rebase --abort
+
+# Hooks.
+fresh
+git init -q --bare "$W/remote.git"
+git remote add origin "$W/remote.git"
+sed -i 's/^pre-commit = "commit"$/pre-push = "commit"/' toolkeeper.toml
+printf 'bad   \n' >b.txt
+git add -A
+git commit -q -m push
+"$TK" install-hooks >/dev/null
+out=$(git push -q origin main 2>&1)
+expect "a push runs the pre-push hook's tier over the project's files, with nothing staged, and a finding stops it" 1 $? "^b.txt: trailing whitespace$" "$out"
+"$TK" remove-hooks >/dev/null 2>&1
+expect "remove-hooks removes the pre-push hook as well" 1 "$(code test -e .git/hooks/pre-push)"
+rm -rf "$W/remote.git"
+fresh
+"$TK" install-hooks >/dev/null
+mv .git/hooks/pre-commit "$W/moved-hook"
+ln -s "$W/moved-hook" .git/hooks/pre-commit
+out=$("$TK" install-hooks 2>&1)
+expect "a symlink to a script toolkeeper wrote is not written through" 2 $? "not written by toolkeeper" "$out"
+"$TK" remove-hooks >/dev/null 2>&1
+expect "and remove-hooks leaves the symlink" 0 "$(code test -L .git/hooks/pre-commit)"
+rm -f .git/hooks/pre-commit "$W/moved-hook"
+"$TK" image >/dev/null
+"$TK" install-hooks --image >/dev/null
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+echo "$TOOLKEEPER_UID:$TOOLKEEPER_GID" >"$SEEN"
+S
+chmod +x "$W/stub/docker"
+printf 'more\n' >>a.txt
+SEEN="$W/seen" TOOLKEEPER_UID=other TOOLKEEPER_GID=other PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
+expect "the image hook gives docker the caller's user and group, whatever the environment held" 0 $? "^$(id -u):$(id -g)\$" "$(cat "$W/seen" 2>&1)"
+rm -rf "$W/stub" "$W/seen"
+
+# The make fragment.
+fresh
+mkdir cfg "it's" build
+cp toolkeeper.toml cfg/
+cp toolkeeper.toml "it's/t.toml"
+printf '[]\n' >build/compile_commands.json
+printf '[tool.db]\nrun = ["test", "-f", "{build_dir}/compile_commands.json"]\nneeds = "compile-db"\n' >db.toml
+printf 'bad   \n' >b.txt
+"$TK" make --manifest cfg/toolkeeper.toml --root . >root.mk
+out=$(make -s -f root.mk TOOLKEEPER="$TK" check-trailing-whitespace 2>&1)
+expect "make: --root is carried into the fragment, and its targets read that root" 2 $? "^b.txt: trailing whitespace$" "$out"
+make -s -f root.mk TOOLKEEPER="$TK" check-fix >/dev/null 2>&1
+expect "make: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
+"$TK" make --prefix lint- >prefix.mk
+out=$(make -s -f prefix.mk TOOLKEEPER="$TK" lint-echo 2>&1)
+expect "make takes --prefix, for its rules as for the names it declares" 0 $? "args:" "$out"
+"$TK" make --manifest "it's/t.toml" >quote.mk
+out=$(make -s -f quote.mk TOOLKEEPER="$TK" check-echo 2>&1)
+expect "make: a manifest path with a single quote survives" 0 $? "args:" "$out"
+"$TK" make --manifest db.toml >db.mk
+out=$(make -s -f db.mk TOOLKEEPER="$TK" check-db TOOLKEEPER_OPTS="--manifest db.toml --build-dir build" 2>&1)
+expect "make: TOOLKEEPER_OPTS gives a tool that needs the compile database its build directory" 0 $? "^db .*pass" "$out"
+# What the CMake fragment cannot carry, beside the cases above.
+for bad in "c\$d" 'c\d' 'c]d'; do
+	mkdir "$bad"
+	cp toolkeeper.toml "$bad/"
+	"$TK" cmake --manifest "$bad/toolkeeper.toml" >out 2>err
+	expect "cmake: a path that holds ${bad:1:1} is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
+done
+
+# The CMake fragment in a configure: the README's lines, with a local
+# checkout for the repository and this toolkeeper for the one cargo would
+# build. Stand-ins answer for two provided tools, upx at the wanted version
+# and doxygen at another, and the cache holds an earlier value for each and
+# for ccache, which the manifest does not name.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+g = "x"
+
+[tool.where]
+run   = ["sh", "-c", "echo build={build_dir}"]
+tiers = ["g"]
+
+[tool.needy]
+run   = "true"
+needs = "compile-db"
+
+[tool.trailing-whitespace]
+
+[tool.upx]
+version = "4.2"
+
+[tool.doxygen]
+version = "1.9"
+T
+{
+	printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\n'
+	awk '/^include\(FetchContent\)$/ { on = 1 } on; /^toolkeeper_init\(\)$/ { exit }' "$README"
+} >CMakeLists.txt
+mkdir pbin
+printf '#!/bin/sh\necho "upx 4.2.2"\n' >pbin/upx
+printf '#!/bin/sh\necho "doxygen 1.10.0"\n' >pbin/doxygen
+chmod +x pbin/upx pbin/doxygen
+out=$(PATH="$PWD/pbin:$PATH" cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER="$EXAMPLES/.." -DTOOLKEEPER_EXECUTABLE="$TK" \
+	-DTOOLKEEPER_UPX_EXECUTABLE=/earlier -DTOOLKEEPER_DOXYGEN_EXECUTABLE=/earlier -DTOOLKEEPER_CCACHE_EXECUTABLE=/kept 2>&1)
+expect "cmake: the README's lines configure a project, with a local checkout and a toolkeeper built already" 0 $? "toolkeeper: targets check-\* from $PWD/toolkeeper.toml" "$out"
+expect "cmake: a tool that needs the compile database brings a warning where the build exports none" 0 0 "toolkeeper: needy needs compile_commands.json" "$out"
+expect "cmake: a usable provided tool's path replaces an earlier value, an unusable one's is unset, and one the manifest does not name is left alone" 0 0 \
+	"^TOOLKEEPER_CCACHE_EXECUTABLE:[A-Z]*=/kept TOOLKEEPER_UPX_EXECUTABLE:FILEPATH=$PWD/pbin/upx \$" "$(grep '^TOOLKEEPER_[A-Z]*_EXECUTABLE' build/CMakeCache.txt | sort | tr '\n' ' ')"
+
+# The targets of a configure, the manifest changed after it, and a second
+# configure with another manifest and another prefix.
+fresh
+printf '[tiers]\ng = "x"\n[tool.where]\nrun = ["sh", "-c", "echo build={build_dir}"]\ntiers = ["g"]\n[tool.needy]\nrun = "true"\nneeds = "compile-db"\n[tool.trailing-whitespace]\n' >toolkeeper.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init()\n' "$EXAMPLES" >CMakeLists.txt
+cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" >/dev/null 2>&1
+out=$(cmake --build build --target check-where 2>&1)
+expect "cmake: a tool's target runs it with the build directory" 0 $? "^build=$PWD/build\$" "$out"
+out=$(cmake --build build --target check-g 2>&1)
+expect "cmake: a tier's target runs the tier" 0 $? '^1 0$' "$(printf '%s\n' "$out" | grep -c '^where .*pass') $(printf '%s\n' "$out" | grep -c '^needy ')"
+printf 'bad   \n' >b.txt
+cmake --build build --target check-fix >/dev/null 2>&1
+expect "cmake: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
+printf '[tool.later]\nrun = "true"\n' >>toolkeeper.toml
+cmake --build build --target check-where >/dev/null 2>&1
+out=$(cmake --build build --target check-later 2>&1)
+expect "cmake: a changed manifest configures again at the next build, which then has the new tool's target" 0 $? "^later .*pass" "$out"
+mkdir cfg
+printf '[tool.elsewhere]\nrun = ["sh", "-c", "echo build={build_dir}"]\n' >cfg/other.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init(MANIFEST "%s/cfg/other.toml" PREFIX lint-)\n' "$EXAMPLES" "$PWD" >CMakeLists.txt
+out=$(cmake -S . -B build2 -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build build2 --target lint-elsewhere 2>&1)
+expect "cmake: toolkeeper_init takes another manifest and another prefix" 0 $? "^build=$PWD/build2\$" "$out"
+
+# What the image installs, for the catalogue's tools no row above names: two
+# from LLVM's repository at one version, two from one Python package and two
+# from another, a version of two parts, a node tool with a package beside it
+# and three copied from their images.
+fresh
+{
+	printf '[image]\nname = "edge-tools"\nnode = "20-bookworm-slim"\n'
+	printf '[tool.%s]\nversion = "%s"\n' clang-format 21 clang-tidy 21 cmake-format 0.6.13 cmake-lint 0.6.13 isort 5.13 mypy 1.11.2 \
+		check-json 5.0.0 check-yaml 5.0.0 shellcheck 0.10.0 hadolint 2.14.0 gitleaks 8.30.1 markdownlint 0.42.0
+	printf 'with = ["markdownlint-rule-x@1.0.0"]\n'
+} >toolkeeper.toml
+out=$("$TK" image --check 2>&1)
+expect "image --check with no generated file: exit 1, each file named and none written" 1 $? '^2 0$' \
+	"$(printf '%s\n' "$out" | grep -c 'is missing or stale') $(find . -name '*toolkeeper.Dockerfile' -o -name 'docker-compose.*' | wc -l)"
+"$TK" image >/dev/null
+tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile >recipe
+while IFS='|' read -r what text; do
+	expect "the image installs $what" 0 "$(code grep -F -q -e "$text" recipe)"
+done <<'T'
+clang-tidy from LLVM's repository| clang-format-21 clang-tidy-21 rm
+cmake-format and cmake-lint as one package| 'cmakelang[YAML]==0.6.13' 'isort
+isort, a version of two parts widened for pip| 'isort==5.13.*' mypy
+mypy| mypy==1.11.2 pre-commit-hooks
+the syntax checks as one package| pre-commit-hooks==5.0.0 COPY
+markdownlint on the node image the manifest names|FROM node:20-bookworm-slim AS node RUN npm install
+markdownlint with the package beside it| markdownlint-cli@0.42.0 markdownlint-rule-x@1.0.0 &&
+shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
+hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
+gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
+T
+expect "two tools from one repository at one version add it once" 0 0 '^1$' "$(grep -c 'sources.list.d/toolkeeper-' toolkeeper.Dockerfile)"
+expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$' \
+	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(grep -o python3-venv recipe | wc -l)"
+expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"
+expect "the README's path line for an image that copies the tools is the tools image's own" 0 "$(code grep -F -x -q -e "$(grep '^ENV PATH=' toolkeeper.Dockerfile)" "$README")"
+
+# The compose file's service: the image under the manifest's name unless the
+# environment names another, run as the caller, the project at /work.
+fresh
+printf '[image]\nname = "edge-tools"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+expect "the compose file names the image by [image] name, or by TOOLKEEPER_IMAGE when that is set" 0 0 \
+	"^    image: \${TOOLKEEPER_IMAGE:-edge-tools}:[0-9a-f]\{16\}\$" "$(cat docker-compose.toolkeeper.yml)"
+expect "and runs its service as TOOLKEEPER_UID and TOOLKEEPER_GID" 0 0 \
+	"^    user: \"\${TOOLKEEPER_UID:-1000}:\${TOOLKEEPER_GID:-1000}\"\$" "$(cat docker-compose.toolkeeper.yml)"
+expect "and, written at the root, mounts the directory it is in" 0 0 '^      - \.:/work$' "$(cat docker-compose.toolkeeper.yml)"
+# As the container's first process toolkeeper would be sent no signal it
+# has no handler for; under docker's init an interrupted run ends.
+expect "and runs it under docker's init, which passes an interrupt on" 0 0 '^    init: true$' "$(cat docker-compose.toolkeeper.yml)"
+printf '\n[tiers]\nnew = "x"\n[tool.project]\nrun = "true"\ntiers = ["new"]\nargs = ["-x"]\nexclude = ["*.md"]\n' >>toolkeeper.toml
+"$TK" image --check >/dev/null 2>&1
+expect "a new tier and a project command with arguments and an exclude leave the image files, and so the tag, as they were" 0 $?
+printf '[tool.clang-format]\n[tool.clang-tidy]\n' >toolkeeper.toml
+"$TK" image >/dev/null
+expect "an LLVM tool without a version is the distribution's package, and no repository is added" 0 $? \
+	'^0 .* clang-format clang-tidy git rm ' "$(grep -c -e sources.list -e curl toolkeeper.Dockerfile) $(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+
+# What image refuses: an empty revision, and an answer for a digest that has
+# the prefix and is too short, or is as long as one and not hexadecimal.
+fresh
+printf '[image]\ntoolkeeper_rev = ""\n' >toolkeeper.toml
+out=$("$TK" image 2>&1)
+expect "an empty toolkeeper_rev is refused" 2 $? "toolkeeper_rev takes no spaces, single quotes or backslashes" "$out"
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+for reference; do :; done
+case $reference in
+short:*) echo sha256:0123abcd ;;
+other:*) printf 'sha256:%064d' 0 | tr 0 g ;;
+*) printf 'sha256:%064d' 0 ;;
+esac
+S
+chmod +x "$W/stub/docker"
+for base in short other; do
+	printf '[image]\nbase = "%s:1"\n' "$base" >toolkeeper.toml
+	out=$(PATH="$W/stub:$PATH" "$TK" image --lock 2>&1)
+	expect "a digest from the $base image, too short or of other characters than a digest's, is refused" 2 $? \
+		"^toolkeeper: .$base:1.: .sha256:[0-9a-g]*. is not a sha256 digest$" "$out"
+done
+rm -r "$W/stub"
+
+# The command each catalogue tool is given by default, for the tools no row
+# above runs: a stand-in under each name records its arguments. A tool with a
+# config flag is given a config, which leads. `@B` is the build directory,
+# `@R` the root and `@A` every file.
+fresh
+CAT="$W/catalogue"
+rm -rf "$CAT"
+mkdir "$CAT"
+printf '[]\n' >"$CAT/compile_commands.json"
+cat >"$CAT/stand-in" <<S
+#!/bin/sh
+echo "\${0##*/} \$*" >>"$CAT/calls"
+S
+chmod +x "$CAT/stand-in"
+: >toolkeeper.toml
+all=(CMakeLists.txt Dockerfile a.cpp a.json a.md a.py a.rs a.sh a.txt a.xml a.yaml toolkeeper.toml)
+touch "${all[@]}"
+# The command the stand-in for a tool was given, against the one wanted.
+given() { # <tool> <check|fix> <wanted arguments> [--fix]
+	local want=$3
+	want=${want//@B/$CAT}
+	want=${want//@R/$PWD}
+	want=${want//@A/${all[*]}}
+	rm -f "$CAT/calls"
+	PATH="$CAT:$PATH" "$TK" run --tool "$1" --build-dir "$CAT" --jobs 1 "${@:4}" >/dev/null 2>&1 </dev/null
+	expect "catalogue: the command $1 is given to $2" 0 "$(code cmp "$CAT/calls" <(echo "$1 $want"))" . "$(cat "$CAT/calls" 2>&1)"
+}
+while IFS='|' read -r name config check fix; do
+	cp "$CAT/stand-in" "$CAT/$name"
+	printf '[tool.%s]\n' "$name" >>toolkeeper.toml
+	[ -z "$config" ] || printf 'config = "cfg"\n' >>toolkeeper.toml
+	given "$name" check "$check"
+	[ -z "$fix" ] || given "$name" fix "$fix" --fix
+done <<'T'
+clang-format|c|--style=file:cfg --dry-run --Werror a.cpp|--style=file:cfg -i a.cpp
+clang-tidy|c|--config-file=cfg -p @B --quiet --warnings-as-errors=* a.cpp|
+cppcheck||--enable=warning,style,performance,portability --inline-suppr --quiet --error-exitcode=1 a.cpp|
+cmake-format|c|-c cfg --check CMakeLists.txt|-c cfg -i CMakeLists.txt
+cmake-lint|c|-c cfg CMakeLists.txt|
+shfmt||-d a.sh|-w a.sh
+shellcheck||a.sh|
+black|c|--config cfg --check --diff --quiet a.py|--config cfg --quiet a.py
+isort|c|--settings-path cfg --check-only --diff a.py|--settings-path cfg a.py
+flake8|c|--config cfg a.py|
+mypy|c|--config-file cfg a.py|
+prettier|c|--config cfg --check --ignore-unknown @A|--config cfg --write --ignore-unknown --log-level warn @A
+markdownlint|c|--config cfg a.md|--config cfg --fix a.md
+hadolint|c|--config cfg Dockerfile|
+gitleaks|c|--config cfg dir --no-banner --redact .|
+check-json||a.json|
+check-toml||toolkeeper.toml|
+check-xml||a.xml|
+check-yaml||a.yaml|
+check-docstring-first||a.py|
+rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
+T
+
+# What else the catalogue says of a tool: that it needs the compile database,
+# the command of a workspace's formatter, that it takes its files in one
+# invocation, and where its version is asked.
+fresh
+CAT="$W/catalogue"
+rm -rf "$CAT"
+mkdir "$CAT"
+stand_in "$CAT/stand-in" "" "echo \"\${0##*/} \$*\" >>\"$CAT/calls\""
+cp "$CAT/stand-in" "$CAT/clang-tidy"
+cp "$CAT/stand-in" "$CAT/rustfmt"
+printf '[tool.clang-tidy]\n[tool.rustfmt]\n' >toolkeeper.toml
+touch a.cpp a.rs
+out=$(PATH="$CAT:$PATH" "$TK" run --tool clang-tidy 2>&1)
+expect "catalogue: clang-tidy without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
+cp "$CAT/stand-in" "$CAT/cargo"
+printf '[tool.cargo-fmt]\n' >>toolkeeper.toml
+rm -f "$CAT/calls"
+PATH="$CAT:$PATH" "$TK" run --tool cargo-fmt --fix >/dev/null 2>&1
+expect "catalogue: cargo-fmt, to fix, has cargo format the workspace" 0 $? '^cargo fmt --all$' "$(cat "$CAT/calls" 2>&1)"
+for i in $(seq 9); do : >"$i.rs"; done
+rm -f "$CAT/calls"
+PATH="$CAT:$PATH" "$TK" run --tool rustfmt --jobs 2 >/dev/null 2>&1
+expect "catalogue: rustfmt is given its ten files in one invocation" 0 $? '^1$' "$(wc -l <"$CAT/calls")"
+# A syntax check's executable reports no version: its package's is asked of
+# the interpreter its script names, here a stand-in that answers.
+cat >"$CAT/interpreter" <<'S'
+#!/bin/sh
+[ "$1" = -c ] && echo 5.0.0
+exit 0
+S
+chmod +x "$CAT/interpreter"
+for name in check-toml check-xml check-yaml check-docstring-first; do
+	printf '#!%s/interpreter\n' "$CAT" >"$CAT/$name"
+	printf '[tool.%s]\nversion = "5.0.0"\n' "$name"
+done >python.toml
+chmod +x "$CAT"/check-*
+out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
+expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
+
+# The action's one step, as its file gives it, with a stand-in for docker
+# that records the user it is given and its arguments, and fails.
+awk '/^      run: \|$/ { on = 1; next } on' "$EXAMPLES/../action.yml" | sed 's/^        //' >"$W/step.sh"
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+printf '%s\n' "$TOOLKEEPER_UID:$TOOLKEEPER_GID" "$@" >"$SEEN"
+exit 3
+S
+chmod +x "$W/stub/docker"
+SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash "$W/step.sh"
+expect "the action's step runs the tier in the compose file's service as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
+	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
+rm -r "$W/stub" "$W/seen" "$W/step.sh"
 
 # --- the repository this was started from ------------------------------------------
 # Started from a git hook, this script inherits the caller's repository in

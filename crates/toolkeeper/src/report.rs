@@ -34,8 +34,8 @@ pub struct Report {
     pub secs: f64,
     pub entries: Vec<Entry>,
     /// Why the run's own output, on the terminal or in the summary file,
-    /// could not be delivered, when it could not: the first reason. The
-    /// tools' results stand as they were.
+    /// could not be delivered, when it could not, or why the run stopped:
+    /// the first reason. The tools' results stand as they were.
     pub lost: Option<String>,
 }
 
@@ -135,11 +135,20 @@ impl Report {
             _ => "a tool could not run",
         };
         let mut out = format!(
-            "### toolkeeper: {what}: {verdict}\n\n| Tool | Result | Files | Seconds |\n| --- | --- | --- | --- |\n"
+            "### toolkeeper: {what}: {verdict}\n\n\
+             | Tool | Result | Files | Seconds |\n\
+             | --- | --- | --- | --- |\n"
         );
         for e in &self.entries {
+            // A reason may name an executable or a path as the manifest or
+            // the system gives it; a bar or a line break in it would end
+            // the cell or the row.
             let result = match &e.reason {
-                Some(why) => format!("{}: {}", e.result, why.replace('|', "\\|")),
+                Some(why) => format!(
+                    "{}: {}",
+                    e.result,
+                    why.replace('|', "\\|").replace(['\n', '\r'], " ")
+                ),
                 None => e.result.to_owned(),
             };
             let _ = writeln!(
@@ -156,12 +165,17 @@ impl Report {
                 continue;
             }
             let shown = lines.len().min(SUMMARY_LINES);
-            let _ = write!(out, "\n**{}**\n\n````text\n", e.name);
+            // The fence is longer than any run of backticks in what it
+            // holds, so nothing a tool prints closes the block.
+            let runs = lines[..shown].iter().flat_map(|l| l.split(|c| c != '`'));
+            let fence = "`".repeat(runs.map(str::len).max().unwrap_or(0).max(3) + 1);
+            let _ = write!(out, "\n**{}**\n\n{fence}text\n", e.name);
             for line in &lines[..shown] {
-                out.push_str(line);
+                out.push_str(limited(line, OUTPUT_LIMIT / SUMMARY_LINES).0);
                 out.push('\n');
             }
-            out.push_str("````\n");
+            out.push_str(&fence);
+            out.push('\n');
             if shown < lines.len() {
                 let _ = writeln!(out, "\n{} more lines in the log.", lines.len() - shown);
             }
@@ -219,6 +233,33 @@ mod tests {
         let md = report.markdown(&request);
         assert!(md.contains("tier `gate`: findings"));
         assert!(md.contains("| shfmt | findings | 2 | 0.25 |"));
-        assert!(md.contains("a.sh: bad"));
+        assert!(md.contains("\n````text\na.sh: bad\n````\n"));
+    }
+
+    /// @test Output that holds a code fence stays inside the summary's own.
+    #[test]
+    fn a_fence_in_a_tools_output_does_not_close_the_summarys() {
+        let report = Report {
+            code: 1,
+            secs: 0.0,
+            entries: vec![Entry {
+                name: "lint".to_owned(),
+                result: "findings",
+                reason: None,
+                files: 0,
+                secs: 0.0,
+                output: "a\r`````\n# no heading\n".to_owned(),
+            }],
+            lost: None,
+        };
+        let request = Request {
+            manifest: "toolkeeper.toml",
+            root: "/p",
+            tier: None,
+            staged: false,
+            fix: false,
+        };
+        let md = report.markdown(&request);
+        assert!(md.contains("\n``````text\na\r`````\n# no heading\n``````\n"));
     }
 }

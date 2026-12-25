@@ -4,6 +4,7 @@
 //! run in the project root.
 
 use std::collections::HashSet;
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::git;
@@ -36,6 +37,19 @@ const MAX_LINKS: usize = 40;
 /// applies.
 fn binary(data: &[u8]) -> bool {
     data[..data.len().min(SNIFF)].contains(&0)
+}
+
+/// What `file` holds when it is text; `None` for a binary file, which is
+/// told from its first bytes and read no further, whatever its size.
+fn read_text(file: &str) -> std::io::Result<Option<Vec<u8>>> {
+    let mut from = std::fs::File::open(file)?;
+    let mut data = Vec::new();
+    from.by_ref().take(SNIFF as u64).read_to_end(&mut data)?;
+    if binary(&data) {
+        return Ok(None);
+    }
+    from.read_to_end(&mut data)?;
+    Ok(Some(data))
 }
 
 /// `data` with spaces, tabs, vertical tabs and form feeds removed from the
@@ -94,10 +108,9 @@ fn text(
         if !regular(Path::new("."), file, &mut real)? {
             continue;
         }
-        let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-        if binary(&data) {
+        let Some(data) = read_text(file).map_err(|e| format!("{file}: {e}"))? else {
             continue;
-        }
+        };
         let wanted = clean(&data);
         if wanted == data {
             continue;
@@ -114,15 +127,19 @@ fn text(
 
 /// The paths the index holds with file mode `mode`, in path order: `120000`
 /// is a symlink, `160000` a submodule. A path in conflict is in the index
-/// once per side and is listed once.
+/// once per side and is listed once. Every entry is read as text, and only
+/// those of that mode are kept and sorted: they are few, and the index may
+/// hold very many.
 fn index_paths(mode: &str) -> Result<Vec<String>, String> {
-    let mut paths: Vec<String> = git::paths(Path::new("."), &["ls-files", "-s", "-z"])?
-        .into_iter()
-        .filter_map(|entry| {
-            let (meta, path) = entry.split_once('\t')?;
-            meta.starts_with(mode).then(|| path.to_owned())
-        })
-        .collect();
+    let index = git::output(Path::new("."), &["ls-files", "-s", "-z"])?;
+    let mut paths = Vec::new();
+    for entry in index.split(|&b| b == 0) {
+        if let Some((meta, path)) = git::text(entry)?.split_once('\t')
+            && meta.starts_with(mode)
+        {
+            paths.push(path.to_owned());
+        }
+    }
     paths.sort_unstable();
     paths.dedup();
     Ok(paths)
@@ -141,12 +158,20 @@ fn staged_added() -> Result<Vec<String>, String> {
     git::paths(Path::new("."), &added)
 }
 
-/// Whether a merge or a rebase is under way: only then is a line of equals
-/// signs a conflict marker and not a heading underline.
+/// Whether a merge, a rebase, a cherry-pick or a revert is under way: only
+/// then is a line of equals signs a conflict marker and not a heading
+/// underline.
 fn merging() -> Result<bool, String> {
+    const UNDER_WAY: [&str; 5] = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+    ];
     let dir = git::line(Path::new("."), &["rev-parse", "--git-dir"])?;
     let has = |name: &str| Path::new(&dir).join(name).exists();
-    Ok(has("MERGE_MSG") && (has("MERGE_HEAD") || has("rebase-apply") || has("rebase-merge")))
+    Ok(has("MERGE_MSG") && UNDER_WAY.iter().any(|name| has(name)))
 }
 
 /// The 1-based numbers of the lines in `data` that begin with a conflict marker.
@@ -194,7 +219,7 @@ fn leads_nowhere(link: &Path) -> bool {
         at.extend(target.components());
         match examine(&at, false) {
             Ok(None) => return true,
-            Ok(Some(meta)) if meta.file_type().is_symlink() => {}
+            Ok(Some(meta)) if meta.is_symlink() => {}
             _ => return false,
         }
     }
@@ -227,29 +252,49 @@ pub fn main(args: &[String]) -> Result<u8, String> {
         ),
         "mixed-line-ending" => text(with_one_line_ending, "mixed line endings", fix, files),
         "check-added-large-files" => {
-            let added = staged_added()?;
+            // git is asked what the index adds once, and only when a file is
+            // over the limit or cannot be measured: most runs have neither.
+            let mut added = None;
             let mut code = 0;
             for file in files {
+                let size = std::fs::metadata(file).map(|meta| meta.len().div_ceil(1024));
+                if size.as_ref().is_ok_and(|&kb| kb <= LARGE_KB) {
+                    continue;
+                }
+                let added = match &added {
+                    Some(added) => added,
+                    None => added.insert(staged_added()?),
+                };
                 // git names a path without the `./` an operand may begin with.
                 let name = file.strip_prefix("./").unwrap_or(file);
                 if added.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
                     continue;
                 }
-                let size = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
-                let size = size.len().div_ceil(1024);
-                if size > LARGE_KB {
-                    say(&format!(
-                        "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
-                    ));
-                    code = 1;
+                size.map_err(|e| format!("{file}: {e}"))?;
+                // The commit records what the index holds, and a clean
+                // filter may store far less than the file: Git LFS keeps a
+                // pointer of three lines. The stored size is the one judged.
+                let stored = git::line(Path::new("."), &["cat-file", "-s", &format!(":./{name}")])?;
+                let size = stored
+                    .parse::<u64>()
+                    .map_err(|e| format!("{file}: {e}"))?
+                    .div_ceil(1024);
+                if size <= LARGE_KB {
+                    continue;
                 }
+                say(&format!(
+                    "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
+                ));
+                code = 1;
             }
             Ok(code)
         }
         "check-merge-conflict" => {
-            let merging = merging()?;
+            if !merging()? {
+                return Ok(0);
+            }
             let mut code = 0;
-            for file in files.iter().filter(|_| merging) {
+            for file in files {
                 let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
                 for line in conflict_lines(&data) {
                     say(&format!("{file}:{line}: merge conflict marker"));
@@ -270,7 +315,7 @@ pub fn main(args: &[String]) -> Result<u8, String> {
                 let failed = |e| format!("{link}: {e}");
                 let is_link = examine(at, false)
                     .map_err(failed)?
-                    .is_some_and(|meta| meta.file_type().is_symlink());
+                    .is_some_and(|meta| meta.is_symlink());
                 if !is_link {
                     continue;
                 }
@@ -287,8 +332,14 @@ pub fn main(args: &[String]) -> Result<u8, String> {
             "submodules are not allowed",
         )),
         "forbid-new-submodules" => {
+            // With nothing added no submodule is new, and the index is not
+            // read: the common commit.
             let added = staged_added()?;
-            let mut new = index_paths("160000")?;
+            let mut new = if added.is_empty() {
+                Vec::new()
+            } else {
+                index_paths("160000")?
+            };
             new.retain(|s| added.binary_search(s).is_ok());
             Ok(report(&new, "new submodules are not allowed"))
         }

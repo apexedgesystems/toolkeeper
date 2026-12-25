@@ -45,31 +45,27 @@ impl Cmd {
     }
 }
 
-/// `toolkeeper.toml` as written.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// `toolkeeper.toml` as written. An omitted key takes its type's empty value,
+/// here and in every table below.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct ManifestFile {
     /// Tier name to a one-line description. A tool may only name these.
-    #[serde(default)]
     tiers: BTreeMap<String, String>,
     /// Globs of the files tools may be given. Empty: every project file.
-    #[serde(default)]
     include: Vec<String>,
     /// Globs no tool is given, on top of what git already ignores.
-    #[serde(default)]
     exclude: Vec<String>,
-    #[serde(default)]
     image: Image,
     /// Git hook name to the tier it runs: `pre-commit` or `pre-push`.
-    #[serde(default)]
     hooks: BTreeMap<String, String>,
-    #[serde(default, rename = "tool")]
+    #[serde(rename = "tool")]
     tools: BTreeMap<String, ToolEntry>,
 }
 
 /// Settings for the generated image.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Image {
     /// Base image; Debian or Ubuntu, since recipes are apt and pip.
     pub base: Option<String>,
@@ -83,7 +79,6 @@ pub struct Image {
     pub node: Option<String>,
     /// Distribution packages installed beside the tools: what the project's
     /// own commands call, such as `make`.
-    #[serde(default)]
     pub packages: Vec<String>,
     /// The git repository the image builds toolkeeper from; toolkeeper's own
     /// when omitted.
@@ -95,21 +90,16 @@ pub struct Image {
 
 /// One `[tool.<name>]` table.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct ToolEntry {
     version: Option<String>,
-    #[serde(default)]
     tiers: Vec<String>,
-    #[serde(default)]
     on_finding: OnFinding,
     config: Option<String>,
-    #[serde(default)]
     args: Vec<String>,
     /// Packages installed beside the tool, such as its plugins.
-    #[serde(default)]
     with: Vec<String>,
     files: Option<Vec<String>>,
-    #[serde(default)]
     exclude: Vec<String>,
     bin: Option<String>,
     run: Option<Cmd>,
@@ -119,23 +109,18 @@ struct ToolEntry {
 
 /// One catalogue entry.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct ToolDef {
     bin: Option<String>,
     version_args: Option<Vec<String>>,
     version_bin: Option<String>,
-    #[serde(default)]
     files: Vec<String>,
-    check: Vec<String>,
+    check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
-    #[serde(default)]
     config_args: Vec<String>,
     needs: Option<String>,
-    #[serde(default)]
     serial: bool,
-    #[serde(default)]
     builtin: bool,
-    #[serde(default)]
     probe_pip: bool,
     apt: Option<String>,
     apt_key: Option<String>,
@@ -163,8 +148,13 @@ pub enum Recipe {
     /// A component of the Rust toolchain. The tool's version is the
     /// toolchain's, and every such tool in a manifest shares it.
     Rustup(String),
-    /// One executable copied from a published image, at this path in it.
-    Copy { image: String, path: String },
+    /// One executable copied from a published image, at this path in it,
+    /// and installed under the name `bin`.
+    Copy {
+        image: String,
+        path: String,
+        bin: String,
+    },
     /// Part of toolkeeper itself.
     Builtin,
     /// The project's own command: not in the catalogue, nothing to install.
@@ -176,6 +166,9 @@ pub enum Recipe {
 pub struct Tool {
     pub name: String,
     pub bin: String,
+    /// The program a catalogue tool's own `run` begins with, when that is not
+    /// the tool: it is started, and `bin` is only asked the version.
+    pub wrapper: Option<String>,
     pub version: Option<String>,
     pub version_args: Vec<String>,
     /// The executable beside the tool that reports the version, for a tool
@@ -183,10 +176,14 @@ pub struct Tool {
     pub version_bin: Option<String>,
     pub tiers: Vec<String>,
     pub on_finding: OnFinding,
-    pub files: Vec<String>,
-    pub exclude: Vec<String>,
+    /// The files the tool is given, and those among them it is not. Empty
+    /// `files`: the tool is run once, with no file list. So is a command
+    /// without `{files}`, when a file matches.
+    pub files: GlobSet,
+    pub exclude: GlobSet,
     /// Arguments after the binary, with `{...}` placeholders unexpanded.
-    pub check: Vec<String>,
+    /// `None` for a provided tool: the build calls it, and no run does.
+    pub check: Option<Vec<String>>,
     pub fix: Option<Vec<String>>,
     pub config: Option<String>,
     pub needs_compile_db: bool,
@@ -204,14 +201,43 @@ pub struct Tool {
 #[derive(Debug)]
 pub struct Project {
     pub tiers: BTreeMap<String, String>,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
+    pub include: GlobSet,
+    pub exclude: GlobSet,
     pub image: Image,
     pub hooks: BTreeMap<String, String>,
     pub tools: Vec<Tool>,
 }
 
 /* ----------------------------- Helpers ----------------------------- */
+
+/// Refuse a value of the tool `name` that is not what its key holds, before
+/// it is compared with anything or written into a generated file.
+fn validate(name: &str, entry: &ToolEntry) -> Result<(), String> {
+    // The version is compared with the dotted number a tool reports, and it
+    // becomes part of package names, image tags and lines of the generated
+    // Dockerfile, none of which carries anything else.
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if let Some(version) = &entry.version
+        && !version.split('.').all(number)
+    {
+        return Err(format!(
+            "tool `{name}`: `version` is numbers between dots, such as 21 or 3.12.0"
+        ));
+    }
+    // A package beside the tool is one quoted word of the image's install
+    // command. Quoted it may hold a space or a comparison; no quoting keeps
+    // a line break on one Dockerfile line, or a leading `-` from being the
+    // installer's option.
+    let package =
+        |p: &String| !(p.is_empty() || p.starts_with('-') || p.contains(char::is_control));
+    if !entry.with.iter().all(package) {
+        return Err(format!(
+            "tool `{name}`: a `with` package is not empty, does not begin with `-` and holds no \
+             control character"
+        ));
+    }
+    Ok(())
+}
 
 /// The manifest entry `entry` laid over its catalogue entry, or made a
 /// project tool when the catalogue has none of that name.
@@ -222,24 +248,41 @@ fn resolve(
 ) -> Result<Tool, String> {
     let def = catalogue.remove(&name);
     let custom = def.is_none();
-    let def = def.unwrap_or_default();
+    let mut def = def.unwrap_or_default();
+    // The manifest's own command runs as written. A catalogue entry of its
+    // name says how the image installs the tool and how its version is
+    // asked, and nothing of how it is run.
+    if entry.run.is_some() {
+        (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
+    }
 
-    let (bin, mut check) = match entry.run.map(Cmd::into_args) {
-        Some(mut args) if !args.is_empty() => {
-            let bin = args.remove(0);
-            (entry.bin.unwrap_or(bin), args)
-        }
+    let (first, mut check) = match entry.run.map(Cmd::into_args) {
+        Some(mut args) if !args.is_empty() => (Some(args.remove(0)), Some(args)),
         Some(_) => return Err(format!("tool `{name}`: `run` is empty")),
         None if custom => {
             return Err(format!(
-                "tool `{name}` is not in the catalogue; give it a `run`"
+                "tool `{name}` is not in the catalogue of toolkeeper {}; give it a `run`",
+                env!("CARGO_PKG_VERSION")
             ));
         }
-        None => (
-            entry.bin.or(def.bin).unwrap_or_else(|| name.clone()),
-            def.check,
-        ),
+        None => (None, def.check),
     };
+    // The tool's executable: what is asked the version, and the name the
+    // image installs a copied tool under. The manifest's `bin` names it, and
+    // else a project command's is its first word. A catalogue tool's never
+    // is: that may be a shell, which the image holds already and whose
+    // version is not the tool's, so it is kept apart as what starts the
+    // command.
+    let own = first.clone().filter(|_| custom).or(def.bin.take());
+    let bin = entry.bin.clone().or(own).unwrap_or_else(|| name.clone());
+    let wrapper = first.filter(|first| entry.bin.is_none() && *first != bin);
+    // A catalogue entry without `check` is provided to the build. No run
+    // calls it, so a tier that named it would check nothing.
+    if check.is_none() && !entry.tiers.is_empty() {
+        return Err(format!(
+            "tool `{name}` is provided to the build, not run: it takes no `tiers`"
+        ));
+    }
     let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
 
     // Config arguments lead; the manifest's extra arguments go ahead of the
@@ -250,15 +293,10 @@ fn resolve(
         Vec::new()
     };
     let files = entry.files.unwrap_or(def.files);
-    for args in std::iter::once(&mut check).chain(fix.as_mut()) {
+    for args in check.iter_mut().chain(fix.as_mut()) {
         let at = args.iter().position(|a| a == "{files}");
-        // Without the placeholder a tool would be started once per batch of
-        // its files and given none of them.
-        if at.is_none() && !files.is_empty() {
-            return Err(format!(
-                "tool `{name}` has `files`, and no `{{files}}` in its command to take them"
-            ));
-        }
+        // Without the placeholder they go at the end, and the command is
+        // given no file.
         let at = at.unwrap_or(args.len());
         args.splice(at..at, entry.args.iter().cloned());
         args.splice(0..0, lead.iter().cloned());
@@ -274,21 +312,20 @@ fn resolve(
         Recipe::Project
     } else if def.builtin {
         Recipe::Builtin
-    } else if let Some((image, path)) = def.image.zip(def.image_path) {
-        Recipe::Copy { image, path }
-    } else if let Some(package) = def.apt {
-        Recipe::Apt {
-            package,
-            repo: def.apt_key.zip(def.apt_repo),
-        }
-    } else if let Some(package) = def.pip {
-        Recipe::Pip(package)
-    } else if let Some(package) = def.npm {
-        Recipe::Npm(package)
-    } else if let Some(component) = def.rustup {
-        Recipe::Rustup(component)
     } else {
-        return Err(format!("catalogue `{name}` has no install recipe"));
+        let copied = def.image.zip(def.image_path);
+        let repo = def.apt_key.zip(def.apt_repo);
+        copied
+            .map(|(image, path)| Recipe::Copy {
+                image,
+                path,
+                bin: bin.clone(),
+            })
+            .or(def.apt.map(|package| Recipe::Apt { package, repo }))
+            .or(def.pip.map(Recipe::Pip))
+            .or(def.npm.map(Recipe::Npm))
+            .or(def.rustup.map(Recipe::Rustup))
+            .ok_or_else(|| format!("catalogue `{name}` has no install recipe"))?
     };
     if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
         return Err(format!(
@@ -296,8 +333,14 @@ fn resolve(
         ));
     }
 
+    // A pattern that is no glob is the manifest's error, whichever command
+    // reads it.
+    let globs = |patterns| globs(patterns).map_err(|e| format!("tool `{name}`: {e}"));
+    let (files, exclude) = (globs(&files)?, globs(&entry.exclude)?);
+
     Ok(Tool {
         bin,
+        wrapper,
         version: entry.version,
         version_args: def
             .version_args
@@ -306,7 +349,7 @@ fn resolve(
         tiers: entry.tiers,
         on_finding: entry.on_finding,
         files,
-        exclude: entry.exclude,
+        exclude,
         check,
         fix,
         config: entry.config,
@@ -331,7 +374,7 @@ pub fn target_name(text: &str) -> bool {
 }
 
 /// `patterns` as one matcher, or the pattern that is not a glob.
-pub fn globs(patterns: &[String]) -> Result<GlobSet, String> {
+fn globs(patterns: &[String]) -> Result<GlobSet, String> {
     let mut set = GlobSetBuilder::new();
     for p in patterns {
         set.add(Glob::new(p).map_err(|e| e.to_string())?);
@@ -359,6 +402,13 @@ impl Project {
                     "`{name}`: a tool or tier name is letters, digits and . _ + - only"
                 ));
             }
+            // The tables pad every name to the longest, and the formatter
+            // takes no width past 65,535.
+            if name.len() > 255 {
+                return Err(format!(
+                    "`{name:.40}...`: a tool or tier name is at most 255 characters"
+                ));
+            }
             if matches!(name.as_str(), "all" | "fix" | "doctor") {
                 return Err(format!("`{name}` is a reserved name: pick another"));
             }
@@ -374,6 +424,7 @@ impl Project {
                     return Err(format!("tool `{name}` names tier `{tier}`, not in [tiers]"));
                 }
             }
+            validate(&name, &entry)?;
             tools.push(resolve(name, entry, &mut catalogue)?);
         }
         for (hook, tier) in &file.hooks {
@@ -388,19 +439,10 @@ impl Project {
                 ));
             }
         }
-        // A pattern that is no glob is the manifest's error, whichever
-        // command reads it.
-        globs(&file.include)?;
-        globs(&file.exclude)?;
-        for t in &tools {
-            for patterns in [&t.files, &t.exclude] {
-                globs(patterns).map_err(|e| format!("tool `{}`: {e}", t.name))?;
-            }
-        }
         Ok(Self {
             tiers: file.tiers,
-            include: file.include,
-            exclude: file.exclude,
+            include: globs(&file.include)?,
+            exclude: globs(&file.exclude)?,
             image: file.image,
             hooks: file.hooks,
             tools,
@@ -450,6 +492,6 @@ mod tests {
         let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
         let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
         let project = Project::parse(&tables.join("\n")).unwrap();
-        assert_eq!(project.tools.len(), 29);
+        assert_eq!(project.tools.len(), catalogue.len());
     }
 }

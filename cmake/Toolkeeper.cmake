@@ -2,6 +2,8 @@
 # Module: Toolkeeper
 #
 # toolkeeper_init(): give a CMake project the targets its toolkeeper.toml names.
+# toolkeeper_upx(): pack an executable the project builds with UPX.
+# toolkeeper_sanitizers(): build it with the sanitizers TOOLKEEPER_SANITIZER names.
 # ==============================================================================
 include_guard(GLOBAL)
 
@@ -54,14 +56,28 @@ endfunction()
 # toolkeeper_init([MANIFEST <file>] [PREFIX <text>])
 #
 # Defines <prefix><tool> for each tool, <prefix><tier> for each tier, and
-# <prefix>all, <prefix>fix and <prefix>doctor. MANIFEST defaults to
-# toolkeeper.toml beside the top-level CMakeLists.txt; PREFIX to "check-".
+# <prefix>all, <prefix>fix and <prefix>doctor, and sets the cache variable
+# TOOLKEEPER_<NAME>_EXECUTABLE for each provided tool. MANIFEST defaults to
+# toolkeeper.toml beside the top-level CMakeLists.txt, and a relative one is
+# taken from the current source directory; PREFIX defaults to "check-".
 # Changing the manifest re-runs the configure step.
+#
+# In a project that is built inside another, as a dependency is, the call
+# does nothing: the targets' names are the build's, not a project's, and the
+# tools a build runs are those of the project it was started for.
 function(toolkeeper_init)
+  if(DEFINED PROJECT_IS_TOP_LEVEL AND NOT PROJECT_IS_TOP_LEVEL)
+    message(STATUS "toolkeeper: no targets for ${PROJECT_NAME}, which is not the top-level project")
+    return()
+  endif()
   cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
+  if(DEFINED _arg_UNPARSED_ARGUMENTS OR DEFINED _arg_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_arg_UNPARSED_ARGUMENTS}")
+  endif()
   if("${_arg_MANIFEST}" STREQUAL "")
     set(_arg_MANIFEST "${CMAKE_SOURCE_DIR}/toolkeeper.toml")
   endif()
+  cmake_path(ABSOLUTE_PATH _arg_MANIFEST BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   if("${_arg_PREFIX}" STREQUAL "")
     set(_arg_PREFIX "check-")
   endif()
@@ -77,4 +93,77 @@ function(toolkeeper_init)
     COMMAND_ERROR_IS_FATAL ANY)
   include("${_fragment}")
   message(STATUS "toolkeeper: targets ${_arg_PREFIX}* from ${_arg_MANIFEST}")
+endfunction()
+
+# ------------------------------------------------------------------------------
+# UPX
+# ------------------------------------------------------------------------------
+
+# toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])
+#
+# With TOOLKEEPER_UPX on, packs the executable <target> each time it is
+# linked, in place or into OUTPUT; with it off, the default, only <target>
+# is checked. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and no other:
+# the targets fragment sets it for a manifest that names upx, so no second
+# lookup can choose a UPX the manifest's version check refused.
+function(toolkeeper_upx _target)
+  option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
+  cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
+  if(DEFINED _arg_UNPARSED_ARGUMENTS OR "OUTPUT" IN_LIST _arg_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) takes one file after OUTPUT and UPX's arguments after ARGS: ${_arg_UNPARSED_ARGUMENTS}")
+  endif()
+  get_target_property(_type "${_target}" TYPE)
+  get_target_property(_imported "${_target}" IMPORTED)
+  if(_imported OR NOT _type STREQUAL "EXECUTABLE")
+    message(FATAL_ERROR "toolkeeper: ${_target} is not an executable this project builds, so UPX does not pack it")
+  endif()
+  if(NOT TOOLKEEPER_UPX)
+    return()
+  endif()
+
+  if("${TOOLKEEPER_UPX_EXECUTABLE}" STREQUAL "")
+    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty: the top-level project has not called toolkeeper_init(), its toolkeeper.toml has no [tool.upx], or the doctor target says why its upx is not usable; without [tool.upx], pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>")
+  endif()
+  # UPX writes into a directory that exists and not over a file, so the
+  # directory of OUTPUT is made and an earlier OUTPUT removed first.
+  set(_to "")
+  set(_ready "")
+  if(DEFINED _arg_OUTPUT)
+    cmake_path(ABSOLUTE_PATH _arg_OUTPUT BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    cmake_path(GET _arg_OUTPUT PARENT_PATH _dir)
+    set(_to -o "${_arg_OUTPUT}")
+    set(_ready BYPRODUCTS "${_arg_OUTPUT}" COMMAND "${CMAKE_COMMAND}" -E make_directory "${_dir}"
+               COMMAND "${CMAKE_COMMAND}" -E rm -f "${_arg_OUTPUT}")
+  endif()
+  add_custom_command(
+    TARGET "${_target}" POST_BUILD ${_ready}
+    COMMAND "${TOOLKEEPER_UPX_EXECUTABLE}" ${_arg_ARGS} ${_to} "$<TARGET_FILE:${_target}>"
+    VERBATIM)
+endfunction()
+
+# ------------------------------------------------------------------------------
+# Sanitizers
+# ------------------------------------------------------------------------------
+
+# toolkeeper_sanitizers()
+#
+# Compiles and links every target made after the call, in its directory and
+# below, with the sanitizers TOOLKEEPER_SANITIZER lists, between commas or
+# semicolons; empty, it does nothing. The names are the compiler's own and go
+# to it as written: it knows which it has and which combine, and a build it
+# refuses fails in its words. A sanitizer's runtime must be in the whole
+# program, so there is no form for single targets. A finding fails the
+# process: undefined behaviour is the one kind that would print and go on,
+# and -fno-sanitize-recover ends that.
+function(toolkeeper_sanitizers)
+  set(TOOLKEEPER_SANITIZER "" CACHE STRING
+      "The sanitizers toolkeeper_sanitizers() builds with, under the compiler's names: address,undefined")
+  if("${TOOLKEEPER_SANITIZER}" STREQUAL "")
+    return()
+  endif()
+  string(REPLACE ";" "," _names "${TOOLKEEPER_SANITIZER}")
+  set(_flags -fsanitize=${_names} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_compile_options(${_flags})
+  add_link_options(${_flags})
+  message(STATUS "toolkeeper: sanitizers ${_names}")
 endfunction()

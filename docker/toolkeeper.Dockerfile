@@ -3,32 +3,36 @@
 # pass --build-arg TOOLKEEPER=<an image holding /toolkeeper>.
 ARG TOOLKEEPER=toolkeeper-source
 FROM rust:1.89-slim-bullseye AS toolkeeper-source
-RUN cargo install --locked --root /opt/build --git 'https://github.com/apexedgesystems/toolkeeper' --tag v0.1.0 toolkeeper \
- && mv /opt/build/bin/toolkeeper /toolkeeper
+RUN cargo install --locked --root /usr/local --git 'https://github.com/apexedgesystems/toolkeeper' --tag v0.1.0 toolkeeper \
+ && mv /usr/local/bin/toolkeeper /toolkeeper
 FROM ${TOOLKEEPER} AS toolkeeper
 FROM node:22-bookworm-slim AS node
-RUN npm install --global --prefix /opt/node \
+RUN npm install --global --prefix /opt/toolkeeper/node \
       markdownlint-cli@0.42.0 \
-      prettier@3.1.0
+      prettier@3.1.0 \
+ && cp /usr/local/bin/node /opt/toolkeeper/node/bin/
 FROM rust:1.89-slim AS rust
-RUN rustup component add rustfmt \
+RUN rustup component add clippy \
+      rustfmt \
  && mv "$(rustc --print sysroot)" /opt/rust
 FROM ubuntu:24.04
-# hadolint ignore=DL3008
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+COPY <<'EOF' /opt/toolkeeper/apt.sh
+set -e
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
       git \
-      libatomic1 \
- && rm -rf /var/lib/apt/lists/* \
+      libatomic1
+rm -rf /var/lib/apt/lists/*
+EOF
+
+RUN sh /opt/toolkeeper/apt.sh \
  && git config --system --add safe.directory '*'
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /opt/node /opt/node
-ENV PATH="${PATH}:/opt/node/bin"
-COPY --from=rust /opt/rust /opt/rust
-ENV PATH="/opt/rust/bin:${PATH}"
-COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /usr/local/bin/hadolint
-COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /usr/local/bin/shellcheck
-COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /usr/local/bin/shfmt
-COPY --from=toolkeeper /toolkeeper /usr/local/bin/toolkeeper
-# Project commands, not installed here: advisories, clippy, doc, edge, test
+COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
+COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
+COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt
+COPY --from=node /opt/toolkeeper/node /opt/toolkeeper/node
+COPY --from=rust /opt/rust /opt/toolkeeper/rust
+COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
+ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
+USER 1000:1000

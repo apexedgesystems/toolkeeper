@@ -1,19 +1,10 @@
 # ==============================================================================
 # Module: toolkeeper
 #
-# toolkeeper as a CMake dependency. A project brings this directory in with
-# FetchContent (or add_subdirectory) and calls toolkeeper_init(). Nothing is
-# built until that call.
-#
-#   include(FetchContent)
-#   FetchContent_Declare(toolkeeper
-#     GIT_REPOSITORY https://github.com/apexedgesystems/toolkeeper
-#     GIT_TAG v0.1.0)
-#   FetchContent_MakeAvailable(toolkeeper)
-#   toolkeeper_init()
-#
-# To use a local checkout instead of the repository, configure with
-# -DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>.
+# toolkeeper as a CMake dependency. A project that brings this directory in,
+# with FetchContent or add_subdirectory, has toolkeeper_init(),
+# toolkeeper_upx() and toolkeeper_sanitizers(). Nothing is built until
+# toolkeeper_init() is called; the README's CMake section shows the lines.
 # ==============================================================================
 cmake_minimum_required(VERSION 3.24)
 project(toolkeeper LANGUAGES NONE)

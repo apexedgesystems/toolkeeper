@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::manifest::{OnFinding, Project, Recipe, Tool};
-use crate::run::version_ok;
+use crate::run::{usable, version_ok, which};
 
 /* ----------------------------- Constants ----------------------------- */
 
@@ -22,9 +22,11 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// requirement low.
 const BUILDER: &str = concat!("rust:", env!("CARGO_PKG_RUST_VERSION"), "-slim-bullseye");
 
-/// Goes above each apt layer. Packages come at the version the base image's
-/// release carries, which is the lint rule this line answers.
-const UNPINNED: &str = "# hadolint ignore=DL3008\n";
+/// Where the image keeps all it installs that is not a distribution
+/// package: `bin` for single executables, a directory per other kind of
+/// tool, and `apt.sh`, which installs the packages. Another image on the
+/// same base takes the tools by copying it to the same path.
+const PREFIX: &str = "/opt/toolkeeper";
 
 /// The node image that node tools are installed with, when none is named.
 const NODE: &str = "22-bookworm-slim";
@@ -34,7 +36,7 @@ const NODE: &str = "22-bookworm-slim";
 /// `text` as one word of a make recipe line: quoted for the shell, with `$`
 /// doubled so make leaves it alone.
 fn make_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''").replace('$', "$$"))
+    shell_word(text).replace('$', "$$")
 }
 
 /// Refuse `path` when it holds one of `bad`, the characters `what` cannot
@@ -46,8 +48,9 @@ fn carried(path: &str, bad: &[char], what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A package name from a catalogue recipe: `{major}` and `{version}` filled
-/// from the wanted version, or the versioned tail dropped when none is wanted.
+/// A package name from a catalogue recipe: `{major}`, `{version}` and
+/// `{given}` filled from the wanted version, or the versioned tail dropped
+/// when none is wanted.
 fn package(recipe: &str, version: Option<&str>) -> String {
     match version {
         Some(v) => {
@@ -58,24 +61,31 @@ fn package(recipe: &str, version: Option<&str>) -> String {
             } else {
                 format!("{v}.*")
             };
-            recipe.replace("{major}", major).replace("{version}", &full)
+            recipe
+                .replace("{major}", major)
+                .replace("{version}", &full)
+                .replace("{given}", v)
         }
         None => recipe
-            .find(['{'])
-            .map_or(recipe, |i| recipe[..i].trim_end_matches(['-', '=', '@']))
+            .split_once('{')
+            .map_or(recipe, |(head, _)| head.trim_end_matches(['-', '=', '@']))
             .to_owned(),
     }
 }
 
 /// An image reference from a catalogue recipe: `{version}` filled as written,
-/// or the tag dropped when no version is wanted.
+/// or the tag `latest` when no version is wanted. That is what a reference
+/// without a tag means, and written out, hadolint does not take the
+/// reference for the name of a stage the Dockerfile lacks.
 fn image_ref(recipe: &str, version: Option<&str>) -> String {
     match version {
         Some(v) => recipe.replace("{version}", v),
-        None => recipe
-            .rsplit_once(':')
-            .map_or(recipe, |(repository, _)| repository)
-            .to_owned(),
+        None => format!(
+            "{}:latest",
+            recipe
+                .rsplit_once(':')
+                .map_or(recipe, |(repository, _)| repository)
+        ),
     }
 }
 
@@ -87,9 +97,10 @@ fn fnv1a(text: &str) -> u64 {
     })
 }
 
-/// The stage that builds toolkeeper from its repository, which the build
-/// argument `TOOLKEEPER` can replace with an image holding `/toolkeeper`.
-fn source_stage(project: &Project) -> Result<String, String> {
+/// The stage that builds toolkeeper from its repository in the image
+/// `builder`, which the build argument `TOOLKEEPER` can replace with an image
+/// holding `/toolkeeper`.
+fn source_stage(project: &Project, builder: &str) -> Result<String, String> {
     let git = project
         .image
         .toolkeeper_git
@@ -98,12 +109,15 @@ fn source_stage(project: &Project) -> Result<String, String> {
     let rev = project.image.toolkeeper_rev.as_deref();
     // Each value is one single-quoted word of the stage's command, so the
     // shell passes it on as written; a quote would end the word, and a
-    // backslash at a line's end would join the Dockerfile's next line.
+    // backslash at a line's end would join the Dockerfile's next line. The
+    // word follows an option of cargo's, which takes none that begins as
+    // an option does.
     for (key, value) in [("toolkeeper_git", Some(git)), ("toolkeeper_rev", rev)] {
         let plain = |c: char| c.is_ascii_graphic() && !"'\\".contains(c);
-        if value.is_some_and(|v| v.is_empty() || !v.chars().all(plain)) {
+        if value.is_some_and(|v| v.is_empty() || v.starts_with('-') || !v.chars().all(plain)) {
             return Err(format!(
-                "[image] {key} takes no spaces, single quotes or backslashes"
+                "[image] {key} takes no spaces, single quotes or backslashes, and does not \
+                 begin with -"
             ));
         }
     }
@@ -112,9 +126,9 @@ fn source_stage(project: &Project) -> Result<String, String> {
         "# toolkeeper is built from its repository. To use one built already,\n\
          # pass --build-arg TOOLKEEPER=<an image holding /toolkeeper>.\n\
          ARG TOOLKEEPER=toolkeeper-source\n\
-         FROM {BUILDER} AS toolkeeper-source\n\
-         RUN cargo install --locked --root /opt/build --git '{git}' {at} toolkeeper \\\n \
-          && mv /opt/build/bin/toolkeeper /toolkeeper\n\
+         FROM {builder} AS toolkeeper-source\n\
+         RUN cargo install --locked --root /usr/local --git '{git}' {at} toolkeeper \\\n \
+          && mv /usr/local/bin/toolkeeper /toolkeeper\n\
          FROM ${{TOOLKEEPER}} AS toolkeeper\n"
     ))
 }
@@ -134,31 +148,32 @@ fn extra_packages(project: &Project) -> Result<Vec<String>, String> {
     Ok(project.image.packages.clone())
 }
 
-/// `items` sorted, without repeats, one per continued line.
+/// `items` sorted, without repeats, one per continued line. An item that
+/// holds more than a plain package name, such as `setuptools<81` or
+/// `black==24.*`, is one single-quoted word, so the shell passes it on as
+/// written and matches no pattern against the files where the line runs.
 fn lines(mut items: Vec<String>) -> String {
     items.sort_unstable();
     items.dedup();
+    for item in &mut items {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._=@/+-:".contains(c);
+        if !item.chars().all(plain) {
+            *item = shell_word(item);
+        }
+    }
     items.join(" \\\n      ")
 }
 
-/// A Dockerfile that installs the manifest's tools from their catalogue
-/// recipes, builds toolkeeper, and names the tools the catalogue has no
-/// recipe for.
-fn dockerfile(project: &Project) -> Result<String, String> {
-    let (mut apt, mut repos, mut pip, mut npm) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut copy, mut custom) = (String::new(), Vec::new());
-    let (mut rust, mut toolchain) = (Vec::new(), None);
+/// The script that installs the image's distribution packages: git, what
+/// the other kinds of tool load, `[image] packages`, and each apt tool, from
+/// its own repository when it has one. The image keeps it, so an image that
+/// copies `PREFIX` installs the same packages by running it.
+fn apt_script(project: &Project) -> Result<String, String> {
+    let mut first = vec!["ca-certificates".to_owned(), "git".to_owned()];
+    let (mut apt, mut repos) = (Vec::new(), Vec::new());
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
-            Recipe::Copy { image, path } => {
-                let _ = writeln!(
-                    copy,
-                    "COPY --from={} {path} /usr/local/bin/{}",
-                    image_ref(image, version),
-                    t.bin
-                );
-            }
             Recipe::Apt {
                 package: name,
                 repo,
@@ -168,6 +183,73 @@ fn dockerfile(project: &Project) -> Result<String, String> {
                 if let (Some((key, source)), Some(_)) = (repo, version) {
                     repos.push((key.clone(), package(source, version)));
                 }
+            }
+            Recipe::Pip(_) => first.push("python3-venv".to_owned()),
+            // The node binary is taken alone from its image, and from node
+            // 25 on it loads this library, which the base images do not hold.
+            Recipe::Npm(_) => first.push("libatomic1".to_owned()),
+            _ => {}
+        }
+    }
+    repos.sort_unstable();
+    repos.dedup();
+    first.extend(extra_packages(project)?);
+    if repos.is_empty() {
+        // Without a repository to add first, one command installs everything.
+        first.append(&mut apt);
+    } else {
+        first.push("curl".to_owned());
+    }
+    let install = "apt-get update\n\
+         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
+    let mut out = format!("set -e\n{install}{}\n", lines(first));
+    if !repos.is_empty() {
+        // `{codename}` in a source line is the base image's release name.
+        out.push_str(". /etc/os-release\n");
+        // A repository the image has already, as one that copies the tools
+        // directory may, is left as it is: apt refuses a source named twice
+        // with two keys. It is known by its line without the scheme.
+        for (i, (key, source)) in repos.iter().enumerate() {
+            let source = source.replace("{codename}", "${VERSION_CODENAME}");
+            let known = source.split_once("://").map_or(&*source, |(_, rest)| rest);
+            let _ = write!(
+                out,
+                "if ! grep -rqsF \"{known}\" /etc/apt/sources.list /etc/apt/sources.list.d; then\n  \
+                   curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n  \
+                   echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {source}\" \\\n      \
+                     > /etc/apt/sources.list.d/toolkeeper-{i}.list\nfi\n"
+            );
+        }
+        let _ = writeln!(out, "{install}{}", lines(apt));
+    }
+    Ok(out + "rm -rf /var/lib/apt/lists/*\n")
+}
+
+/// A Dockerfile that installs the manifest's tools from their catalogue
+/// recipes, all but the distribution packages under `PREFIX`, and builds
+/// toolkeeper. Each image it names is written as `pinned` returns it.
+fn dockerfile(
+    project: &Project,
+    mut pinned: impl FnMut(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let mut layers = String::new();
+    for t in &project.tools {
+        let version = t.version.as_deref();
+        match &t.recipe {
+            Recipe::Copy { image, path, bin } => {
+                // The executable's name ends the line's last word, a path
+                // under `PREFIX`: a file name, with nothing that leaves that
+                // directory or that a Dockerfile reads as more.
+                if !crate::manifest::target_name(bin) || bin.starts_with('.') {
+                    return Err(format!(
+                        "tool `{}`: the image copies it under its executable's name, which must \
+                         be a file name of letters, digits and . _ + -",
+                        t.name
+                    ));
+                }
+                let from = pinned(&image_ref(image, version))?;
+                let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
             }
             Recipe::Pip(name) => {
                 pip.push(package(name, version));
@@ -186,145 +268,100 @@ fn dockerfile(project: &Project) -> Result<String, String> {
                 }
                 rust.push(component.clone());
             }
-            Recipe::Builtin => {}
-            Recipe::Project => custom.push(t.name.as_str()),
+            Recipe::Apt { .. } | Recipe::Builtin | Recipe::Project => {}
         }
     }
-    repos.sort_unstable();
-    repos.dedup();
-
-    let mut first = vec!["ca-certificates".to_owned(), "git".to_owned()];
-    if !repos.is_empty() {
-        first.push("curl".to_owned());
-    }
-    if !pip.is_empty() {
-        first.push("python3-venv".to_owned());
-    }
-    if !npm.is_empty() {
-        // The node binary is copied alone from its image, and from node 25
-        // on it loads this library, which the base images do not hold.
-        first.push("libatomic1".to_owned());
-    }
-    first.extend(extra_packages(project)?);
-    // Without a repository to add first, one layer installs everything.
-    if repos.is_empty() {
-        first.append(&mut apt);
-    }
-
-    let install = "apt-get update \\\n \
-          && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
-    let base = project.image.base.as_deref().unwrap_or("ubuntu:24.04");
     let mut out = format!(
         "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n{}",
-        source_stage(project)?
+        source_stage(project, &pinned(BUILDER)?)?
     );
-    if !npm.is_empty() {
-        let _ = write!(
-            out,
-            "FROM node:{} AS node\n\
-             RUN npm install --global --prefix /opt/node \\\n      \
-                   {}\n",
-            project.image.node.as_deref().unwrap_or(NODE),
-            lines(npm.clone())
-        );
-    }
-    if !rust.is_empty() {
-        let tag = toolchain
-            .flatten()
-            .map_or_else(|| "slim".to_owned(), |v| format!("{v}-slim"));
-        let _ = write!(
-            out,
-            "FROM rust:{tag} AS rust\n\
-             RUN rustup component add {} \\\n \
-              && mv \"$(rustc --print sysroot)\" /opt/rust\n",
-            lines(rust.clone())
-        );
-    }
-    let _ = write!(
-        out,
-        "FROM {base}\n\
-         {UNPINNED}\
-         RUN {install}{} \\\n \
-          && rm -rf /var/lib/apt/lists/* \\\n \
-          && git config --system --add safe.directory '*'\n",
-        lines(first)
-    );
-    if !repos.is_empty() {
-        // `{codename}` in a source line is the base image's release name.
-        out.push_str(UNPINNED);
-        out.push_str("RUN . /etc/os-release \\\n");
-        for (i, (key, source)) in repos.iter().enumerate() {
-            let _ = write!(
-                out,
-                " && curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key} \\\n \
-                  && echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {}\" \\\n      \
-                       > /etc/apt/sources.list.d/toolkeeper-{i}.list \\\n",
-                source.replace("{codename}", "${VERSION_CODENAME}")
-            );
-        }
-        let _ = write!(
-            out,
-            " && {install}{} \\\n \
-              && rm -rf /var/lib/apt/lists/*\n",
-            lines(apt)
-        );
-    }
     if !pip.is_empty() {
-        let _ = write!(
-            out,
-            "RUN python3 -m venv /opt/toolkeeper \\\n \
-              && /opt/toolkeeper/bin/pip install --no-cache-dir \\\n      \
-                   {}\n\
-             ENV PATH=\"${{PATH}}:/opt/toolkeeper/bin\"\n",
+        // Ahead of the copied tools, so a new version of one of those
+        // leaves the Python layer in the build cache.
+        let install = format!(
+            "RUN python3 -m venv {PREFIX}/python \\\n \
+              && {PREFIX}/python/bin/pip install --no-cache-dir \\\n      \
+                   {}\n",
             lines(pip)
         );
+        layers.insert_str(0, &install);
     }
     if !npm.is_empty() {
-        out.push_str(
-            "COPY --from=node /usr/local/bin/node /usr/local/bin/node\n\
-             COPY --from=node /opt/node /opt/node\n\
-             ENV PATH=\"${PATH}:/opt/node/bin\"\n",
+        let node = format!("node:{}", project.image.node.as_deref().unwrap_or(NODE));
+        let _ = write!(
+            out,
+            "FROM {} AS node\n\
+             RUN npm install --global --prefix {PREFIX}/node \\\n      \
+                   {} \\\n \
+              && cp /usr/local/bin/node {PREFIX}/node/bin/\n",
+            pinned(&node)?,
+            lines(npm)
         );
+        let _ = writeln!(layers, "COPY --from=node {PREFIX}/node {PREFIX}/node");
     }
     if !rust.is_empty() {
-        // The toolchain alone, first on the path. toolkeeper looks cargo and
-        // rustfmt up by those names only, so the ones it runs, and the
-        // rustc beside them that gives the version, are these and not any
-        // the base image holds, a rustup there included. Called directly
-        // they read no toolchain file, so no run fetches a toolchain or a
-        // component. cargo keeps what it
-        // writes under the home directory of whoever runs it.
-        out.push_str(
-            "COPY --from=rust /opt/rust /opt/rust\n\
-             ENV PATH=\"/opt/rust/bin:${PATH}\"\n",
-        );
-    }
-    out.push_str(&copy);
-    out.push_str("COPY --from=toolkeeper /toolkeeper /usr/local/bin/toolkeeper\n");
-    if !custom.is_empty() {
-        let _ = writeln!(
+        let tag = toolchain.flatten().map(|v| format!("{v}-"));
+        let _ = write!(
             out,
-            "# Project commands, not installed here: {}",
-            custom.join(", ")
+            "FROM {} AS rust\n\
+             RUN rustup component add {} \\\n \
+              && mv \"$(rustc --print sysroot)\" /opt/rust\n",
+            pinned(&format!("rust:{}slim", tag.unwrap_or_default()))?,
+            lines(rust)
         );
+        // The toolchain alone, with no rustup: called directly its tools
+        // read no toolchain file, so no run fetches a toolchain or a
+        // component. cargo keeps what it writes under the home directory
+        // of whoever runs it.
+        let _ = writeln!(layers, "COPY --from=rust /opt/rust {PREFIX}/rust");
     }
+    // The empty line ends the script for hadolint, which reads no
+    // instruction straight after one. The path is the same whatever the
+    // manifest holds. The toolchain is ahead of the base image's entries:
+    // toolkeeper looks cargo and rustfmt up by those names only, so the ones
+    // it runs, and the rustc beside them that gives the version, are these
+    // and not any the base image holds. The Python environment and node are
+    // behind them, so the base image's python3, pip and node stay its own.
+    // The image runs as an ordinary user by number, which needs no account
+    // on any base; the compose service names the caller's in its place.
+    let _ = write!(
+        out,
+        "FROM {}\n\
+         COPY <<'EOF' {PREFIX}/apt.sh\n\
+         {}EOF\n\n\
+         RUN sh {PREFIX}/apt.sh \\\n \
+          && git config --system --add safe.directory '*'\n\
+         {layers}\
+         COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
+         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:{PREFIX}/python/bin:{PREFIX}/node/bin\"\n\
+         USER 1000:1000\n",
+        pinned(project.image.base.as_deref().unwrap_or("ubuntu:24.04"))?,
+        apt_script(project)?
+    );
     Ok(out)
 }
 
 /// A compose file with one service that builds the Dockerfile beside it,
 /// mounts the project and runs toolkeeper. `mount` is the project root as
-/// seen from the compose file's directory.
+/// seen from the compose file's directory. The service runs under docker's
+/// init: as the container's first process toolkeeper would be sent no
+/// interrupt or termination signal it has no handler for, and a run that
+/// is interrupted would go on to its end.
 fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
     let name = project.image.name.as_deref().unwrap_or("toolkeeper-tools");
     format!(
         "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n\
          # The tag is a hash of {DOCKERFILE}: it changes when the image would.\n\
+         # The project is named: under the directory's name docker counts the\n\
+         # containers of a compose file beside this one as this one's orphans.\n\
+         name: toolkeeper\n\
          services:\n  \
            toolkeeper:\n    \
              image: ${{TOOLKEEPER_IMAGE:-{name}}}:{:016x}\n    \
              build:\n      \
                context: .\n      \
                dockerfile: {DOCKERFILE}\n    \
+             init: true\n    \
              user: \"${{TOOLKEEPER_UID:-1000}}:${{TOOLKEEPER_GID:-1000}}\"\n    \
              environment:\n      \
                HOME: /tmp\n    \
@@ -338,23 +375,25 @@ fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
 
 /* ----------------------------- API ----------------------------- */
 
+/// `text` as one word of a POSIX shell command.
+pub fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 /// The tools with their tiers and policy, one per line.
 pub fn list(tools: &[&Tool]) -> String {
     let width = tools.iter().map(|t| t.name.len()).max().unwrap_or(0);
     let mut out = String::new();
     for t in tools {
-        let policy = if t.on_finding == OnFinding::Fail {
-            "fail"
-        } else {
-            "report"
+        // A provided tool is not run: it has no findings to have a policy on.
+        let (policy, kind) = match (&t.check, t.on_finding, &t.recipe) {
+            (None, ..) => ("-", "provided"),
+            (_, OnFinding::Fail, Recipe::Project) => ("fail", "custom"),
+            (_, OnFinding::Fail, _) => ("fail", "catalogue"),
+            (_, OnFinding::Report, Recipe::Project) => ("report", "custom"),
+            (_, OnFinding::Report, _) => ("report", "catalogue"),
         };
-        let kind = if t.recipe == Recipe::Project {
-            "custom"
-        } else {
-            "catalogue"
-        };
-        let _ = writeln!(
-            out,
+        let row = format!(
             "{:<width$}  {:<8}  {:<6}  {:<9}  {}",
             t.name,
             t.version.as_deref().unwrap_or("any"),
@@ -362,6 +401,9 @@ pub fn list(tools: &[&Tool]) -> String {
             kind,
             t.tiers.join(" ")
         );
+        // A tool in no tier ends its row at the kind, not at the padding.
+        out.push_str(row.trim_end());
+        out.push('\n');
     }
     out
 }
@@ -375,7 +417,10 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
     let mut healthy = true;
     for t in tools {
         let wanted = t.version.as_deref();
-        let path = t.locate(root);
+        // Missing is the tool, or the program its own command begins with.
+        let starts = |w| which(w, root).is_some();
+        let starts = t.wrapper.as_deref().is_none_or(starts);
+        let path = t.locate(root).filter(|_| starts);
         // A project command with no wanted version has no version to report:
         // its first word is a shell or a build tool.
         let probed = wanted.is_some() || t.recipe != Recipe::Project;
@@ -408,10 +453,11 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
 }
 
 /// A CMake fragment that defines one target per tool and per tier, each
-/// calling back into this executable. The consumer includes it.
+/// calling back into this executable, and hands the build the path of each
+/// provided tool. The consumer includes it.
 ///
-/// The three paths go into the fragment as quoted arguments and into a
-/// comment line, which cannot carry every character.
+/// The paths go into the fragment as quoted arguments and into a comment
+/// line, which cannot carry every character.
 pub fn cmake(
     project: &Project,
     exe: &Path,
@@ -419,15 +465,20 @@ pub fn cmake(
     root: &Path,
     prefix: &str,
 ) -> Result<String, String> {
-    for path in [exe, manifest, root] {
+    let fits = |path: &Path| {
         carried(
             &path.to_string_lossy(),
             &['"', '\\', '$', ';', '[', ']', '\n', '\r'],
             "a quote, backslash, dollar, semicolon, square bracket or line break, which a CMake \
              fragment",
-        )?;
+        )
+    };
+    for path in [exe, manifest, root] {
+        fits(path)?;
     }
-    let tools: Vec<&str> = project.tools.iter().map(|t| t.name.as_str()).collect();
+    let (provided, tools): (Vec<&Tool>, Vec<&Tool>) =
+        project.tools.iter().partition(|t| t.check.is_none());
+    let tools: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let tiers: Vec<&str> = project.tiers.keys().map(String::as_str).collect();
     let mut out = format!(
         "# Generated by toolkeeper from {m}. Do not edit.\n\
@@ -460,6 +511,36 @@ pub fn cmake(
             out,
             "add_custom_target({prefix}{name} COMMAND ${{_tk}} {args} USES_TERMINAL VERBATIM)"
         );
+    }
+    // The fragment is included into the project's own scope, so it takes
+    // its variables out again. A project whose policies predate CMake 3.21
+    // is left the loop variable too.
+    out.push_str("unset(_t)\nunset(_tk)\nunset(_tk_opts)\n");
+    // A provided tool has no target. Its path goes into a cache variable,
+    // which every directory and function of the build reads, when the tool
+    // is one a run would call usable: installed, at the wanted version.
+    // Otherwise the configure step says so and names the target that says why.
+    for t in provided {
+        let var = format!(
+            "TOOLKEEPER_{}_EXECUTABLE",
+            t.name.to_uppercase().replace('-', "_")
+        );
+        let _ = match usable(t, root, None) {
+            Ok(path) => {
+                fits(&path)?;
+                writeln!(
+                    out,
+                    "set({var} \"{}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)",
+                    path.display()
+                )
+            }
+            Err(_) => writeln!(
+                out,
+                "unset({var} CACHE)\nmessage(STATUS \"toolkeeper: {} is not usable here; \
+                 {prefix}doctor says why\")",
+                t.name
+            ),
+        };
     }
     let needy: Vec<&str> = project
         .tools
@@ -510,36 +591,26 @@ pub fn make(
          TOOLKEEPER ?= toolkeeper\n\
          TOOLKEEPER_OPTS ?= {opts}\n\n"
     );
-    let mut names = vec!["all".to_owned(), "fix".to_owned(), "doctor".to_owned()];
-    names.extend(project.tiers.keys().cloned());
-    names.extend(project.tools.iter().map(|t| t.name.clone()));
-    let _ = writeln!(
-        out,
-        ".PHONY: {}\n",
-        names
-            .iter()
-            .map(|n| format!("{prefix}{n}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let _ = write!(
-        out,
-        "{prefix}all:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS)\n\
-         {prefix}fix:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --fix\n\
-         {prefix}doctor:\n\t@$(TOOLKEEPER) doctor $(TOOLKEEPER_OPTS)\n"
-    );
+    let run = "run $(TOOLKEEPER_OPTS)";
+    let mut rules = vec![
+        ("all", run.to_owned()),
+        ("fix", format!("{run} --fix")),
+        ("doctor", "doctor $(TOOLKEEPER_OPTS)".to_owned()),
+    ];
     for tier in project.tiers.keys() {
-        let _ = write!(
-            out,
-            "{prefix}{tier}:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --tier {tier}\n"
-        );
+        rules.push((tier, format!("{run} --tier {tier}")));
     }
-    for tool in &project.tools {
-        let _ = write!(
-            out,
-            "{prefix}{0}:\n\t@$(TOOLKEEPER) run $(TOOLKEEPER_OPTS) --tool {0} $(if $(ARGS),-- $(ARGS))\n",
-            tool.name
-        );
+    // A provided tool is not run, so it has no target.
+    for tool in project.tools.iter().filter(|t| t.check.is_some()) {
+        // `value` gives ARGS's text without a reference to it, which a make
+        // told to warn of undefined variables reports when none is given.
+        let args = format!("{run} --tool {} $(if $(value ARGS),-- $(ARGS))", tool.name);
+        rules.push((&tool.name, args));
+    }
+    let names: Vec<String> = rules.iter().map(|(n, _)| format!("{prefix}{n}")).collect();
+    let _ = writeln!(out, ".PHONY: {}\n", names.join(" "));
+    for (name, args) in rules {
+        let _ = writeln!(out, "{prefix}{name}:\n\t@$(TOOLKEEPER) {args}");
     }
     Ok(out)
 }
@@ -561,13 +632,36 @@ pub fn image_dir(project: &Project) -> Result<&Path, String> {
     Ok(dir)
 }
 
-/// The generated image files, as name and content.
-pub fn image(project: &Project) -> Result<[(&'static str, String); 2], String> {
+/// The generated image files, as name and content. `pinned` is given each image
+/// the Dockerfile names and returns the reference written there.
+pub fn image(
+    project: &Project,
+    pinned: impl FnMut(&str) -> Result<String, String>,
+) -> Result<[(&'static str, String); 2], String> {
+    // Each is part of an image reference, written as it is into a line of
+    // the Dockerfile or of the compose file: letters, digits and the marks
+    // a reference holds, none of which either file reads as its own.
+    let image = &project.image;
+    for (key, value) in [
+        ("base", &image.base),
+        ("node", &image.node),
+        ("name", &image.name),
+    ] {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-/:@".contains(c);
+        if value.as_deref().is_some_and(|v| {
+            !v.starts_with(|c: char| c.is_ascii_alphanumeric()) || !v.chars().all(plain)
+        }) {
+            return Err(format!(
+                "[image] {key} takes letters, digits and . _ - / : @ only, beginning with a \
+                 letter or digit"
+            ));
+        }
+    }
     let mount = match image_dir(project)?.components().count() {
         0 => ".".to_owned(),
         depth => vec![".."; depth].join("/"),
     };
-    let dockerfile = dockerfile(project)?;
+    let dockerfile = dockerfile(project, pinned)?;
     let compose = compose(project, &dockerfile, &mount);
     Ok([(DOCKERFILE, dockerfile), (COMPOSE, compose)])
 }
@@ -591,17 +685,19 @@ mod tests {
         assert_eq!(package("black=={version}", Some("24")), "black==24.*");
         assert_eq!(package("black=={version}", None), "black");
         assert_eq!(package("cppcheck", Some("2.13")), "cppcheck");
+        assert_eq!(package("ccache={given}*", Some("4.9")), "ccache=4.9*");
+        assert_eq!(package("ccache={given}*", None), "ccache");
     }
 
-    /// @test An image recipe takes the version as written, or loses its tag.
+    /// @test An image recipe takes the version as written, or the tag `latest`.
     #[test]
-    fn an_image_recipe_takes_the_version_as_written_or_drops_its_tag() {
+    fn an_image_recipe_takes_the_version_as_written_or_the_latest_tag() {
         let recipe = "ghcr.io/gitleaks/gitleaks:v{version}";
         assert_eq!(
             image_ref(recipe, Some("8.30.1")),
             "ghcr.io/gitleaks/gitleaks:v8.30.1"
         );
-        assert_eq!(image_ref(recipe, None), "ghcr.io/gitleaks/gitleaks");
+        assert_eq!(image_ref(recipe, None), "ghcr.io/gitleaks/gitleaks:latest");
     }
 
     /// @test The hash agrees with the published FNV-1a test vectors.

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::emit;
+use crate::emit::{self, shell_word};
 use crate::git;
 use crate::manifest::{HOOKS, Project};
 
@@ -23,11 +23,6 @@ const MARK: &str = "# Installed by toolkeeper.";
 /// worktree and a configured `core.hooksPath` are both honoured.
 fn hooks_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(root.join(git::line(root, &["rev-parse", "--git-path", "hooks"])?))
-}
-
-/// `text` as one word of a POSIX shell command.
-fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Whether the file at `path` is a hook script toolkeeper wrote.
@@ -99,7 +94,8 @@ fn body(project: &Project, manifest: &Path, root: &Path, image: bool) -> Result<
            exit 1\n\
          fi\n\
          index=${{GIT_INDEX_FILE:-.git/index}}\n\
-         export TOOLKEEPER_UID=\"$(id -u)\" TOOLKEEPER_GID=\"$(id -g)\"\n\
+         TOOLKEEPER_UID=$(id -u) TOOLKEEPER_GID=$(id -g)\n\
+         export TOOLKEEPER_UID TOOLKEEPER_GID\n\
          exec docker compose --progress quiet -f {} run --rm -T \\\n  \
            -e GIT_INDEX_FILE=\"${{index#\"$PWD\"/}}\" toolkeeper run {target}",
         shell_word(&compose.to_string_lossy())
@@ -133,8 +129,13 @@ pub fn install(
         }
         let script =
             format!("#!/bin/sh\n{MARK} Runs the `{tier}` tier{place}.\n{body} --hook {name}\n");
-        std::fs::write(&path, script).map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        // The script is written beside its place and moved there whole: a
+        // commit or another install that comes meanwhile reads the script
+        // that was there or this one, and never a part of either.
+        let new = dir.join(format!("{name}.{}", std::process::id()));
+        std::fs::write(&new, script)
+            .and_then(|()| std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)))
+            .and_then(|()| std::fs::rename(&new, &path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let _ = writeln!(report, "wrote {} (tier `{tier}`{place})", path.display());
     }

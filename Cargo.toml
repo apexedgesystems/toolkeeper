@@ -14,7 +14,7 @@ repository   = "https://github.com/apexedgesystems/toolkeeper"
 # Single source of truth for dependency versions.
 [workspace.dependencies]
 globset = { version = "0.4", default-features = false }
-rustix  = { version = "1", default-features = false, features = ["fs", "std"] }
+rustix  = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 serde   = { version = "1", features = ["derive"] }
 toml    = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 

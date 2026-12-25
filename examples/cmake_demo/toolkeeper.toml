@@ -25,3 +25,15 @@ tiers = ["pr"]
 [tool.unit-tests]
 run   = "ctest --test-dir {build_dir} --output-on-failure"
 tiers = ["pr", "nightly"]
+
+# A tool the build calls and no tier runs: CMake is handed its path.
+[tool.ccache]
+
+# A sanitizer build is one more command: its own build directory, the same
+# tests.
+[tool.asan]
+run = ["sh", "-c", """
+  cmake -S . -B build/asan -DTOOLKEEPER_SANITIZER=address,undefined &&
+  cmake --build build/asan &&
+  ctest --test-dir build/asan --output-on-failure"""]
+tiers = ["nightly"]

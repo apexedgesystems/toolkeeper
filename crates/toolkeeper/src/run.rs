@@ -2,15 +2,16 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, Read as _};
+use std::io::BufRead as _;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock, mpsc};
-use std::time::Instant;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::git;
-use crate::manifest::{OnFinding, Project, Recipe, Tool, globs};
+use crate::manifest::{OnFinding, Project, Recipe, Tool};
 use crate::report::{Entry, Report};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -24,20 +25,37 @@ const ALL: &[&str] = &[
     "--exclude-standard",
 ];
 
-/// The index entries a commit is about to record: added, copied, modified or
-/// renamed.
+/// The index entries a commit is about to record: added, copied, modified,
+/// renamed, or changed in type, as a link that became a file is.
 const STAGED: &[&str] = &[
     "diff",
     "--cached",
     "--name-only",
     "--relative",
     "-z",
-    "--diff-filter=ACMR",
+    "--diff-filter=ACMRT",
 ];
 
+/// The most staged files git is asked about by name.
+const NAMED_FILES: usize = 16;
+
+/// The most bytes of paths one batch holds: what `xargs` puts on a command
+/// line unless told otherwise, and below every system's limit.
+const BATCH_BYTES: usize = 128 * 1024;
+
 /// The most of a whole-project tool's output kept for the report and the
-/// summary, in bytes. What it prints beyond that still reaches the terminal.
+/// summary, in bytes. What it prints beyond that still reaches the terminal,
+/// and of each line there the end is kept, a byte, which the summary counts.
 const KEPT_BYTES: usize = 1024 * 1024;
+
+/// The time between two looks at whether a running tool has ended. It is how
+/// late a tool that left a process holding its output is seen to have ended;
+/// any other is seen at once, by its pipes.
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// How long output is still read after its tool has ended, while another
+/// process holds the pipe open.
+const GRACE: Duration = Duration::from_millis(500);
 
 /// The first failure to write output that is toolkeeper's own to deliver.
 static LOST: OnceLock<String> = OnceLock::new();
@@ -49,8 +67,8 @@ pub struct Ctx {
     pub root: PathBuf,
     pub build_dir: Option<PathBuf>,
     pub fix: bool,
-    /// Give tools only the files staged for commit.
-    pub staged: bool,
+    /// The files staged for commit, when tools are given only those.
+    pub staged: Option<Vec<String>>,
     /// Arguments added to the one selected tool, ahead of its file list.
     pub extra: Vec<String>,
     /// Keep what tools without a file list print, for a report. They still
@@ -60,7 +78,7 @@ pub struct Ctx {
 }
 
 /// What became of one tool in a run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Pass,
     Findings,
@@ -100,16 +118,11 @@ impl Slots {
     }
 }
 
-/// The project's files that tools may be given: inside the manifest's
-/// `include` when it has one, outside its `exclude`.
-pub struct Scope {
-    files: Vec<String>,
-}
-
-/// One tool's part of a run.
+/// What running one tool gave, before its `on_finding` says how findings
+/// count. The report's entry is made from it.
 struct Done {
     outcome: Outcome,
-    /// How many files the tool was given.
+    /// How many files the tool was given, or was run for.
     files: usize,
     secs: f64,
     /// What its failing batches printed.
@@ -137,20 +150,23 @@ fn pip_version(bin: &Path, package: &str) -> Option<String> {
         .ok()?;
     let mut python = line.strip_prefix("#!")?.split_whitespace();
     let name = package.split(['=', '{', '[']).next()?;
-    let out = Command::new(python.next()?)
-        .args(python)
-        .args([
-            "-c",
-            "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
-            name,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let query = output(
+        Command::new(python.next()?)
+            .args(python)
+            .args([
+                "-c",
+                "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
+                name,
+            ])
+            .stdin(Stdio::null()),
+    );
+    let out = query.ok().filter(|o| o.status.success())?;
     version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
 }
 
+/// The arguments of one invocation of `tool` over `files`: `template` with
+/// its placeholders filled in and the run's extra arguments added, ahead of
+/// the first file list or, without one, at the end.
 fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
     let build = ctx
         .build_dir
@@ -158,12 +174,12 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         .map(|p| p.to_string_lossy())
         .unwrap_or_default();
     let mut args = Vec::with_capacity(template.len() + ctx.extra.len() + files.len());
-    let mut extra = Some(&ctx.extra);
+    let mut extra = ctx.extra.as_slice();
     for a in template {
         if a == "{files}" {
             // Options go ahead of the paths: some tools stop reading them at
             // the first path.
-            args.extend(extra.take().into_iter().flatten().cloned());
+            args.extend_from_slice(std::mem::take(&mut extra));
             // A path is never read as an option: `-x` is passed as `./-x`.
             args.extend(files.iter().map(|f| {
                 if f.starts_with('-') {
@@ -180,37 +196,16 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
             );
         }
     }
-    args.extend(extra.take().into_iter().flatten().cloned());
+    args.extend_from_slice(extra);
     args
 }
 
-/// The usable binary for `tool`, or why it cannot be run here.
-fn usable(tool: &Tool, ctx: &Ctx) -> Result<PathBuf, String> {
-    let bin = tool
-        .locate(&ctx.root)
-        .ok_or_else(|| format!("`{}` is not installed, or not executable", tool.bin))?;
-    if let Some(wanted) = tool.version.as_deref() {
-        match tool.installed_version(&bin) {
-            Some(found) if version_ok(wanted, &found) => {}
-            Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
-            None => return Err("version unknown".to_owned()),
-        }
-    }
-    let db = ctx
-        .build_dir
-        .as_ref()
-        .map(|d| d.join("compile_commands.json"));
-    if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
-        return Err("needs compile_commands.json: pass --build-dir".to_owned());
-    }
-    Ok(bin)
-}
-
-/// Whether a tool that ran passed. A built-in check exits 0 or 1; any other
-/// end means it did not complete, which is an error of the run and not a
-/// finding, and its last line says why. Another program's exit codes are
-/// its own.
-fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<bool, String> {
+/// What a tool that was started came to. A built-in check exits 0 or 1; any
+/// other end means it did not complete, which is an error of the run and not
+/// a finding, and its last line says why. Another program's exit codes are
+/// its own, and one a signal ended, as the system does to a process out of
+/// memory, did not run to its end: it is unusable, whatever it had printed.
+fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, String> {
     if tool.recipe == Recipe::Builtin && !matches!(status.code(), Some(0 | 1)) {
         let said = String::from_utf8_lossy(said);
         let why = said.trim().lines().last().unwrap_or_default();
@@ -219,13 +214,93 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<bool, String> 
             why => why.to_owned(),
         });
     }
-    Ok(status.success())
+    Ok(match status.code() {
+        Some(0) => Outcome::Pass,
+        Some(_) => Outcome::Findings,
+        None => Outcome::Unusable(format!("ended by {status}")),
+    })
+}
+
+/// Wait for `child`, handing `take` what is written into each of `pipes`, by
+/// the pipe's place in the list, as it comes. The output ends where every
+/// pipe does, which is as a rule when the child ends. A process the child
+/// started and left holding a pipe open, a server in the background, does
+/// not keep the run waiting as reading to the pipe's end would: [`GRACE`]
+/// after the child is seen to have ended the rest is left unread. Until then
+/// it is read, since a process that passes the tool's output on, as `tee`
+/// does, may end a moment after the tool.
+///
+/// The wait is for the pipes, which say when there is something to read and
+/// when the last process holding them has gone. Only a child that has ended
+/// with its pipe still held says nothing there, so the child is asked each
+/// [`PAUSE`] as well, and before the pipes are read: what it wrote is then
+/// in them.
+fn attend(
+    child: &mut Child,
+    pipes: &[BorrowedFd],
+    mut take: impl FnMut(usize, &[u8]),
+) -> std::io::Result<ExitStatus> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut open: Vec<usize> = (0..pipes.len()).collect();
+    let mut ended = None;
+    while !open.is_empty() {
+        if ended.is_none() {
+            ended = child.try_wait()?.map(|status| (status, Instant::now()));
+        }
+        let wait = match ended.map(|(status, at)| (status, at.elapsed())) {
+            Some((status, since)) if since >= GRACE => return Ok(status),
+            Some((_, since)) => GRACE - since,
+            None => PAUSE,
+        };
+        let watch = |&i: &usize| PollFd::new(&pipes[i], PollFlags::IN);
+        let mut watched: Vec<PollFd> = open.iter().map(watch).collect();
+        match poll(&mut watched, Timespec::try_from(wait).ok().as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+        for (i, pipe) in open.clone().into_iter().zip(watched) {
+            // A pipe with something to say holds output or is at its end,
+            // so reading it does not wait.
+            if pipe.revents().is_empty() {
+                continue;
+            }
+            match rustix::io::read(pipes[i], &mut *buffer)? {
+                0 => open.retain(|&other| other != i),
+                n => take(i, &buffer[..n]),
+            }
+        }
+    }
+    match ended {
+        Some((status, _)) => Ok(status),
+        None => child.wait(),
+    }
+}
+
+/// Run `command` to its end with both its streams kept, as its own `output`
+/// does, read as [`attend`] reads them.
+fn output(command: &mut Command) -> std::io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take().expect("it was piped");
+    let err = child.stderr.take().expect("it was piped");
+    let mut said = [Vec::new(), Vec::new()];
+    let take = |i: usize, bytes: &[u8]| said[i].extend_from_slice(bytes);
+    let status = attend(&mut child, &[out.as_fd(), err.as_fd()], take)?;
+    let [stdout, stderr] = said;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Run `bin` over `files` in parallel batches, each process holding a slot.
-/// Returns whether all passed, and the failing batches' output in file order;
-/// an error when a batch could not be started or a built-in check did not
-/// complete. A serial tool is given every file in one invocation, and when
+/// Returns the worst of the batches' outcomes, and the failing batches'
+/// output in file order; an error when a batch could not be started or a
+/// built-in check did not complete. A serial tool is given every file in one invocation, and when
 /// they do not fit one command line the error is the system's.
 fn run_batches(
     bin: &Path,
@@ -234,59 +309,86 @@ fn run_batches(
     ctx: &Ctx,
     slots: &Slots,
     files: &[String],
-) -> Result<(bool, Vec<u8>), String> {
+) -> Result<(Outcome, Vec<u8>), String> {
     let batches: Vec<&[String]> = if tool.serial {
         vec![files]
     } else {
         // One batch per job: a tool's start-up, an interpreter's above all,
         // costs more than an uneven share of the files does.
         let size = files.len().div_ceil(ctx.jobs).clamp(4, 1000);
-        files.chunks(size).collect()
+        // A batch also ends before the path that would take it past what
+        // one command line is sure to hold.
+        let (mut count, mut bytes) = (0, 0);
+        let fits = |path: &String, next: &String| {
+            (count, bytes) = (count + 1, bytes + path.len() + 1);
+            let fits = count < size && bytes + next.len() < BATCH_BYTES;
+            if !fits {
+                (count, bytes) = (0, 0);
+            }
+            fits
+        };
+        files.chunk_by(fits).collect()
     };
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![None; batches.len()]);
-    std::thread::scope(|s| {
-        for _ in 0..ctx.jobs.min(batches.len()) {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(batch) = batches.get(i) else { break };
-                    let out = slots.hold(|| {
-                        Command::new(bin)
-                            .args(expand(template, tool, ctx, batch))
-                            .current_dir(&ctx.root)
-                            .stdin(Stdio::null())
-                            .output()
-                    });
-                    // A passing batch's output is dropped here: only a failing
-                    // one is shown.
-                    let cell = out
-                        .map_err(|e| format!("{}: {e}", bin.display()))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                return Ok((true, Vec::new()));
-                            }
-                            let said = [o.stdout, o.stderr].concat();
-                            Ok((passed(tool, o.status, &said)?, said))
-                        });
-                    results.lock().expect("no thread panics holding it")[i] = Some(cell);
-                }
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(batch) = batches.get(i) else { break };
+            let out = slots.hold(|| {
+                output(
+                    Command::new(bin)
+                        .args(expand(template, tool, ctx, batch))
+                        .current_dir(&ctx.root)
+                        .stdin(Stdio::null()),
+                )
             });
+            // A passing batch's output is dropped here: only a failing
+            // one is shown.
+            let cell = out
+                .map_err(|e| format!("{}: {e}", bin.display()))
+                .and_then(|o| {
+                    if o.status.success() {
+                        return Ok((Outcome::Pass, Vec::new()));
+                    }
+                    let mut said = o.stdout;
+                    said.extend_from_slice(&o.stderr);
+                    Ok((passed(tool, o.status, &said)?, said))
+                });
+            results.lock().expect("no thread panics holding it")[i] = Some(cell);
         }
+    };
+    // This thread takes batches beside the ones it starts, so every batch
+    // is run when the system grants fewer threads than asked, or none.
+    std::thread::scope(|s| {
+        for _ in 1..ctx.jobs.min(batches.len()) {
+            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                break;
+            }
+        }
+        work();
     });
 
-    let (mut clean, mut shown) = (true, Vec::new());
+    let (mut worst, mut shown) = (Outcome::Pass, Vec::new());
     for cell in results
         .into_inner()
         .expect("threads have joined")
         .into_iter()
         .flatten()
     {
-        let (ok, mut text) = cell?;
-        clean &= ok;
-        shown.append(&mut text);
+        let (outcome, mut text) = cell?;
+        // A batch that did not run to its end outranks one with findings.
+        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
+            worst = outcome;
+        }
+        // The first output is taken as it is and not copied.
+        if shown.is_empty() {
+            shown = text;
+        } else {
+            shown.append(&mut text);
+        }
     }
-    Ok((clean, shown))
+    Ok((worst, shown))
 }
 
 /// Run a tool that takes no file list, once, in the project root. Its output
@@ -299,7 +401,7 @@ fn run_whole(
     tool: &Tool,
     args: &[String],
     ctx: &Ctx,
-) -> Result<(bool, Vec<u8>), String> {
+) -> Result<(Outcome, Vec<u8>), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", bin.display());
     if !ctx.capture {
         let status = Command::new(bin)
@@ -310,7 +412,7 @@ fn run_whole(
             .map_err(failed)?;
         return Ok((passed(tool, status, &[])?, Vec::new()));
     }
-    let (mut pipe, writer) = std::io::pipe().map_err(failed)?;
+    let (pipe, writer) = std::io::pipe().map_err(failed)?;
     // The command holds copies of the pipe's writing end; it goes out of
     // scope once the child is started, so the pipe ends when the child does.
     let mut child = Command::new(bin)
@@ -321,21 +423,20 @@ fn run_whole(
         .stderr(writer)
         .spawn()
         .map_err(failed)?;
-    let mut kept = Vec::new();
+    let (mut kept, mut last) = (Vec::new(), b'\n');
     let mut terminal = std::io::stdout();
-    let mut buffer = [0u8; 8192];
-    let read = loop {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                deliver("standard output", &mut terminal, &buffer[..n]);
-                let room = KEPT_BYTES.saturating_sub(kept.len());
-                kept.extend_from_slice(&buffer[..n.min(room)]);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => break Err(e),
-        }
-    };
+    let read = attend(&mut child, &[pipe.as_fd()], |_, said| {
+        deliver("standard output", &mut terminal, said);
+        let room = KEPT_BYTES.saturating_sub(kept.len());
+        let (whole, ends) = said.split_at(said.len().min(room));
+        kept.extend_from_slice(whole);
+        kept.extend(ends.iter().filter(|&&byte| byte == b'\n'));
+        last = *said.last().unwrap_or(&last);
+    });
+    // A last line without its end, past what is kept, is a line too.
+    if kept.len() >= KEPT_BYTES && last != b'\n' {
+        kept.push(b'\n');
+    }
     // The child is waited for even when reading failed, with the pipe closed
     // so a child still writing ends: none outlives its check.
     drop(pipe);
@@ -345,7 +446,7 @@ fn run_whole(
 }
 
 /// Run one tool, or say why it was not run.
-fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done, String> {
+fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     let start = Instant::now();
     let done = |outcome, files, output| Done {
         outcome,
@@ -353,41 +454,47 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Result<Done
         secs: start.elapsed().as_secs_f64(),
         output,
     };
-    let template = match (ctx.fix, &tool.fix) {
-        (false, _) => &tool.check,
-        (true, Some(fix)) => fix,
-        (true, None) => return Ok(done(Outcome::Skipped("no fix mode"), 0, Vec::new())),
+    let template = match (ctx.fix, &tool.check, &tool.fix) {
+        (_, None, _) => return done(Outcome::Skipped("provided, not run"), 0, Vec::new()),
+        (false, Some(check), _) => check,
+        (true, _, Some(fix)) => fix,
+        (true, _, None) => return done(Outcome::Skipped("no fix mode"), 0, Vec::new()),
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
-        return Ok(done(Outcome::Unusable(why), 0, Vec::new()));
+        return done(Outcome::Unusable(why), 0, Vec::new());
     }
     // A tool with nothing to read is skipped before it is looked for: a
     // commit that touches none of its files does not pay for its start-up,
     // and does not need it installed.
-    let matched = scope.files_for(tool)?;
+    let matched = files_for(scope, tool);
     if !tool.files.is_empty() && matched.is_empty() {
-        return Ok(done(Outcome::Skipped("no matching files"), 0, Vec::new()));
+        return done(Outcome::Skipped("no matching files"), 0, Vec::new());
     }
     // Asking a tool its version starts a process too, so it takes a slot.
-    let bin = match slots.hold(|| usable(tool, ctx)) {
+    let bin = match slots.hold(|| usable(tool, &ctx.root, ctx.build_dir.as_deref())) {
         Ok(bin) => bin,
-        Err(why) => return Ok(done(Outcome::Unusable(why), 0, Vec::new())),
+        Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
     };
+    // With no build directory `{build_dir}` would expand to nothing, and
+    // `{build_dir}/x` to `/x`.
+    if ctx.build_dir.is_none() && template.iter().any(|a| a.contains("{build_dir}")) {
+        let why = "its command names {build_dir}: pass --build-dir".to_owned();
+        return done(Outcome::Unusable(why), 0, Vec::new());
+    }
     // A tool that takes no file list runs once with the terminal attached, so
     // a long project command shows its progress as it goes. Only a tool that
-    // ran to its end can have findings: one that could not be started, or a
-    // built-in check that did not complete, is unusable.
-    let ran = if tool.files.is_empty() {
-        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
-    } else {
+    // ran to its end can have findings: one that could not be started, one a
+    // signal ended, or a built-in check that did not complete, is unusable.
+    let ran = if batched(tool, ctx.fix) {
         run_batches(&bin, template, tool, ctx, slots, &matched)
+    } else {
+        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
     };
-    Ok(match ran {
-        Ok((true, output)) => done(Outcome::Pass, matched.len(), output),
-        Ok((false, output)) => done(Outcome::Findings, matched.len(), output),
+    match ran {
+        Ok((outcome, output)) => done(outcome, matched.len(), output),
         Err(why) => done(Outcome::Unusable(why), 0, Vec::new()),
-    })
+    }
 }
 
 /* ----------------------------- API ----------------------------- */
@@ -430,7 +537,7 @@ pub fn symlink_in(root: &Path, path: &Path) -> Option<PathBuf> {
     path.components().find_map(|part| {
         at.push(part);
         at.symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
+            .is_ok_and(|m| m.is_symlink())
             .then(|| at.clone())
     })
 }
@@ -466,7 +573,7 @@ pub fn regular(root: &Path, file: &str, real: &mut HashSet<String>) -> Result<bo
             continue;
         }
         match root.join(dir).symlink_metadata() {
-            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
+            Ok(meta) if meta.is_symlink() => return Ok(false),
             Ok(_) => _ = real.insert(dir.to_owned()),
             Err(_) => {}
         }
@@ -500,6 +607,28 @@ pub fn version_ok(wanted: &str, found: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// The usable binary for `tool`, or why it cannot be run here.
+pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let missing = |bin: &str| format!("`{bin}` is not installed, or not executable");
+    let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
+    if let Some(wanted) = tool.version.as_deref() {
+        match tool.installed_version(&bin) {
+            Some(found) if version_ok(wanted, &found) => {}
+            Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
+            None => return Err("version unknown".to_owned()),
+        }
+    }
+    let db = build_dir.map(|d| d.join("compile_commands.json"));
+    if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
+        return Err("needs compile_commands.json: pass --build-dir".to_owned());
+    }
+    // The tool was asked its version; what its own command begins with runs.
+    match &tool.wrapper {
+        Some(first) => which(first, root).ok_or_else(|| missing(first)),
+        None => Ok(bin),
+    }
+}
+
 impl Tool {
     /// The installed binary: `<bin>-<major>` when a version is wanted and such
     /// a binary exists, as distributions name side-by-side installs, else
@@ -529,61 +658,82 @@ impl Tool {
             Some(name) => bin.with_file_name(name),
             None => bin.to_path_buf(),
         };
-        let out = Command::new(reporter)
-            .args(&self.version_args)
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+        let query = output(
+            Command::new(reporter)
+                .args(&self.version_args)
+                .stdin(Stdio::null()),
+        );
+        let out = query.ok().filter(|o| o.status.success())?;
         let text = [out.stdout, out.stderr].concat();
         version_in(&String::from_utf8_lossy(&text)).map(str::to_owned)
     }
 }
 
-/// The staged files whose working copy differs from what is staged.
+/// The files staged for commit, in path order.
+pub fn staged(root: &Path) -> Result<Vec<String>, String> {
+    git::paths(root, STAGED)
+}
+
+/// The files of `staged` whose working copy differs from what is staged.
 ///
 /// The tools read the working copy, so for these files a check would judge
 /// content the commit does not record.
-pub fn partly_staged(root: &Path) -> Result<Vec<String>, String> {
-    let unstaged = git::paths(root, &["diff", "--name-only", "--relative", "-z"])?;
-    let mut both = git::paths(root, STAGED)?;
-    both.retain(|f| unstaged.binary_search(f).is_ok());
-    Ok(both)
+pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, String> {
+    // Given a few names, git looks at those working copies alone and not
+    // at every file of the project. Given many it is the slower way, each
+    // index entry being compared with each name, so none is given then.
+    let named: Vec<String> = match staged.len() {
+        0..=NAMED_FILES => staged.iter().map(|f| format!(":(literal){f}")).collect(),
+        _ => Vec::new(),
+    };
+    let mut diff = vec!["diff", "--name-only", "--relative", "-z", "--"];
+    diff.extend(named.iter().map(String::as_str));
+    let unstaged = git::paths(root, &diff)?;
+    let both = staged.iter().filter(|f| unstaged.binary_search(f).is_ok());
+    Ok(both.cloned().collect())
 }
 
-impl Scope {
-    /// The project's files under `root`, or only the staged ones, narrowed
-    /// by the manifest's `include` and `exclude`. Paths are relative to
-    /// `root`, so a manifest below the repository's top works.
-    pub fn of(project: &Project, root: &Path, staged: bool) -> Result<Self, String> {
-        let include = globs(&project.include)?;
-        let exclude = globs(&project.exclude)?;
-        // A symlink, or a file below one, is not given to a tool: a fixer
-        // would write through it, possibly outside the project.
-        // `check-symlinks` reads them from the index.
-        let (mut files, mut real) = (Vec::new(), HashSet::new());
-        for f in git::paths(root, if staged { STAGED } else { ALL })? {
-            if (project.include.is_empty() || include.is_match(&f))
-                && !exclude.is_match(&f)
-                && regular(root, &f, &mut real)?
-            {
-                files.push(f);
-            }
+/// The project's files that tools may be given: those under `root`, or only
+/// the `staged` ones, inside the manifest's `include` when it has one, outside
+/// its `exclude`. Paths are relative to `root`, so a manifest below the
+/// repository's top works.
+fn scope(
+    project: &Project,
+    root: &Path,
+    staged: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    // A symlink, or a file below one, is not given to a tool: a fixer
+    // would write through it, possibly outside the project.
+    // `check-symlinks` reads them from the index.
+    let (mut files, mut real) = (Vec::new(), HashSet::new());
+    let listed = match staged {
+        Some(staged) => staged,
+        None => git::paths(root, ALL)?,
+    };
+    for f in listed {
+        if (project.include.is_empty() || project.include.is_match(&f))
+            && !project.exclude.is_match(&f)
+            && regular(root, &f, &mut real)?
+        {
+            files.push(f);
         }
-        Ok(Self { files })
     }
+    Ok(files)
+}
 
-    /// The files `tool` is given, in path order.
-    pub fn files_for(&self, tool: &Tool) -> Result<Vec<String>, String> {
-        let want = globs(&tool.files)?;
-        let skip = globs(&tool.exclude)?;
-        Ok(self
-            .files
-            .iter()
-            .filter(|f| want.is_match(f) && !skip.is_match(f))
-            .cloned()
-            .collect())
-    }
+/// The files of `scope` that `tool` is given, in path order.
+fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
+    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
+    scope.iter().filter(given).cloned().collect()
+}
+
+/// Whether `tool` is given its files, in batches, when it checks or when it
+/// fixes: it has `files`, and that command holds `{files}`. Any other
+/// command runs once, for the whole project; `files` then say which files
+/// make it run.
+fn batched(tool: &Tool, fix: bool) -> bool {
+    let command = if fix { &tool.fix } else { &tool.check };
+    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
 }
 
 /// Run `tools` and print a summary. The report's code is the process exit
@@ -592,40 +742,41 @@ impl Scope {
 ///
 /// The tools that read files run at the same time when checking, sharing
 /// `ctx.jobs` processes, and one at a time when fixing, since two fixers may
-/// write the same file. Their output is shown in the order of their names. The tools
-/// without a file list then run one at a time with the terminal attached.
+/// write the same file. Their output is shown in the order of their names.
+/// The tools without a file list then run one at a time with the terminal
+/// attached.
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
     let (reading, whole): (Vec<usize>, Vec<usize>) =
-        (0..tools.len()).partition(|&i| !tools[i].files.is_empty());
-    let scope = if reading.is_empty() {
-        Scope { files: Vec::new() }
+        (0..tools.len()).partition(|&i| batched(tools[i], ctx.fix));
+    let scope = if tools.iter().all(|t| t.files.is_empty()) {
+        Vec::new()
     } else {
-        Scope::of(project, &ctx.root, ctx.staged)?
+        scope(project, &ctx.root, ctx.staged.clone())?
     };
     let slots = Slots::new(ctx.jobs);
 
-    let mut done: Vec<Option<Result<Done, String>>> = tools.iter().map(|_| None).collect();
+    let mut done: Vec<Option<Done>> = tools.iter().map(|_| None).collect();
     std::thread::scope(|s| {
-        let (tx, rx) = mpsc::channel();
-        for &i in &reading {
-            let (tx, scope, slots) = (tx.clone(), &scope, &slots);
-            let worker = s.spawn(move || {
-                let _ = tx.send((i, run_tool(tools[i], ctx, scope, slots)));
-            });
-            if ctx.fix {
-                let _ = worker.join();
-            }
-        }
-        drop(tx);
-        let mut shown = 0;
-        for (i, result) in rx {
-            done[i] = Some(result);
-            while let Some(Some(next)) = reading.get(shown).map(|&j| &done[j]) {
-                if let Ok(d) = next {
-                    deliver("standard output", std::io::stdout(), &d.output);
-                }
-                shown += 1;
+        let (scope, slots) = (&*scope, &slots);
+        // Fixing, a tool starts when the one before has ended. Waiting for
+        // the tools in their order shows their output in that order.
+        for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
+            let workers: Vec<_> = group
+                .iter()
+                .map(|&i| {
+                    let work = move || run_tool(tools[i], ctx, scope, slots);
+                    std::thread::Builder::new().spawn_scoped(s, work)
+                })
+                .collect();
+            for (&i, worker) in group.iter().zip(workers) {
+                // A tool the system grants no thread runs on this one.
+                let result = match worker {
+                    Ok(worker) => worker.join().expect("no tool's thread panics"),
+                    Err(_) => run_tool(tools[i], ctx, scope, slots),
+                };
+                deliver("standard output", std::io::stdout(), &result.output);
+                done[i] = Some(result);
             }
         }
     });
@@ -638,14 +789,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let mut table = String::new();
     let mut entries = Vec::with_capacity(tools.len());
     for (tool, d) in tools.iter().zip(done) {
-        // A tool that could not be started is a result like any other, so the
-        // rest of the run and its report still stand.
-        let d = d.expect("every tool was run").unwrap_or_else(|why| Done {
-            outcome: Outcome::Unusable(why),
-            files: 0,
-            secs: 0.0,
-            output: Vec::new(),
-        });
+        let d = d.expect("every tool was run");
         let (result, reason, label) = match &d.outcome {
             Outcome::Pass => ("pass", None, "pass".to_owned()),
             Outcome::Findings if tool.on_finding == OnFinding::Report => {
@@ -681,7 +825,10 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
             reason,
             files: d.files,
             secs: d.secs,
-            output: String::from_utf8_lossy(&d.output).into_owned(),
+            // Output that is text, as most is, is taken as it is and not
+            // copied.
+            output: String::from_utf8(d.output)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
         });
     }
     let secs = start.elapsed().as_secs_f64();
@@ -708,10 +855,11 @@ pub fn files(
     root: &Path,
     staged: bool,
 ) -> Result<String, String> {
-    let scope = Scope::of(project, root, staged)?;
+    let staged = staged.then(|| self::staged(root)).transpose()?;
+    let scope = scope(project, root, staged)?;
     let mut out = String::new();
     for tool in tools.iter().filter(|t| !t.files.is_empty()) {
-        for f in scope.files_for(tool)? {
+        for f in files_for(&scope, tool) {
             let _ = writeln!(out, "{}\t{f}", tool.name);
         }
     }
