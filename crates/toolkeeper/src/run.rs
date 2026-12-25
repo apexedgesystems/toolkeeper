@@ -67,7 +67,7 @@ pub struct Ctx {
 }
 
 /// What became of one tool in a run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Pass,
     Findings,
@@ -189,11 +189,12 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
     args
 }
 
-/// Whether a tool that ran passed. A built-in check exits 0 or 1; any other
-/// end means it did not complete, which is an error of the run and not a
-/// finding, and its last line says why. Another program's exit codes are
-/// its own.
-fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<bool, String> {
+/// What a tool that was started came to. A built-in check exits 0 or 1; any
+/// other end means it did not complete, which is an error of the run and not
+/// a finding, and its last line says why. Another program's exit codes are
+/// its own, and one a signal ended, as the system does to a process out of
+/// memory, did not run to its end: it is unusable, whatever it had printed.
+fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, String> {
     if tool.recipe == Recipe::Builtin && !matches!(status.code(), Some(0 | 1)) {
         let said = String::from_utf8_lossy(said);
         let why = said.trim().lines().last().unwrap_or_default();
@@ -202,13 +203,17 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<bool, String> 
             why => why.to_owned(),
         });
     }
-    Ok(status.success())
+    Ok(match status.code() {
+        Some(0) => Outcome::Pass,
+        Some(_) => Outcome::Findings,
+        None => Outcome::Unusable(format!("ended by {status}")),
+    })
 }
 
 /// Run `bin` over `files` in parallel batches, each process holding a slot.
-/// Returns whether all passed, and the failing batches' output in file order;
-/// an error when a batch could not be started or a built-in check did not
-/// complete. A serial tool is given every file in one invocation, and when
+/// Returns the worst of the batches' outcomes, and the failing batches'
+/// output in file order; an error when a batch could not be started or a
+/// built-in check did not complete. A serial tool is given every file in one invocation, and when
 /// they do not fit one command line the error is the system's.
 fn run_batches(
     bin: &Path,
@@ -217,7 +222,7 @@ fn run_batches(
     ctx: &Ctx,
     slots: &Slots,
     files: &[String],
-) -> Result<(bool, Vec<u8>), String> {
+) -> Result<(Outcome, Vec<u8>), String> {
     let batches: Vec<&[String]> = if tool.serial {
         vec![files]
     } else {
@@ -258,7 +263,7 @@ fn run_batches(
                         .map_err(|e| format!("{}: {e}", bin.display()))
                         .and_then(|o| {
                             if o.status.success() {
-                                return Ok((true, Vec::new()));
+                                return Ok((Outcome::Pass, Vec::new()));
                             }
                             let mut said = o.stdout;
                             said.extend_from_slice(&o.stderr);
@@ -270,15 +275,18 @@ fn run_batches(
         }
     });
 
-    let (mut clean, mut shown) = (true, Vec::new());
+    let (mut worst, mut shown) = (Outcome::Pass, Vec::new());
     for cell in results
         .into_inner()
         .expect("threads have joined")
         .into_iter()
         .flatten()
     {
-        let (ok, mut text) = cell?;
-        clean &= ok;
+        let (outcome, mut text) = cell?;
+        // A batch that did not run to its end outranks one with findings.
+        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
+            worst = outcome;
+        }
         // The first output is taken as it is and not copied.
         if shown.is_empty() {
             shown = text;
@@ -286,7 +294,7 @@ fn run_batches(
             shown.append(&mut text);
         }
     }
-    Ok((clean, shown))
+    Ok((worst, shown))
 }
 
 /// Run a tool that takes no file list, once, in the project root. Its output
@@ -299,7 +307,7 @@ fn run_whole(
     tool: &Tool,
     args: &[String],
     ctx: &Ctx,
-) -> Result<(bool, Vec<u8>), String> {
+) -> Result<(Outcome, Vec<u8>), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", bin.display());
     if !ctx.capture {
         let status = Command::new(bin)
@@ -377,16 +385,15 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     };
     // A tool that takes no file list runs once with the terminal attached, so
     // a long project command shows its progress as it goes. Only a tool that
-    // ran to its end can have findings: one that could not be started, or a
-    // built-in check that did not complete, is unusable.
+    // ran to its end can have findings: one that could not be started, one a
+    // signal ended, or a built-in check that did not complete, is unusable.
     let ran = if tool.files.is_empty() {
         run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
     } else {
         run_batches(&bin, template, tool, ctx, slots, &matched)
     };
     match ran {
-        Ok((true, output)) => done(Outcome::Pass, matched.len(), output),
-        Ok((false, output)) => done(Outcome::Findings, matched.len(), output),
+        Ok((outcome, output)) => done(outcome, matched.len(), output),
         Err(why) => done(Outcome::Unusable(why), 0, Vec::new()),
     }
 }

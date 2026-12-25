@@ -417,6 +417,22 @@ done
 rm -f r.json
 out=$("$TK" run --manifest m3.toml --tool nostart-whole --report r.json 2>&1)
 expect "nostart-whole: the same with its output captured for a report" 2 $? '"name": "nostart-whole", "result": "unusable"' "$(cat r.json)"
+# A tool a signal ends did not run to its end: unusable too, and what it had
+# printed is still shown.
+cat >m5.toml <<'T'
+[tool.killed-files]
+run        = ["sh", "-c", "echo before; kill -KILL $$", "sh", "{files}"]
+files      = ["*.txt"]
+on_finding = "report"
+
+[tool.killed-whole]
+run        = ["sh", "-c", "echo before; kill -KILL $$"]
+on_finding = "report"
+T
+for t in killed-files killed-whole; do
+	out=$("$TK" run --manifest m5.toml --tool $t 2>&1)
+	expect "$t: ended by a signal, unusable, exit 2" 2 $? "^before .*UNUSABLE: ended by signal: 9 " "$(printf '%s' "$out" | tr '\n' ' ')"
+done
 out=$("$TK" doctor --manifest m3.toml --tool denied-whole 2>&1)
 expect "doctor: a file whose execute bits are not the caller's is missing" 2 $? "MISSING" "$out"
 out=$("$TK" run --manifest m3.toml --tool unsought 2>&1)

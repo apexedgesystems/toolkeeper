@@ -372,13 +372,13 @@ are an error for it:
 
 Each tool of a run ends with one result:
 
-| Result     | When                                                                                                                                                                                                                   |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pass`     | The tool exited 0.                                                                                                                                                                                                     |
-| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                        |
-| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                            |
-| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                   |
-| `unusable` | It is not installed or not executable, could not be started, reports no version or another one, lacks its compile database, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
+| Result     | When                                                                                                                                                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pass`     | The tool exited 0.                                                                                                                                                                                                                            |
+| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                               |
+| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                   |
+| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                                          |
+| `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
 
 ### Reports
 

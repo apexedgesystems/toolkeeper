@@ -71,6 +71,9 @@ entry that begins with **Breaking:**.
 - `toolkeeper run`: a batch holds at most 128 KiB of paths, so a tool given
   many files with long paths is no longer unusable with the system's
   `Argument list too long`.
+- `toolkeeper run`: a tool that a signal ended, as the system does to a
+  process out of memory, is `unusable` and the run exits 2; it was counted
+  as findings, which `on_finding = "report"` let pass with exit 0.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build
