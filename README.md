@@ -337,7 +337,7 @@ bytes; the others look at what git records.
 
 | Check                     | Finding                                                               | Fix mode                          |
 | ------------------------- | --------------------------------------------------------------------- | --------------------------------- |
-| `trailing-whitespace`     | Spaces or tabs at the end of a line.                                  | Removes them.                     |
+| `trailing-whitespace`     | Spaces, tabs, vertical tabs or form feeds at the end of a line.       | Removes them.                     |
 | `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                             | The more frequent; `\n` on a tie. |
 | `check-added-large-files` | A file the index adds that is over 500 KB.                            | None.                             |
 | `check-merge-conflict`    | A conflict marker at the start of a line, during a merge or a rebase. | None.                             |
