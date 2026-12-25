@@ -1742,6 +1742,14 @@ toolkeeper_init(MANIFEST toolkeeper.toml PREFIX tk-)
 T
 out=$(cd "$W" && cmake -S repo -B repo/build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build repo/build --target tk-echo 2>&1)
 expect "init: a relative MANIFEST is taken from the directory of the call, and a target runs its tool" 0 $? "^args:0$" "$out"
+# A word that is no keyword, and a keyword with nothing after it, are the
+# caller's mistake, and no default is taken in their place.
+for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX'; do
+	sed -i "s/^toolkeeper_init(.*/toolkeeper_init($call)/" CMakeLists.txt
+	out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "init: \`$call\` is refused when configuring" 1 $? \
+		"toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+done
 
 # --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
 # A C project that includes the module is configured and built with the

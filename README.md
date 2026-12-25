@@ -478,7 +478,8 @@ toolkeeper_init()
 `check-<tool>`, `check-<tier>`, `check-all`, `check-fix` and
 `check-doctor`, each calling `toolkeeper` with the build directory, and
 re-runs the configure step when the manifest changes. `MANIFEST` defaults
-to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. The executable
+to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. Any other
+argument, and a keyword without its value, is refused. The executable
 is built by cargo into the project's build directory at configure time, or
 `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
