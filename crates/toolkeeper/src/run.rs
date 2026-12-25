@@ -260,7 +260,8 @@ fn run_batches(
                             if o.status.success() {
                                 return Ok((true, Vec::new()));
                             }
-                            let said = [o.stdout, o.stderr].concat();
+                            let mut said = o.stdout;
+                            said.extend_from_slice(&o.stderr);
                             Ok((passed(tool, o.status, &said)?, said))
                         });
                     results.lock().expect("no thread panics holding it")[i] = Some(cell);
@@ -278,7 +279,12 @@ fn run_batches(
     {
         let (ok, mut text) = cell?;
         clean &= ok;
-        shown.append(&mut text);
+        // The first output is taken as it is and not copied.
+        if shown.is_empty() {
+            shown = text;
+        } else {
+            shown.append(&mut text);
+        }
     }
     Ok((clean, shown))
 }
@@ -694,7 +700,10 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
             reason,
             files: d.files,
             secs: d.secs,
-            output: String::from_utf8_lossy(&d.output).into_owned(),
+            // Output that is text, as most is, is taken as it is and not
+            // copied.
+            output: String::from_utf8(d.output)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
         });
     }
     let secs = start.elapsed().as_secs_f64();
