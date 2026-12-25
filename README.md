@@ -242,8 +242,9 @@ The keys of a `[tool.<name>]` table:
 - A catalogue name that gives its own `run` runs as written: its `files`,
   `fix` and `needs` are the manifest's alone, and `config` reaches it as
   `{config}` only. The catalogue still says how the image installs the
-  tool and how its version is asked. The version is asked of the command's
-  first word: a command that begins with a shell names no `version`.
+  tool and how its version is asked. The version is asked of the tool's own
+  executable, which must be installed, and not of a program the command
+  begins with: `python3 -m black` is asked as `black`.
 - Tool and tier names become target names in CMake and make: letters,
   digits, `.`, `_`, `+` and `-`, at most 255 of them. `all`, `fix` and
   `doctor` are reserved, and a tool and a tier may not share a name.
@@ -391,8 +392,9 @@ are an error for it:
   `<name>`, as distributions name side-by-side installs (`clang-format-21`).
   The Rust toolchain's tools are the exception: `cargo` and `rustfmt` are
   looked up by those names alone. The one file found is asked its version,
-  or the `rustc` beside it is, and it is the file run. Whether it may be
-  executed is asked of the system.
+  or the `rustc` beside it is, and it is the file run, unless a catalogue
+  tool's own `run` begins with another program. Whether it may be executed
+  is asked of the system.
 
 Each tool of a run ends with one result:
 

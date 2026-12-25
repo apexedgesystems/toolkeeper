@@ -516,9 +516,8 @@ pub fn version_ok(wanted: &str, found: &str) -> bool {
 
 /// The usable binary for `tool`, or why it cannot be run here.
 pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let bin = tool
-        .locate(root)
-        .ok_or_else(|| format!("`{}` is not installed, or not executable", tool.bin))?;
+    let missing = |bin: &str| format!("`{bin}` is not installed, or not executable");
+    let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
     if let Some(wanted) = tool.version.as_deref() {
         match tool.installed_version(&bin) {
             Some(found) if version_ok(wanted, &found) => {}
@@ -530,7 +529,11 @@ pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<Path
     if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
         return Err("needs compile_commands.json: pass --build-dir".to_owned());
     }
-    Ok(bin)
+    // The tool was asked its version; what its own command begins with runs.
+    match &tool.wrapper {
+        Some(first) => which(first, root).ok_or_else(|| missing(first)),
+        None => Ok(bin),
+    }
 }
 
 impl Tool {

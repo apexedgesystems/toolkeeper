@@ -166,6 +166,9 @@ pub enum Recipe {
 pub struct Tool {
     pub name: String,
     pub bin: String,
+    /// The program a catalogue tool's own `run` begins with, when that is not
+    /// the tool: it is started, and `bin` is only asked the version.
+    pub wrapper: Option<String>,
     pub version: Option<String>,
     pub version_args: Vec<String>,
     /// The executable beside the tool that reports the version, for a tool
@@ -253,14 +256,8 @@ fn resolve(
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
     }
 
-    // The name the image installs a copied tool under. It is never the first
-    // word of a `run`: that may be a shell, which the image holds already.
-    let installed = entry.bin.clone().or(def.bin.take());
-    let (bin, mut check) = match entry.run.map(Cmd::into_args) {
-        Some(mut args) if !args.is_empty() => {
-            let bin = args.remove(0);
-            (entry.bin.unwrap_or(bin), Some(args))
-        }
+    let (first, mut check) = match entry.run.map(Cmd::into_args) {
+        Some(mut args) if !args.is_empty() => (Some(args.remove(0)), Some(args)),
         Some(_) => return Err(format!("tool `{name}`: `run` is empty")),
         None if custom => {
             return Err(format!(
@@ -268,8 +265,17 @@ fn resolve(
                 env!("CARGO_PKG_VERSION")
             ));
         }
-        None => (installed.clone().unwrap_or_else(|| name.clone()), def.check),
+        None => (None, def.check),
     };
+    // The tool's executable: what is asked the version, and the name the
+    // image installs a copied tool under. The manifest's `bin` names it, and
+    // else a project command's is its first word. A catalogue tool's never
+    // is: that may be a shell, which the image holds already and whose
+    // version is not the tool's, so it is kept apart as what starts the
+    // command.
+    let own = first.clone().filter(|_| custom).or(def.bin.take());
+    let bin = entry.bin.clone().or(own).unwrap_or_else(|| name.clone());
+    let wrapper = first.filter(|first| entry.bin.is_none() && *first != bin);
     // A catalogue entry without `check` is provided to the build. No run
     // calls it, so a tier that named it would check nothing.
     if check.is_none() && !entry.tiers.is_empty() {
@@ -313,7 +319,7 @@ fn resolve(
             .map(|(image, path)| Recipe::Copy {
                 image,
                 path,
-                bin: installed.unwrap_or_else(|| name.clone()),
+                bin: bin.clone(),
             })
             .or(def.apt.map(|package| Recipe::Apt { package, repo }))
             .or(def.pip.map(Recipe::Pip))
@@ -334,6 +340,7 @@ fn resolve(
 
     Ok(Tool {
         bin,
+        wrapper,
         version: entry.version,
         version_args: def
             .version_args

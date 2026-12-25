@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::manifest::{OnFinding, Project, Recipe, Tool};
-use crate::run::{usable, version_ok};
+use crate::run::{usable, version_ok, which};
 
 /* ----------------------------- Constants ----------------------------- */
 
@@ -406,7 +406,10 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
     let mut healthy = true;
     for t in tools {
         let wanted = t.version.as_deref();
-        let path = t.locate(root);
+        // Missing is the tool, or the program its own command begins with.
+        let starts = |w| which(w, root).is_some();
+        let starts = t.wrapper.as_deref().is_none_or(starts);
+        let path = t.locate(root).filter(|_| starts);
         // A project command with no wanted version has no version to report:
         // its first word is a shell or a build tool.
         let probed = wanted.is_some() || t.recipe != Recipe::Project;

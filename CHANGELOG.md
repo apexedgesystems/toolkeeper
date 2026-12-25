@@ -106,6 +106,11 @@ entry that begins with **Breaking:**.
 
 ### Fixed
 
+- **Breaking:** `toolkeeper doctor` and `run`: a catalogue tool with a
+  `run` of its own is asked its version through its own executable, not
+  through the first word of that command; a command that began with
+  `python3` or a shell gave that program's version, or none. Install the
+  tool's executable: without it the command no longer runs.
 - `apt.sh` leaves a tool's repository that the image names already as it
   is. It added the repository a second time under its own key, and apt
   then read no source at all: an image that installs its compiler from

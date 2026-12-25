@@ -231,6 +231,7 @@ mkdir bin
 starts="echo \"\${0##*/} \$*\" >>\"\$STARTS\""
 stand_in once.sh "" "$starts"
 stand_in bin/cargo "" "$starts"
+stand_in bin/taplo "taplo 0.10.0" "$starts"
 cat >trig.toml <<'T'
 [tool.once]
 run     = ["./once.sh", "whole"]
@@ -1362,16 +1363,35 @@ out=$("$TK" list --manifest bad.toml 2>&1)
 expect "given a run of its own, the same name is a check in a tier" 0 $? "^upx  *any  *fail  *catalogue  *g$" "$out"
 # A command of the manifest's own under a catalogue name runs as written:
 # no file list, config flag or fix arguments of the catalogue's reach it.
+# The tool is still what is asked its version, here a stand-in for it, and
+# not the shell its command begins with: one path holds the tool alone, one
+# the shell alone.
+stand_in pbin/taplo "taplo 0.10.0" "echo catalogue"
+mkdir shbin
+ln -s "$(command -v sh)" shbin/sh
 printf '[tool.taplo]\nrun = ["sh", "-c", "echo own $*", "sh"]\nconfig = "c.toml"\n' >own.toml
-out=$("$TK" run --manifest own.toml 2>&1)
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
 expect "a catalogue name with its own run takes nothing of how the catalogue runs it" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
 out=$("$TK" run --manifest own.toml --fix 2>&1)
 expect "and has no fix mode the manifest does not give" 0 $? '^taplo .*skipped: no fix mode$' "$out"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" doctor --manifest own.toml 2>&1)
+expect "doctor: its version is the tool's, and its path the tool's, not the shell's" 0 $? "^taplo  *wanted any  *found 0.10.0  *ok  *$PWD/pbin/taplo$" "$out"
+out=$(PATH="$PWD/shbin" "$TK" run --manifest own.toml 2>&1)
+expect "the tool missing where the shell is there: unusable, naming the tool" 2 $? "UNUSABLE: .taplo. is not installed, or not executable$" "$out"
+out=$(PATH="$PWD/pbin" "$TK" doctor --manifest own.toml 2>&1)
+expect "doctor: the shell missing where the tool is there: missing, as the run finds it" 2 $? "^taplo .* MISSING  *-$" "$out"
+printf 'version = "0.10"\n' >>own.toml
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
+expect "a wanted version is compared with the tool's, and the command runs" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
+sed -i 's/^version = .*/version = "0.9"/' own.toml
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
+expect "and another version than the tool's is unusable, naming the tool's" 2 $? "UNUSABLE: installed 0.10.0, wanted 0.9$" "$out"
+sed -i '/^version = /d' own.toml
 "$TK" image --manifest own.toml >/dev/null 2>&1
 expect "and the image holds the tool under its own name, not the shell's its command begins with" 0 $? \
 	'^COPY --from=tamasfe/taplo /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
-rm -r bad.toml pbin 'p;bin' out err r.json
+rm -r bad.toml pbin shbin 'p;bin' out err r.json
 
 # --- the lock file of image digests -------------------------------------------------
 # The registries are asked through docker. A stand-in records what it is asked
@@ -2013,7 +2033,11 @@ rm ran
 out=$("$TK" doctor --manifest bin.toml --tool deploy 2>&1)
 expect "doctor does not start a project command that wants no version" 1 "$(code test -e ran)" "^deploy  *wanted any  *found -  *ok " "$out"
 # A command of the manifest's own under the name of a catalogue tool that has
-# a config flag and needs the compile database, and under a serial one's.
+# a config flag and needs the compile database, and under a serial one's,
+# with a stand-in for each tool on the path.
+mkdir owned
+stand_in owned/clang-tidy "tool 1.0" "echo catalogue"
+cp owned/clang-tidy owned/mypy
 cat >own.toml <<'T'
 [tool.clang-tidy]
 run    = ["sh", "-c", "echo own $*", "sh"]
@@ -2023,10 +2047,10 @@ config = "c.yaml"
 run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
 files = ["*.py"]
 T
-out=$("$TK" run --manifest own.toml --tool clang-tidy 2>&1)
+out=$(PATH="$PWD/owned:$PATH" "$TK" run --manifest own.toml --tool clang-tidy 2>&1)
 expect "a catalogue name with its own run takes no config flag and no need of a compile database" 0 $? '^own$' "$out"
 for i in $(seq 9); do : >"$i.py"; done
-"$TK" run --manifest own.toml --tool mypy --jobs 4 >/dev/null 2>&1
+PATH="$PWD/owned:$PATH" "$TK" run --manifest own.toml --tool mypy --jobs 4 >/dev/null 2>&1
 expect "and is given its files in batches, though the catalogue's tool takes them in one invocation" 0 "$(code cmp <(sort calls) <(printf '1\n4\n4\n'))"
 
 # The built-in checks.
