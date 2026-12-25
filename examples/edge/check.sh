@@ -2160,5 +2160,24 @@ expect "cmake: a tool that needs the compile database brings a warning where the
 expect "cmake: a usable provided tool's path replaces an earlier value, an unusable one's is unset, and one the manifest does not name is left alone" 0 0 \
 	"^TOOLKEEPER_CCACHE_EXECUTABLE:[A-Z]*=/kept TOOLKEEPER_UPX_EXECUTABLE:FILEPATH=$PWD/pbin/upx \$" "$(grep '^TOOLKEEPER_[A-Z]*_EXECUTABLE' build/CMakeCache.txt | sort | tr '\n' ' ')"
 
+# The targets of that configure, the manifest changed after it, and a second
+# configure with another manifest and another prefix.
+out=$(cmake --build build --target check-where 2>&1)
+expect "cmake: a tool's target runs it with the build directory" 0 $? "^build=$PWD/build\$" "$out"
+out=$(cmake --build build --target check-g 2>&1)
+expect "cmake: a tier's target runs the tier" 0 $? '^1 0$' "$(printf '%s\n' "$out" | grep -c '^where .*pass') $(printf '%s\n' "$out" | grep -c '^needy ')"
+printf 'bad   \n' >b.txt
+cmake --build build --target check-fix >/dev/null 2>&1
+expect "cmake: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
+printf '[tool.later]\nrun = "true"\n' >>toolkeeper.toml
+PATH="$PWD/pbin:$PATH" cmake --build build --target check-where >/dev/null 2>&1
+out=$(cmake --build build --target check-later 2>&1)
+expect "cmake: a changed manifest configures again at the next build, which then has the new tool's target" 0 $? "^later .*pass" "$out"
+mkdir cfg
+printf '[tool.elsewhere]\nrun = ["sh", "-c", "echo build={build_dir}"]\n' >cfg/other.toml
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init(MANIFEST "%s/cfg/other.toml" PREFIX lint-)\n' "$EXAMPLES" "$PWD" >CMakeLists.txt
+out=$(cmake -S . -B build2 -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build build2 --target lint-elsewhere 2>&1)
+expect "cmake: toolkeeper_init takes another manifest and another prefix" 0 $? "^build=$PWD/build2\$" "$out"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
