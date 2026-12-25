@@ -134,6 +134,11 @@ bad_manifest "with, on a tool that is neither pip nor node" "tool .cppcheck.: .w
 for bad in 'v21' '21.' '24.8.0; echo x' "21\$(id)" '3.12.0 /etc /x' '1.89\nUSER root' ''; do
 	bad_manifest "the version \`$bad\` is refused" "tool .shfmt.: .version. is numbers between dots" "$(printf '[tool.shfmt]\nversion = "%s"' "$bad")"
 done
+# A package beside a tool is one quoted word of the image's install command,
+# which no quoting keeps on its line or keeps from being an option.
+for bad in '' '-r/etc/hosts' '--index-url=http://mirror.example' 'plugin\nUSER root' 'plug\tin'; do
+	bad_manifest "the with package \`$bad\` is refused" "tool .flake8.: a .with. package is not empty, does not begin with .-. and holds no control character" "$(printf '[tool.flake8]\nwith = ["%s"]' "$bad")"
+done
 rm -f bad.toml
 out=$("$TK" nosuch 2>&1)
 expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"

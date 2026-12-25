@@ -220,6 +220,18 @@ fn validate(name: &str, entry: &ToolEntry) -> Result<(), String> {
             "tool `{name}`: `version` is numbers between dots, such as 21 or 3.12.0"
         ));
     }
+    // A package beside the tool is one quoted word of the image's install
+    // command. Quoted it may hold a space or a comparison; no quoting keeps
+    // a line break on one Dockerfile line, or a leading `-` from being the
+    // installer's option.
+    let package =
+        |p: &String| !(p.is_empty() || p.starts_with('-') || p.contains(char::is_control));
+    if !entry.with.iter().all(package) {
+        return Err(format!(
+            "tool `{name}`: a `with` package is not empty, does not begin with `-` and holds no \
+             control character"
+        ));
+    }
     Ok(())
 }
 

@@ -47,6 +47,11 @@ entry that begins with **Breaking:**.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.
+- **Breaking:** a `with` package that is empty, begins with `-` or holds a
+  control character is refused when the manifest is read; `toolkeeper image`
+  wrote it into the install command, where a line break added a Dockerfile
+  instruction and a leading `-` was the installer's option. Name packages
+  only.
 - **Breaking:** a tool's `version` that is not numbers between dots, such
   as `v21`, is refused when the manifest is read; no installed tool matched
   one, and the image's install commands took it as written. Give the number
