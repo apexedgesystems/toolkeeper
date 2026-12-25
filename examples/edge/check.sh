@@ -2179,5 +2179,41 @@ printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\ninclude
 out=$(cmake -S . -B build2 -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build build2 --target lint-elsewhere 2>&1)
 expect "cmake: toolkeeper_init takes another manifest and another prefix" 0 $? "^build=$PWD/build2\$" "$out"
 
+# What the image installs, for the catalogue's tools no row above names: two
+# from LLVM's repository at one version, two from one Python package and two
+# from another, a version of two parts, a node tool with a package beside it
+# and three copied from their images.
+fresh
+{
+	printf '[image]\nname = "edge-tools"\nnode = "20-bookworm-slim"\n'
+	printf '[tool.%s]\nversion = "%s"\n' clang-format 21 clang-tidy 21 cmake-format 0.6.13 cmake-lint 0.6.13 isort 5.13 mypy 1.11.2 \
+		check-json 5.0.0 check-yaml 5.0.0 shellcheck 0.10.0 hadolint 2.14.0 gitleaks 8.30.1 markdownlint 0.42.0
+	printf 'with = ["markdownlint-rule-x@1.0.0"]\n'
+} >toolkeeper.toml
+out=$("$TK" image --check 2>&1)
+expect "image --check with no generated file: exit 1, each file named and none written" 1 $? '^2 0$' \
+	"$(printf '%s\n' "$out" | grep -c 'is missing or stale') $(find . -name '*toolkeeper.Dockerfile' -o -name 'docker-compose.*' | wc -l)"
+"$TK" image >/dev/null
+tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile >recipe
+while IFS='|' read -r what text; do
+	expect "the image installs $what" 0 "$(code grep -F -q -e "$text" recipe)"
+done <<'T'
+clang-tidy from LLVM's repository| clang-format-21 clang-tidy-21 rm
+cmake-format and cmake-lint as one package| cmakelang[YAML]==0.6.13 isort
+isort, a version of two parts widened for pip| isort==5.13.* mypy
+mypy| mypy==1.11.2 pre-commit-hooks
+the syntax checks as one package| pre-commit-hooks==5.0.0 COPY
+markdownlint on the node image the manifest names|FROM node:20-bookworm-slim AS node RUN npm install
+markdownlint with the package beside it| markdownlint-cli@0.42.0 markdownlint-rule-x@1.0.0 &&
+shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
+hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
+gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
+T
+expect "two tools from one repository at one version add it once" 0 0 '^1$' "$(grep -c 'sources.list.d/toolkeeper-' toolkeeper.Dockerfile)"
+expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$' \
+	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(grep -o python3-venv recipe | wc -l)"
+expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"
+expect "the README's path line for an image that copies the tools is the tools image's own" 0 "$(code grep -F -x -q -e "$(grep '^ENV PATH=' toolkeeper.Dockerfile)" "$README")"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
