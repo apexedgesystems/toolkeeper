@@ -773,6 +773,26 @@ The [examples](#examples) show a job.
 - No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and
   leaves the tools it started running; an interrupt from the terminal
   reaches them all.
+- A tool that leaves a process holding its output open, such as a server
+  it started in the background, keeps the run waiting until that process
+  ends: a tool with file globs always, any tool under `--report` or
+  `--summary`.
+- The installed version is the first number with a dot in what the tool
+  prints when asked, a leading `v` aside. A banner that names another such
+  number first is read wrong; a version of one number (`7`), one joined to
+  a word (`go1.22.2`) and one inside colour codes are not read, and the
+  tool is unusable.
+- `--fix` is one pass: each fixer runs once, in the order of the names, on
+  the files listed before the first ran. Where one fixer undoes another's
+  work the check afterwards still fails.
+- The summary holds a failing tool's output as the tool wrote it, colour
+  codes included.
+- A manifest that is a symlink is read where it leads: the default root is
+  the directory of the file it names, not of the link. `--root` names
+  another.
+- A project whose own path is not UTF-8 runs, with the odd bytes replaced
+  wherever the path is written: `{root}`, the report and the CMake fragment
+  then name a directory that is not there, and `install-hooks` stops.
 - `check-symlinks` puts each link to the system once. Linux 6.8 has been
   seen to refuse, now and then, a path through more than 20 links that it
   otherwise follows. The check is then unusable for that run, not a
