@@ -152,7 +152,8 @@ started in. Paths in the manifest, such as a `run` of `./check.sh` or a
 
 `--tier` and `--tool` together select the tools that are in both. An option
 is refused with a command whose result it does not change: `run --check`
-and `image --tool x` are errors.
+and `image --tool x` are errors. So is any option but `--tool` given twice:
+two tiers are two runs.
 
 ---
 

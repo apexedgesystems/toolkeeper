@@ -1058,6 +1058,20 @@ out=$("$TK" run --manifest mend.toml 2>&1)
 expect "and the check of that tool, which does not, runs" 0 $? "pass" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --nosuch 2>&1)
 expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." "$out"
+# A second value would replace the first: of two tiers the failing one would
+# not run, and the passing one would be the whole result.
+out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool may be$" "$out"
+for o in --manifest --root --build-dir --hook --jobs --report --summary; do
+	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
+	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
+done
+out=$("$TK" make --manifest m4.toml --prefix a- --prefix b- 2>&1)
+expect "--prefix twice is refused" 2 $? "^toolkeeper: --prefix is given twice" "$out"
+out=$("$TK" run --manifest m4.toml --fix --tool local --fix 2>&1)
+expect "an option that takes no value too" 2 $? "^toolkeeper: --fix is given twice" "$out"
+out=$("$TK" list --manifest m4.toml --tool local --tool db 2>&1)
+expect "--tool twice selects both" 0 $? "^db .*local " "$(printf '%s' "$out" | tr '\n' ' ')"
 
 # --- processes at once, and a serial tool ---------------------------------------
 fresh

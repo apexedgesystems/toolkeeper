@@ -129,6 +129,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     if !COMMANDS.contains(&o.command.as_str()) {
         return Err(format!("unknown command `{}`", o.command));
     }
+    // Every option but `--tool` is given once. A second value would replace
+    // the first without a word, and a run asked for two tiers would check one.
+    let mut given = Vec::new();
     while let Some(flag) = args.next() {
         let commands = commands_of(&flag);
         if !commands.is_empty() && !commands.contains(&o.command.as_str()) {
@@ -137,6 +140,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         if flag == "--" {
             o.extra = args.collect();
             break;
+        }
+        if flag != "--tool" {
+            if given.contains(&flag) {
+                return Err(format!("{flag} is given twice; only --tool may be"));
+            }
+            given.push(flag.clone());
         }
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {

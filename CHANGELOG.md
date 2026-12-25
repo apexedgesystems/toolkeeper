@@ -54,6 +54,9 @@ entry that begins with **Breaking:**.
 - **Breaking:** `toolkeeper_init()` refuses an argument it does not know
   and a `MANIFEST` or `PREFIX` without a value; it configured with the
   default in their place. Correct the call.
+- **Breaking:** an option given twice is refused, `--tool` aside; the first
+  value was dropped without a message, so `run --tier a --tier b` ran tier
+  `b` alone and passed. Give each option once, and run once for each tier.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.
