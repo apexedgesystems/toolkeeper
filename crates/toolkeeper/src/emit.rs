@@ -67,8 +67,8 @@ fn package(recipe: &str, version: Option<&str>) -> String {
                 .replace("{given}", v)
         }
         None => recipe
-            .find(['{'])
-            .map_or(recipe, |i| recipe[..i].trim_end_matches(['-', '=', '@']))
+            .split_once('{')
+            .map_or(recipe, |(head, _)| head.trim_end_matches(['-', '=', '@']))
             .to_owned(),
     }
 }
