@@ -1324,6 +1324,28 @@ expect "and the image takes the toolchain alone, with no rustup beside it" 0 $? 
 sed -i 's/^version = "1.89"$/version = "1.88"/; t done; b; :done; n; b done' toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "two Rust tools that name different toolchains are refused" 2 $? "the Rust toolchain tools name different versions" "$out"
+# A widened version and an extra in brackets are patterns to a shell. Each
+# install command is run by one, with stand-ins that record their arguments,
+# in a directory that holds a file each pattern would match.
+printf '[tool.black]\nversion = "24"\nwith = ["black[d]"]\n[tool.ccache]\nversion = "4.9"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+mkdir -p "$W/stub/python/bin" "$W/stub/here"
+stand_in "$W/stub/python3" "" true
+stand_in "$W/stub/python/bin/pip" "" "$record_args"
+stand_in "$W/stub/apt-get" "" "printf '%s\n' \"\$@\" >>\"\$ARGS\""
+touch "$W/stub/here/black==24.x" "$W/stub/here/blackd" "$W/stub/here/ccache=4.9z"
+sed -n '/^RUN python3 -m venv /,/[^\\]$/p' toolkeeper.Dockerfile | sed -e 's/^RUN //' -e "s|/opt/toolkeeper|$W/stub|g" >"$W/stub/pip.sh"
+(cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/pip.sh")
+expect "a widened version and an extra in brackets reach pip as written, beside files the shell would match them to" 0 "$(
+	code cmp "$W/args" <(printf '%s\n' install --no-cache-dir 'black==24.*' 'black[d]')
+)"
+rm "$W/args"
+sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}" toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
+(cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/apt.sh")
+expect "and a package version that ends in a star reaches apt as written" 0 "$(
+	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends ca-certificates 'ccache=4.9*' git python3-venv)
+)"
+rm -r "$W/stub" "$W/args"
 # A node tool brings the library the copied node binary loads, and
 # [image] packages names what the project's own commands call.
 fresh
@@ -1487,7 +1509,7 @@ out=$("$TK" make 2>&1)
 expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix check-doctor check-g check-quick$' "$out"
 "$TK" image >/dev/null 2>&1
 expect "the image installs each provided tool, asking apt for the wanted version" 0 $? \
-	" ca-certificates ccache doxygen=1.9\* git upx-ucl=4.2\* " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+	" ca-certificates ccache 'doxygen=1.9\*' git 'upx-ucl=4.2\*' " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
 printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
 out=$("$TK" cmake --manifest bad.toml 2>&1)
@@ -2417,8 +2439,8 @@ while IFS='|' read -r what text; do
 	expect "the image installs $what" 0 "$(code grep -F -q -e "$text" recipe)"
 done <<'T'
 clang-tidy from LLVM's repository| clang-format-21 clang-tidy-21 rm
-cmake-format and cmake-lint as one package| cmakelang[YAML]==0.6.13 isort
-isort, a version of two parts widened for pip| isort==5.13.* mypy
+cmake-format and cmake-lint as one package| 'cmakelang[YAML]==0.6.13' 'isort
+isort, a version of two parts widened for pip| 'isort==5.13.*' mypy
 mypy| mypy==1.11.2 pre-commit-hooks
 the syntax checks as one package| pre-commit-hooks==5.0.0 COPY
 markdownlint on the node image the manifest names|FROM node:20-bookworm-slim AS node RUN npm install

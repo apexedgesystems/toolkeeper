@@ -204,9 +204,10 @@ entry that begins with **Breaking:**.
   command before it reads the manifest; it reported a missing manifest, or
   an option that does not apply, instead.
 - `toolkeeper image`: a `with` package or a version that holds more than a
-  plain name, such as `setuptools<81`, is one quoted word of the install
-  command; unquoted, the shell read `<81` as a file to open and the build
-  failed.
+  plain name, such as `setuptools<81`, `black[d]` or `black==24.*`, is one
+  quoted word of the install command; unquoted, the shell read `<81` as a
+  file to open and the build failed, and gave the installer the name of a
+  file that `24.*` matched. Run `toolkeeper image` again.
 - `toolkeeper run --summary`: a line of a failing tool's output is cut at
   6.4 KiB, so one long line no longer makes a summary of megabytes.
 - A tool name the catalogue does not hold is reported with the version of

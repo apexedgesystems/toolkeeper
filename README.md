@@ -623,6 +623,9 @@ project commits both and uses them the same way on a workstation and in CI.
   version from the official rust image, about 600 MB, and not rustup.
   Called directly its tools read no `rust-toolchain.toml`, and no run
   fetches a toolchain or a component.
+- A package is one word of its install command, quoted where a shell
+  reads more than a name, so a `with` package such as `setuptools<81` or
+  `black[d]` reaches its installer as written.
 - All of that is under `/opt/toolkeeper`: `bin` holds toolkeeper and the
   executables copied from other images, and `python`, `node` and `rust`
   each have a `bin` of their own. The path names the four in one line,
