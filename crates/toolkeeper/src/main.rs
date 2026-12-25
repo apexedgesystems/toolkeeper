@@ -426,7 +426,7 @@ fn run_tools(
 /// started in, once, here; the commands then use them as given. Paths in the
 /// manifest are taken from the project root.
 fn dispatch(mut o: Opts) -> Result<u8, String> {
-    let absolute = |p: &PathBuf| {
+    let canonical = |p: &PathBuf| {
         p.canonicalize()
             .map_err(|e| format!("{}: {e}", p.display()))
     };
@@ -435,10 +435,10 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
         .map(std::path::absolute)
         .transpose()
         .map_err(|e| format!("--build-dir: {e}"))?;
-    let manifest = absolute(&o.manifest)?;
+    let manifest = canonical(&o.manifest)?;
     let project = Project::load(&manifest)?;
     let root = match &o.root {
-        Some(r) => absolute(r)?,
+        Some(r) => canonical(r)?,
         None => manifest
             .parent()
             .expect("a file that was read has a parent")
