@@ -319,6 +319,7 @@ printf '\n[image]\ndir = "ci/img"\n' >>toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "[image] dir places the two files" 0 "$(code ls ci/img/toolkeeper.Dockerfile ci/img/docker-compose.toolkeeper.yml)"
 expect "and the compose file mounts the project root from there" 0 0 '^      - ../..:/work$' "$(cat ci/img/docker-compose.toolkeeper.yml)"
+expect "and names its compose project, so one of the project's own beside it is another" 0 0 '^name: toolkeeper$' "$(cat ci/img/docker-compose.toolkeeper.yml)"
 out=$("$TK" image --check 2>&1)
 expect "image --check reads the same directory with no option" 0 $?
 printf '# edited\n' >>ci/img/toolkeeper.Dockerfile

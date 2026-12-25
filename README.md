@@ -610,6 +610,9 @@ project commits both and uses them the same way on a workstation and in CI.
   Dockerfile's last instruction is `USER 1000:1000`, an ordinary user by
   number, which the service's user replaces; an image built `FROM` the
   tools image writes `USER root` before it installs anything.
+- The compose file names its project `toolkeeper`. Without a name docker
+  takes the directory's, and counts the containers of a compose file of
+  the project's own in that directory as this one's orphans.
 - `toolkeeper image --lock` also writes a lock file beside the manifest,
   under the manifest's name with the extension `lock` (`toolkeeper.lock`):
   a line per image the Dockerfile names, with the digest its registry gives
