@@ -382,8 +382,7 @@ pub fn list(tools: &[&Tool]) -> String {
             (_, OnFinding::Report, Recipe::Project) => ("report", "custom"),
             (_, OnFinding::Report, _) => ("report", "catalogue"),
         };
-        let _ = writeln!(
-            out,
+        let row = format!(
             "{:<width$}  {:<8}  {:<6}  {:<9}  {}",
             t.name,
             t.version.as_deref().unwrap_or("any"),
@@ -391,6 +390,9 @@ pub fn list(tools: &[&Tool]) -> String {
             kind,
             t.tiers.join(" ")
         );
+        // A tool in no tier ends its row at the kind, not at the padding.
+        out.push_str(row.trim_end());
+        out.push('\n');
     }
     out
 }

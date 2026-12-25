@@ -1209,7 +1209,7 @@ cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$("$TK" list --manifest "$EXAMPLES/cmake_demo/toolkeeper.toml" 2>&1)
 expect "the CMake example's manifest lists its tools" 0 $? "^unit-tests .* custom " "$out"
-expect "and the tool its build calls" 0 0 "^ccache .* provided " "$out"
+expect "and the tool its build calls" 0 0 "^ccache .* provided$" "$out"
 
 # --- tools the build calls and no tier runs -----------------------------------------
 # A catalogue tool without a check is provided: installed, located and
@@ -1238,7 +1238,7 @@ stand_in pbin/upx "pathtool 4.2.2" "echo ran 4.2.2"
 stand_in pbin/doxygen "pathtool 1.10.0" "echo ran 1.10.0"
 cp pbin/upx 'p;bin/'
 out=$("$TK" list 2>&1)
-expect "list shows a provided tool as provided, with no finding policy and no tier" 0 $? "^upx  *4.2  *-  *provided *$" "$out"
+expect "list shows a provided tool as provided, with no finding policy and no tier, and ends its row there" 0 $? "^upx  *4.2  *-  *provided$" "$out"
 out=$(PATH="$PWD/pbin" "$TK" doctor --tool upx --tool ccache --tool doxygen 2>&1)
 expect "doctor reports each provided tool: missing, at another version, and found" 2 $? \
 	"^ccache .* MISSING .*doxygen .*found 1.10.0 .*WRONG VERSION .*upx .*wanted 4.2 .*found 4.2.2 .* ok  *$PWD/pbin/upx$" "$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ $//')"
