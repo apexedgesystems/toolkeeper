@@ -78,6 +78,16 @@ bad_manifest() { # <label> <reason pattern> <manifest text>: the manifest is ref
 	out=$("$TK" list --manifest bad.toml 2>&1)
 	expect "$1" 2 $? "$2" "$out"
 }
+# A stand-in for a program: an executable that prints <version line> when
+# asked its version and, called any other way, runs <command> in a shell.
+stand_in() { # <file> <version line> <command>
+	cat >"$1" <<S
+#!/bin/sh
+[ "\$1" = --version ] && echo "$2" && exit
+$3
+S
+	chmod +x "$1"
+}
 
 # --- extra arguments ---------------------------------------------------------
 fresh
@@ -683,46 +693,34 @@ out=$(cd "$W" && "$TK" run --manifest repo/m4.toml --tool local 2>&1)
 expect "a project command ./x is found from the project root" 0 $? "pass" "$out"
 # One name, two files: version 1.0 where toolkeeper is started, 2.0 in the
 # project root, where the tool runs.
-tool() { # <version> <file>
-	cat >"$2" <<S
-#!/bin/sh
-[ "\$1" = --version ] && echo "pathtool $1" && exit 0
-echo "ran $1"
-S
-	chmod +x "$2"
-}
 printf '[tiers]\ng = "x"\n[tool.pathtool]\nrun = "pathtool"\nversion = "1.0"\ntiers = ["g"]\n' >m9.toml
 mkdir bin "$W/from" "$W/from/bin"
-tool 2.0 bin/pathtool
-tool 2.0 pathtool
-tool 1.0 "$W/from/bin/pathtool"
-tool 1.0 "$W/from/pathtool"
+stand_in bin/pathtool "pathtool 2.0" "echo ran 2.0"
+stand_in pathtool "pathtool 2.0" "echo ran 2.0"
+stand_in "$W/from/bin/pathtool" "pathtool 1.0" "echo ran 1.0"
+stand_in "$W/from/pathtool" "pathtool 1.0" "echo ran 1.0"
 out=$(cd "$W/from" && PATH="bin:$PATH" "$TK" run --manifest "$W/repo/m9.toml" --tool pathtool 2>&1)
 expect "a relative PATH entry: the file whose version was asked is the file run" 0 $? "^ran 1.0$" "$out"
 out=$(cd "$W/from" && PATH=":$PATH" "$TK" run --manifest "$W/repo/m9.toml" --tool pathtool 2>&1)
 expect "and the same for an empty one" 0 $? "^ran 1.0$" "$out"
 rm -r "$W/from"
 # Side-by-side installs: <name>-<major> is taken before <name>.
-tool 1.0 bin/pathtool-1
+stand_in bin/pathtool-1 "pathtool 1.0" "echo ran 1.0"
 out=$(PATH="$PWD/bin:$PATH" "$TK" run --manifest m9.toml --tool pathtool 2>&1)
 expect "a binary named for the wanted major version is the one run" 0 $? "^ran 1.0$" "$out"
 # The Rust toolchain's tools have no such name: the first cargo and rustfmt
 # on the path run, and the rustc beside each gives the version, whatever a
 # later directory holds under a suffixed name.
 mkdir first later
-rust() { # <directory> <name> <rustc version>: a stand-in that records its call
-	printf '#!/bin/sh\necho "%s/%s $*" >>"%s/sel"\n' "$1" "$2" "$PWD" >"$1/$2"
-	printf '#!/bin/sh\necho "rustc %s"\n' "$3" >"$1/rustc"
-	chmod +x "$1/$2" "$1/rustc"
-}
+for at in first/cargo first/rustfmt later/cargo-1 later/rustfmt-1; do
+	stand_in "$at" "" "echo \"$at \$*\" >>sel"
+done
+stand_in first/rustc "rustc 1.89.0" :
 printf '[tool.cargo-fmt]\nversion = "1.89"\n[tool.rustfmt]\nversion = "1.89"\n' >m10.toml
 printf 'fn main() {}\n' >sel.rs
 git add sel.rs
 for sibling in 1.88.0 1.89.0; do
-	rust first cargo 1.89.0
-	rust first rustfmt 1.89.0
-	rust later cargo-1 "$sibling"
-	rust later rustfmt-1 "$sibling"
+	stand_in later/rustc "rustc $sibling" :
 	rm -f sel
 	PATH="$PWD/first:$PWD/later:$PATH" "$TK" run --manifest m10.toml >/dev/null 2>&1
 	expect "the first cargo and rustfmt on the path run, not a later cargo-1 or rustfmt-1 beside rustc $sibling" 0 $? \
@@ -1068,8 +1066,8 @@ version = "4.2"
 version = "1.9"
 T
 mkdir pbin 'p;bin'
-tool 4.2.2 pbin/upx
-tool 1.10.0 pbin/doxygen
+stand_in pbin/upx "pathtool 4.2.2" "echo ran 4.2.2"
+stand_in pbin/doxygen "pathtool 1.10.0" "echo ran 1.10.0"
 cp pbin/upx 'p;bin/'
 out=$("$TK" list 2>&1)
 expect "list shows a provided tool as provided, with no finding policy and no tier" 0 $? "^upx  *4.2  *-  *provided *$" "$out"
@@ -1210,19 +1208,12 @@ rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
 fresh
 mkdir bin build
 printf '[]\n' >build/compile_commands.json
-stand_in() { # <name> [<version line>]: an executable that records its call
-	cat >"bin/$1" <<S
-#!/bin/sh
-[ "\$1" = --version ] && echo "${2:-}" && exit
-echo "$1 \$*" >>calls
-S
-	chmod +x "bin/$1"
-}
-stand_in cargo
-stand_in rustc "rustc 1.89.0"
-stand_in taplo "taplo 0.10.0"
-stand_in iwyu_tool
-stand_in include-what-you-use "include-what-you-use 0.21 based on clang version 17.0.6"
+record="echo \"\${0##*/} \$*\" >>calls"
+stand_in bin/cargo "" "$record"
+stand_in bin/rustc "rustc 1.89.0" "$record"
+stand_in bin/taplo "taplo 0.10.0" "$record"
+stand_in bin/iwyu_tool "" "$record"
+stand_in bin/include-what-you-use "include-what-you-use 0.21 based on clang version 17.0.6" "$record"
 cat >toolkeeper.toml <<'T'
 [tool.clippy]
 version = "1.89"
