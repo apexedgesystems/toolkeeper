@@ -49,8 +49,8 @@ pub struct Ctx {
     pub root: PathBuf,
     pub build_dir: Option<PathBuf>,
     pub fix: bool,
-    /// Give tools only the files staged for commit.
-    pub staged: bool,
+    /// The files staged for commit, when tools are given only those.
+    pub staged: Option<Vec<String>>,
     /// Arguments added to the one selected tool, ahead of its file list.
     pub extra: Vec<String>,
     /// Keep what tools without a file list print, for a report. They still
@@ -536,27 +536,39 @@ impl Tool {
     }
 }
 
-/// The staged files whose working copy differs from what is staged.
+/// The files staged for commit, in path order.
+pub fn staged(root: &Path) -> Result<Vec<String>, String> {
+    git::paths(root, STAGED)
+}
+
+/// The files of `staged` whose working copy differs from what is staged.
 ///
 /// The tools read the working copy, so for these files a check would judge
 /// content the commit does not record.
-pub fn partly_staged(root: &Path) -> Result<Vec<String>, String> {
+pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, String> {
     let unstaged = git::paths(root, &["diff", "--name-only", "--relative", "-z"])?;
-    let mut both = git::paths(root, STAGED)?;
-    both.retain(|f| unstaged.binary_search(f).is_ok());
-    Ok(both)
+    let both = staged.iter().filter(|f| unstaged.binary_search(f).is_ok());
+    Ok(both.cloned().collect())
 }
 
 /// The project's files that tools may be given: those under `root`, or only
-/// the staged ones, inside the manifest's `include` when it has one, outside
+/// the `staged` ones, inside the manifest's `include` when it has one, outside
 /// its `exclude`. Paths are relative to `root`, so a manifest below the
 /// repository's top works.
-fn scope(project: &Project, root: &Path, staged: bool) -> Result<Vec<String>, String> {
+fn scope(
+    project: &Project,
+    root: &Path,
+    staged: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
     // A symlink, or a file below one, is not given to a tool: a fixer
     // would write through it, possibly outside the project.
     // `check-symlinks` reads them from the index.
     let (mut files, mut real) = (Vec::new(), HashSet::new());
-    for f in git::paths(root, if staged { STAGED } else { ALL })? {
+    let listed = match staged {
+        Some(staged) => staged,
+        None => git::paths(root, ALL)?,
+    };
+    for f in listed {
         if (project.include.is_empty() || project.include.is_match(&f))
             && !project.exclude.is_match(&f)
             && regular(root, &f, &mut real)?
@@ -589,7 +601,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let scope = if reading.is_empty() {
         Vec::new()
     } else {
-        scope(project, &ctx.root, ctx.staged)?
+        scope(project, &ctx.root, ctx.staged.clone())?
     };
     let slots = Slots::new(ctx.jobs);
 
@@ -682,6 +694,7 @@ pub fn files(
     root: &Path,
     staged: bool,
 ) -> Result<String, String> {
+    let staged = staged.then(|| self::staged(root)).transpose()?;
     let scope = scope(project, root, staged)?;
     let mut out = String::new();
     for tool in tools.iter().filter(|t| !t.files.is_empty()) {

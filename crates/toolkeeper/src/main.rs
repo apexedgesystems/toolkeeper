@@ -366,8 +366,9 @@ fn run_tools(
     // the run stops instead. A fixing run writes the working copy and is
     // restaged by the caller, so it goes ahead.
     let fix = o.on("--fix");
-    if staged && !fix {
-        let partly = run::partly_staged(&root)?;
+    let staged = staged.then(|| run::staged(&root)).transpose()?;
+    if let (Some(staged), false) = (&staged, fix) {
+        let partly = run::partly_staged(&root, staged)?;
         if !partly.is_empty() {
             let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
             let more = partly.len() - shown.len();
@@ -401,7 +402,7 @@ fn run_tools(
         manifest: &manifest.to_string_lossy(),
         root: &ctx.root.to_string_lossy(),
         tier,
-        staged,
+        staged: ctx.staged.is_some(),
         fix,
     };
     // The summary is written first, so that the report can say what became
