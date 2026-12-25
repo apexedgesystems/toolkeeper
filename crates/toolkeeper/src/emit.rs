@@ -105,12 +105,15 @@ fn source_stage(project: &Project, builder: &str) -> Result<String, String> {
     let rev = project.image.toolkeeper_rev.as_deref();
     // Each value is one single-quoted word of the stage's command, so the
     // shell passes it on as written; a quote would end the word, and a
-    // backslash at a line's end would join the Dockerfile's next line.
+    // backslash at a line's end would join the Dockerfile's next line. The
+    // word follows an option of cargo's, which takes none that begins as
+    // an option does.
     for (key, value) in [("toolkeeper_git", Some(git)), ("toolkeeper_rev", rev)] {
         let plain = |c: char| c.is_ascii_graphic() && !"'\\".contains(c);
-        if value.is_some_and(|v| v.is_empty() || !v.chars().all(plain)) {
+        if value.is_some_and(|v| v.is_empty() || v.starts_with('-') || !v.chars().all(plain)) {
             return Err(format!(
-                "[image] {key} takes no spaces, single quotes or backslashes"
+                "[image] {key} takes no spaces, single quotes or backslashes, and does not \
+                 begin with -"
             ));
         }
     }

@@ -1033,6 +1033,12 @@ for bad in "rev = a b" "rev = a'b" 'rev = a\\b' "git = a'b"; do
 	out=$("$TK" image 2>&1)
 	expect "toolkeeper_$bad, which the command could not hold as one word, is refused" 2 $? "toolkeeper_${bad%% = *} takes no spaces, single quotes or backslashes" "$out"
 done
+for bad in "rev = -x" "git = --list"; do
+	fresh
+	printf '\n[image]\ntoolkeeper_%s = "%s"\n' "${bad%% = *}" "${bad#* = }" >>toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "toolkeeper_$bad, which cargo would read as an option, is refused" 2 $? "toolkeeper_${bad%% = *} takes no .* and does not begin with -$" "$out"
+done
 rm -r "$W/stub" "$W/stage.sh" "$W/args"
 # What the image installs: a pip tool with the packages beside it, and one
 # Rust toolchain for the tools that come with it.

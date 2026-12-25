@@ -601,8 +601,8 @@ project commits both and uses them the same way on a workstation and in CI.
   `[image] toolkeeper_git` at `[image] toolkeeper_rev` (best a commit id,
   which cannot move), or else at the tag of the version that generated the
   file. Each is one quoted word of the build command and may hold no space,
-  single quote or backslash. A `TOOLKEEPER` build argument naming an image
-  that holds `/toolkeeper` replaces that stage.
+  single quote or backslash, nor begin with `-`. A `TOOLKEEPER` build
+  argument naming an image that holds `/toolkeeper` replaces that stage.
 - The compose file has one service that builds the Dockerfile, mounts the
   project at `/work` and runs `toolkeeper` as `TOOLKEEPER_UID` and
   `TOOLKEEPER_GID`, so a fix writes files the caller owns. The

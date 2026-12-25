@@ -107,6 +107,9 @@ entry that begins with **Breaking:**.
 - A `version` with a suffix, such as `2.13.1-beta`, is compared without
   it; the tool the image installed under that version was reported as a
   wrong version, and no run used it.
+- `toolkeeper image`: an `[image] toolkeeper_git` or `toolkeeper_rev` that
+  begins with `-` is refused; cargo read it as an option of its own, and
+  the image build stopped there.
 - `toolkeeper run --summary`: a line break in the reason a tool is
   unusable no longer ends its row of the table.
 - `toolkeeper run --summary`: a failing tool's output that holds a code
