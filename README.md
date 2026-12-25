@@ -461,14 +461,6 @@ as the other file, so name two files.
 
 ### Git hooks
 
-```toml
-[tiers]
-commit = "what runs when a commit is made"
-
-[hooks]
-pre-commit = "commit"
-```
-
 `[hooks]` gives `pre-commit` or `pre-push` the tier it runs. `install-hooks`
 writes a script per entry into git's hooks directory (asked of git, so a
 worktree and `core.hooksPath` are honoured); the script calls `toolkeeper
@@ -512,11 +504,13 @@ FetchContent_MakeAvailable(toolkeeper)
 toolkeeper_init()
 ```
 
-`toolkeeper_init([MANIFEST <file>] [PREFIX <text>])` defines `check-<tool>`,
-`check-<tier>`, `check-all`, `check-fix` and `check-doctor`, each calling
-`toolkeeper` with the build directory, and re-runs the configure step when
-the manifest changes. The executable is built by cargo into the project's
-build directory at configure time, or `TOOLKEEPER_EXECUTABLE` names one.
+`toolkeeper_init([MANIFEST <file>] [PREFIX <text>])` defines
+`check-<tool>`, `check-<tier>`, `check-all`, `check-fix` and
+`check-doctor`, each calling `toolkeeper` with the build directory, and
+re-runs the configure step when the manifest changes. `MANIFEST` defaults
+to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. The executable
+is built by cargo into the project's build directory at configure time, or
+`TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
 Without FetchContent, the generated fragment can be included directly, as
@@ -593,11 +587,8 @@ toolkeeper_sanitizers()              # then the targets
 `toolkeeper_sanitizers()` compiles and links every target made after the
 call, in its directory and below, with the sanitizers the cache variable
 `TOOLKEEPER_SANITIZER` lists. Empty, as it is by default, nothing is added:
-the call stays in the project and each build directory chooses.
-
-```bash
-cmake -S . -B build/asan -DTOOLKEEPER_SANITIZER=address,undefined
-```
+the call stays in the project and each build directory chooses, with
+`-DTOOLKEEPER_SANITIZER=address,undefined`.
 
 - The names are the compiler's own, between commas or semicolons, and go
   to it as written: what it refuses fails the build in its words. The
@@ -895,9 +886,7 @@ Complete projects: [examples/cmake_demo](examples/cmake_demo) takes its
 targets from the CMake fragment and has a sanitizer build in a tier, and
 [examples/image_demo](examples/image_demo) takes its tools from an image;
 run `toolkeeper image` there first.
-[examples/edge/check.sh](examples/edge/check.sh) runs the edge cases, and
-at its end runs itself as a git hook would start it, to check the calling
-repository is left as it was.
+[examples/edge/check.sh](examples/edge/check.sh) runs the edge cases.
 
 ---
 
