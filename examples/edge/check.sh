@@ -1750,63 +1750,6 @@ done
 out=$("$TK" run --manifest san.toml --tool nosuch 2>&1)
 expect "sanitizers: a name the compiler does not know fails the build, in the compiler's words" 1 $? "error: .*nosuch" "$out"
 
-# --- the repository this was started from ------------------------------------------
-# Started from a git hook, this script inherits the caller's repository in
-# git's environment: its index alone, or its git directory and working tree
-# as well. Here it starts itself both ways, the first with this toolkeeper
-# and the second with one that fails every call, and the caller's index and
-# staged content must be the same bytes after each. The caller stages names
-# the cases use too. A run started here skips this section.
-if [ -z "${TOOLKEEPER_EDGE_NESTED:-}" ]; then
-	C="$W/caller"
-	rm -rf "$C"
-	if ! { git init -q -b main "$C" &&
-		printf 'base\n' >"$C/a.txt" &&
-		git -C "$C" add a.txt &&
-		git -C "$C" commit -q -m base &&
-		printf "the caller's staged work\n" | tee "$C/a.txt" "$C/toolkeeper.toml" >"$C/work.txt" &&
-		git -C "$C" add a.txt toolkeeper.toml work.txt; }; then
-		echo "check.sh: could not set up the calling repository" >&2
-		exit 2
-	fi
-	# The caller's index, byte for byte, and the content it has staged.
-	# Fails when either cannot be read.
-	caller() {
-		sha256sum "$C/.git/index" &&
-			git -C "$C" ls-files -s &&
-			git -C "$C" show :a.txt :toolkeeper.toml :work.txt
-	}
-	# This script, as a hook of the caller's would start it.
-	nested() { # <index|repository> <toolkeeper>
-		if [ "$1" = index ]; then
-			GIT_INDEX_FILE="$C/.git/index" \
-				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
-		else
-			GIT_DIR="$C/.git" GIT_WORK_TREE="$C" GIT_INDEX_FILE="$C/.git/index" \
-				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
-		fi
-	}
-	unchanged() { # <label>: the caller reads as it did before the runs
-		local now rc
-		now=$(caller 2>&1)
-		rc=$?
-		[ "$now" = "$before" ] || rc=1
-		expect "$1" 0 $rc
-	}
-	if ! before=$(caller); then
-		echo "check.sh: could not read the calling repository" >&2
-		exit 2
-	fi
-	printf '#!/bin/sh\nexit 1\n' >"$W/broken"
-	chmod +x "$W/broken"
-	out=$(nested index "$TK")
-	expect "started with a caller's index in the environment, every case passes" 0 $? ' passed, 0 failed$' "$out"
-	unchanged "and the caller's index and staged content are the same bytes"
-	out=$(nested repository "$W/broken")
-	expect "started with a caller's repository and a toolkeeper that fails every call, the run fails" 1 $? ' passed, [1-9][0-9]* failed$' "$out"
-	unchanged "and the caller is the same bytes after that run too"
-fi
-
 # --- by area again: limits at their edges, defaults, each generated text in use ------
 # A run's exit status, the order of its output and its batches.
 fresh
@@ -2354,6 +2297,63 @@ SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md
 expect "the action's step runs the tier in the compose file's service as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
 	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
 rm -r "$W/stub" "$W/seen" "$W/step.sh"
+
+# --- the repository this was started from ------------------------------------------
+# Started from a git hook, this script inherits the caller's repository in
+# git's environment: its index alone, or its git directory and working tree
+# as well. Here it starts itself both ways, the first with this toolkeeper
+# and the second with one that fails every call, and the caller's index and
+# staged content must be the same bytes after each. The caller stages names
+# the cases use too. A run started here skips this section.
+if [ -z "${TOOLKEEPER_EDGE_NESTED:-}" ]; then
+	C="$W/caller"
+	rm -rf "$C"
+	if ! { git init -q -b main "$C" &&
+		printf 'base\n' >"$C/a.txt" &&
+		git -C "$C" add a.txt &&
+		git -C "$C" commit -q -m base &&
+		printf "the caller's staged work\n" | tee "$C/a.txt" "$C/toolkeeper.toml" >"$C/work.txt" &&
+		git -C "$C" add a.txt toolkeeper.toml work.txt; }; then
+		echo "check.sh: could not set up the calling repository" >&2
+		exit 2
+	fi
+	# The caller's index, byte for byte, and the content it has staged.
+	# Fails when either cannot be read.
+	caller() {
+		sha256sum "$C/.git/index" &&
+			git -C "$C" ls-files -s &&
+			git -C "$C" show :a.txt :toolkeeper.toml :work.txt
+	}
+	# This script, as a hook of the caller's would start it.
+	nested() { # <index|repository> <toolkeeper>
+		if [ "$1" = index ]; then
+			GIT_INDEX_FILE="$C/.git/index" \
+				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
+		else
+			GIT_DIR="$C/.git" GIT_WORK_TREE="$C" GIT_INDEX_FILE="$C/.git/index" \
+				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
+		fi
+	}
+	unchanged() { # <label>: the caller reads as it did before the runs
+		local now rc
+		now=$(caller 2>&1)
+		rc=$?
+		[ "$now" = "$before" ] || rc=1
+		expect "$1" 0 $rc
+	}
+	if ! before=$(caller); then
+		echo "check.sh: could not read the calling repository" >&2
+		exit 2
+	fi
+	printf '#!/bin/sh\nexit 1\n' >"$W/broken"
+	chmod +x "$W/broken"
+	out=$(nested index "$TK")
+	expect "started with a caller's index in the environment, every case passes" 0 $? ' passed, 0 failed$' "$out"
+	unchanged "and the caller's index and staged content are the same bytes"
+	out=$(nested repository "$W/broken")
+	expect "started with a caller's repository and a toolkeeper that fails every call, the run fails" 1 $? ' passed, [1-9][0-9]* failed$' "$out"
+	unchanged "and the caller is the same bytes after that run too"
+fi
 
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
