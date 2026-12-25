@@ -167,6 +167,11 @@ is refused.
 | 1    | A tool whose `on_finding` is `fail` had findings; or `image --check` found a stale file.                                                                                                                                                                       |
 | 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
 
+A run in which every selected tool was `skipped` for want of matching
+files exits 0, as a commit that stages none of the tools' files must. A
+gate on the whole project names at least one tool that runs for the whole
+project, or reads each tool's `result` in the [report](#reports).
+
 ---
 
 ## Reference
