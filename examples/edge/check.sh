@@ -2295,6 +2295,20 @@ cmake-format|c|-c cfg --check CMakeLists.txt|-c cfg -i CMakeLists.txt
 cmake-lint|c|-c cfg CMakeLists.txt|
 shfmt||-d a.sh|-w a.sh
 shellcheck||a.sh|
+black|c|--config cfg --check --diff --quiet a.py|--config cfg --quiet a.py
+isort|c|--settings-path cfg --check-only --diff a.py|--settings-path cfg a.py
+flake8|c|--config cfg a.py|
+mypy|c|--config-file cfg a.py|
+prettier|c|--config cfg --check --ignore-unknown @A|--config cfg --write --ignore-unknown --log-level warn @A
+markdownlint|c|--config cfg a.md|--config cfg --fix a.md
+hadolint|c|--config cfg Dockerfile|
+gitleaks|c|--config cfg dir --no-banner --redact .|
+check-json||a.json|
+check-toml||toolkeeper.toml|
+check-xml||a.xml|
+check-yaml||a.yaml|
+check-docstring-first||a.py|
+rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
 T
 
 printf '\n%s passed, %s failed\n' $pass $fail
