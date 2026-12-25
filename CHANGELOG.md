@@ -136,6 +136,8 @@ entry that begins with **Breaking:**.
 - `toolkeeper run --staged` and the commit hook give the tools a staged
   file that replaces a symlink or a submodule of the same name; it was
   committed unchecked.
+- `toolkeeper make`: a tool's target no longer reads `ARGS` when none is
+  given, so `make --warn-undefined-variables` has nothing to report.
 - `toolkeeper image`: a `with` package or a version that holds more than a
   plain name, such as `setuptools<81`, is one quoted word of the install
   command; unquoted, the shell read `<81` as a file to open and the build

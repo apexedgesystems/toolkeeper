@@ -581,7 +581,9 @@ pub fn make(
     }
     // A provided tool is not run, so it has no target.
     for tool in project.tools.iter().filter(|t| t.check.is_some()) {
-        let args = format!("{run} --tool {} $(if $(ARGS),-- $(ARGS))", tool.name);
+        // `value` gives ARGS's text without a reference to it, which a make
+        // told to warn of undefined variables reports when none is given.
+        let args = format!("{run} --tool {} $(if $(value ARGS),-- $(ARGS))", tool.name);
         rules.push((&tool.name, args));
     }
     let names: Vec<String> = rules.iter().map(|(n, _)| format!("{prefix}{n}")).collect();

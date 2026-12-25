@@ -356,6 +356,9 @@ fresh
 printf 'include tk.mk\n' >Makefile
 out=$(make -s TOOLKEEPER="$TK" check-echo ARGS='--flag "a b"' 2>&1)
 expect "make: one tool, with ARGS, each one whole" 0 $? "args:2 \[--flag\] \[a b\]" "$out"
+out=$(make -s --warn-undefined-variables TOOLKEEPER="$TK" check-echo 2>&1)
+expect "make: without ARGS the tool is given none, and a make that warns of undefined variables has none to name" 0 $? \
+	'^0 args:0$' "$(printf '%s' "$out" | grep -c 'undefined variable') $(printf '%s' "$out" | grep '^args:')"
 out=$(make -s TOOLKEEPER="$TK" check-empty 2>&1)
 expect "make: a tier's target runs that tier, here one with no tool" 2 $? "no tools are selected" "$out"
 out=$(make -s TOOLKEEPER="$TK" check-doctor 2>&1)
