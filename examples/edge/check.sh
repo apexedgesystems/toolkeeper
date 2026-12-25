@@ -2230,5 +2230,29 @@ printf '[tool.clang-format]\n[tool.clang-tidy]\n' >toolkeeper.toml
 expect "an LLVM tool without a version is the distribution's package, and no repository is added" 0 $? \
 	'^0 .* clang-format clang-tidy git rm ' "$(grep -c -e sources.list -e curl toolkeeper.Dockerfile) $(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 
+# What image refuses: an empty revision, and an answer for a digest that has
+# the prefix and is too short, or is as long as one and not hexadecimal.
+printf '[image]\ntoolkeeper_rev = ""\n' >toolkeeper.toml
+out=$("$TK" image 2>&1)
+expect "an empty toolkeeper_rev is refused" 2 $? "toolkeeper_rev takes no spaces, single quotes or backslashes" "$out"
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+for reference; do :; done
+case $reference in
+short:*) echo sha256:0123abcd ;;
+other:*) printf 'sha256:%064d' 0 | tr 0 g ;;
+*) printf 'sha256:%064d' 0 ;;
+esac
+S
+chmod +x "$W/stub/docker"
+for base in short other; do
+	printf '[image]\nbase = "%s:1"\n' "$base" >toolkeeper.toml
+	out=$(PATH="$W/stub:$PATH" "$TK" image --lock 2>&1)
+	expect "a digest from the $base image, too short or of other characters than a digest's, is refused" 2 $? \
+		"^toolkeeper: .$base:1.: .sha256:[0-9a-g]*. is not a sha256 digest$" "$out"
+done
+rm -r "$W/stub"
+
 printf '\n%s passed, %s failed\n' $pass $fail
 [ $fail = 0 ]
