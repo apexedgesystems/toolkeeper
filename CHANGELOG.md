@@ -13,6 +13,10 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper image --lock`, which writes `toolkeeper.lock` with the digest
+  of each image the generated Dockerfile names; while that file is there,
+  `image` and `image --check` write each image with its digest and stop
+  when it does not match the manifest.
 - `toolkeeper image`: the image keeps `/opt/toolkeeper/apt.sh`, which
   installs its distribution packages, so another image on the same base
   takes every tool with one `COPY` of `/opt/toolkeeper`, that script and

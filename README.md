@@ -158,12 +158,13 @@ Writes a Dockerfile and a compose file for an [image](#image) of the
 manifest's tools.
 
 ```text
-toolkeeper image [--check]
+toolkeeper image [--check | --lock]
 ```
 
-| Option    | Description                                                       |
-| --------- | ----------------------------------------------------------------- |
-| `--check` | Write nothing; exit 1 when a file is missing or stale (optional). |
+| Option    | Description                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--check` | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
+| `--lock`  | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image) (optional). |
 
 ### cmake
 
@@ -204,11 +205,11 @@ An option is refused with a command whose result it does not change:
 
 ## Exit Codes
 
-| Code | Meaning                                                                                                                                                                                                          |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                     |
-| 1    | A tool whose `on_finding` is `fail` had findings; or `image --check` found a stale file.                                                                                                                         |
-| 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
+| Code | Meaning                                                                                                                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                   |
+| 1    | A tool whose `on_finding` is `fail` had findings; or `image --check` found a stale file.                                                                                                                                                                       |
+| 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
 
 ---
 
@@ -508,9 +509,29 @@ project commits both and uses them the same way on a workstation and in CI;
 - The compose file has one service that builds the Dockerfile, mounts the
   project at `/work` and runs `toolkeeper` as `TOOLKEEPER_UID` and
   `TOOLKEEPER_GID`, so a fix writes files the caller owns.
+- `toolkeeper image --lock` also writes a lock file beside the manifest,
+  under the manifest's name with the extension `lock` (`toolkeeper.lock`):
+  a line per image the Dockerfile names, with the digest its registry
+  gives that reference now. Those are the base, the images toolkeeper,
+  the node tools and the Rust toolchain are installed in, and the image
+  of each copied tool. The digests are asked through
+  `docker buildx imagetools inspect`, which pulls nothing. A project
+  commits the file, and while it is there `image` and `image --check`
+  write each reference with its digest (`ubuntu:24.04@sha256:...`) and
+  need neither docker nor a network, so a build starts from the same
+  images whatever a tag has come to name since. `image --lock` asks for
+  every digest again, which is how a base image's updates are taken.
+- The lock file holds exactly the images the Dockerfile names. When a
+  change to the manifest or to toolkeeper names another image (a copied
+  tool's version, `base`, `node`) or drops one, both `image` and
+  `image --check` stop with exit 2 and name the image until
+  `image --lock` is run again: no reference is written without its
+  digest. A base the manifest writes with a digest of its own, as in
+  `base = "debian:12@sha256:..."`, is written as given and is not in the
+  lock file.
 - The image's tag is a 64-bit hash of the Dockerfile's text. Changing a
-  tool or a version changes it; changing a tier, an argument or an exclude
-  does not.
+  tool, a version or a digest in the lock file changes it; changing a
+  tier, an argument or an exclude does not.
 - The image holds the check tools, not compilers: a tool that needs the
   project's build, such as clang-tidy with its compile database, is not
   served by it. A project command that needs only a shell runs there.
@@ -571,13 +592,21 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 
 ### Limits
 
-- No lock file. A tool without a version, a `with` package without one and
-  every apt package are installed at whatever their source serves on the
-  day of the build, and copied images are named by tag, not digest. The
-  image tag therefore says "same recipe", not "same bytes"; without
+- The lock file pins images and nothing else. A tool without a version, a
+  `with` package without one and every apt package are installed at
+  whatever their source serves on the day of the build, and no apt, pip
+  or node package is held to a checksum. Without a lock file the images
+  are named by tag as well, and a tag can be moved. The image tag
+  therefore says "same recipe", not "same bytes"; without
   `toolkeeper_rev` the recipe names toolkeeper by a tag, which can be
   moved, and a `TOOLKEEPER` build argument gives a different image under
   the same tag.
+- `image --lock` needs docker with its buildx plugin and every image in a
+  registry that answers. An image that is only on the build machine, or
+  a registry that refuses the request as Docker Hub does past its rate
+  limit, stops it with docker's reason, and nothing is written. For an
+  image of several platforms the digest names the list of them; a build
+  from one has been run on x86_64 only.
 - An apt recipe ignores a wanted version unless the package name carries
   it; `doctor` reports the mismatch.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc

@@ -774,7 +774,7 @@ out=$("$TK" doctor --manifest m4.toml --jobs 3 2>&1)
 expect "and --jobs outside run" 2 $? "^toolkeeper: --jobs does not apply to .doctor.$" "$out"
 out=$("$TK" files --manifest m4.toml --hook pre-commit 2>&1)
 expect "and --hook outside run" 2 $? "^toolkeeper: --hook does not apply to .files.$" "$out"
-for o in --fix --staged "--summary s.md" --image; do
+for o in --fix --staged "--summary s.md" --image --lock; do
 	# shellcheck disable=SC2086
 	out=$("$TK" list --manifest m4.toml $o 2>&1)
 	expect "list refuses ${o%% *}" 2 $? "^toolkeeper: ${o%% *} does not apply to .list.$" "$out"
@@ -1017,6 +1017,99 @@ cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$("$TK" list --manifest "$EXAMPLES/cmake_demo/toolkeeper.toml" 2>&1)
 expect "the CMake example's manifest lists its tools" 0 $? "^unit-tests .* custom " "$out"
+
+# --- the lock file of image digests -------------------------------------------------
+# The registries are asked through docker. A stand-in records what it is asked
+# and answers a reference with a digest made from it.
+mkdir "$W/stub"
+cat >"$W/stub/docker" <<'S'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ARGS"
+for reference; do :; done
+case $reference in
+nosuch:*)
+	echo "no such image" >&2
+	exit 1
+	;;
+odd:*) echo latest ;;
+*) printf 'sha256:%s' "$(printf '%s' "$reference" | sha256sum | cut -c 1-64)" ;;
+esac
+S
+chmod +x "$W/stub/docker"
+digest() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -c 1-64)"; }
+lock() { ARGS="$W/args" PATH="$W/stub:$PATH" "$TK" image "$@" 2>&1; }
+tag() { sed -n 's/^ *image: .*:\([0-9a-f]*\)$/\1/p' docker-compose.toolkeeper.yml; }
+fresh
+printf '[tool.prettier]\nversion = "3.1.0"\n[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+cp toolkeeper.Dockerfile "$W/tagged"
+tagged=$(tag)
+expect "with no lock file the Dockerfile names its images by tag" 1 "$(code grep '@sha256:' toolkeeper.Dockerfile)"
+builder=$(sed -n 's/^FROM \(.*\) AS toolkeeper-source$/\1/p' toolkeeper.Dockerfile)
+images=(mvdan/shfmt:v3.12.0 node:22-bookworm-slim "$builder" ubuntu:24.04)
+out=$(lock --lock)
+expect "image --lock writes the lock file, then the image files" 0 $? "^wrote .*/toolkeeper.lock wrote .*/toolkeeper.Dockerfile wrote " "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "docker is asked for each image's digest, by a command that pulls nothing" 0 "$(
+	code cmp <(sort "$W/args") <(printf 'buildx imagetools inspect --format {{.Manifest.Digest}} %s\n' "${images[@]}")
+)"
+expect "the lock file holds a line per image, in the order of their names" 0 "$(
+	code cmp <(grep -v '^#' toolkeeper.lock) <(for i in "${images[@]}"; do printf '"%s" = "%s"\n' "$i" "$(digest "$i")"; done)
+)"
+expect "the Dockerfile names each image with its digest" 0 0 "^4$" "$(
+	grep -c -e "^FROM $builder@$(digest "$builder") AS toolkeeper-source$" -e "^FROM node:22-bookworm-slim@$(digest node:22-bookworm-slim) AS node$" \
+		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04)$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) /bin/shfmt " toolkeeper.Dockerfile
+)"
+expect "and is otherwise the Dockerfile without a lock file" 0 "$(code cmp <(sed 's/@sha256:[0-9a-f]*//' toolkeeper.Dockerfile) "$W/tagged")"
+locked=$(tag)
+expect "the image's tag is another once the digests are in the recipe" 1 "$(code test "$locked" = "$tagged")"
+: >"$W/args"
+lock >/dev/null && lock --check >/dev/null
+expect "with a lock file, image and image --check pass and ask docker nothing" 0 $? "^0$" "$(wc -c <"$W/args")"
+sed -i "s|^\"ubuntu:24.04\" = .*|\"ubuntu:24.04\" = \"$(digest moved)\"|" toolkeeper.lock
+out=$("$TK" image --check 2>&1)
+expect "a digest that changes in the lock file makes the image files stale" 1 $? "toolkeeper.Dockerfile is missing or stale" "$out"
+"$TK" image >/dev/null
+expect "and gives the image another tag" 0 0 "^1 1$" "$(grep -c "^FROM ubuntu:24.04@$(digest moved)$" toolkeeper.Dockerfile) $(code test "$(tag)" = "$locked")"
+cp toolkeeper.Dockerfile "$W/before"
+sed -i 's/3\.12\.0/3.11.0/' toolkeeper.toml
+for c in "" --check; do
+	out=$("$TK" image ${c:+"$c"} 2>&1)
+	expect "image${c:+ $c} refuses a lock file without the digest of an image the manifest now names" 2 $? \
+		"toolkeeper.lock: no digest for .mvdan/shfmt:v3.11.0.; run .toolkeeper image --lock.$" "$out"
+done
+expect "and the Dockerfile is not written again with a tag" 0 "$(code cmp toolkeeper.Dockerfile "$W/before")"
+printf '[tool.prettier]\nversion = "3.1.0"\n' >toolkeeper.toml
+out=$("$TK" image --check 2>&1)
+expect "a lock file with an image the manifest no longer names is refused too" 2 $? \
+	"toolkeeper.lock: the manifest no longer names .mvdan/shfmt:v3.12.0.; run .toolkeeper image --lock.$" "$out"
+out=$("$TK" image --lock --check 2>&1)
+expect "--lock with --check is refused" 2 $? "^toolkeeper: --check writes nothing and --lock a file; give one$" "$out"
+printf 'not a table\n' >toolkeeper.lock
+out=$("$TK" image 2>&1)
+expect "a lock file that is not TOML is refused by its name" 2 $? "^toolkeeper: .*/toolkeeper.lock: TOML parse error" "$out"
+# A base the manifest pins itself, one docker cannot resolve, and an answer
+# that is no digest.
+printf '[image]\nbase = "debian:12@%s"\n' "$(digest given)" >toolkeeper.toml
+: >"$W/args"
+lock --lock >/dev/null
+expect "a base the manifest gives a digest is written as given, and is not in the lock file" 0 $? "^1 0 0$" \
+	"$(grep -c "^FROM debian:12@$(digest given)$" toolkeeper.Dockerfile) $(grep -c debian toolkeeper.lock) $(grep -c debian "$W/args")"
+cp toolkeeper.lock "$W/before"
+printf '[image]\nbase = "nosuch:1"\n' >toolkeeper.toml
+out=$(lock --lock)
+expect "an image docker cannot resolve stops --lock, with docker's reason" 2 $? "^toolkeeper: docker could not resolve .nosuch:1.: no such image$" "$out"
+printf '[image]\nbase = "odd:1"\n' >toolkeeper.toml
+out=$(lock --lock)
+expect "an answer that is no digest is refused" 2 $? "^toolkeeper: .odd:1.: .latest. is not a sha256 digest$" "$out"
+expect "and neither leaves another lock file" 0 "$(code cmp toolkeeper.lock "$W/before")"
+# The lock file takes the manifest's name.
+printf '[tool.shfmt]\n' >other.toml
+lock --lock --manifest other.toml >/dev/null
+expect "a manifest of another name has a lock file of that name, and an image without a tag is in it" 0 $? '^"mvdan/shfmt" = "sha256:' "$(cat other.lock 2>/dev/null)"
+cp other.toml named.lock
+out=$("$TK" image --manifest named.lock 2>&1)
+expect "a manifest with its lock file's name is refused, and is left as it was" 2 $? "named.lock: a manifest may not have its lock file's name$" "$out$(cmp other.toml named.lock)"
+rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
 
 # --- a reader that has gone, and what the command line refuses -----------------------
 fresh

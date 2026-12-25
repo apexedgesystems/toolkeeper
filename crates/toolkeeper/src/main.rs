@@ -8,8 +8,10 @@ mod manifest;
 mod report;
 mod run;
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use manifest::Project;
 
@@ -51,6 +53,8 @@ Options:
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - (default: check-)
   --check             image: write nothing; exit 1 when a file is missing or stale
+  --lock              image: ask the registries, through docker, for the digest of
+                      each image the Dockerfile names, and write the lock file
   --image             install-hooks: the hooks run their tier in the tools image
   -- <args>           run: arguments added to the one tool --tool selects
 ";
@@ -65,7 +69,7 @@ struct Opts {
     tier: Option<String>,
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`, `--check`,
-    /// `--image`.
+    /// `--lock`, `--image`.
     switches: Vec<String>,
     hook: Option<String>,
     extra: Vec<String>,
@@ -94,7 +98,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--" => &["run"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
-        "--check" => &["image"],
+        "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
         _ => &[],
     }
@@ -141,7 +145,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
                 o.jobs = Some(n.max(1));
             }
             "--hook" => o.hook = Some(value()?),
-            "--fix" | "--staged" | "--check" | "--image" => o.switches.push(flag),
+            "--fix" | "--staged" | "--check" | "--lock" | "--image" => o.switches.push(flag),
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -204,6 +208,86 @@ fn write_or_check(
         }
     }
     Ok(u8::from(stale))
+}
+
+/// The digest a registry gives the image `reference` now, asked through
+/// docker, which pulls nothing. For an image of several platforms it is the
+/// digest of their index, which a Dockerfile takes for any of them.
+fn registry_digest(reference: &str) -> Result<String, String> {
+    let failed = |why: &str| format!("docker could not resolve `{reference}`: {why}");
+    let out = Command::new("docker")
+        .args(["buildx", "imagetools", "inspect", "--format"])
+        .args(["{{.Manifest.Digest}}", reference])
+        .output()
+        .map_err(|e| failed(&e.to_string()))?;
+    if !out.status.success() {
+        return Err(failed(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The image files for `project`. The lock file, named as the manifest with
+/// the extension `lock`, gives each image the Dockerfile names its digest,
+/// and the reference is written with it; without a lock file the references
+/// are written as they are. With `renew` the digests are asked of the
+/// registries and the lock file is written.
+///
+/// A lock file that does not hold exactly the Dockerfile's images is an
+/// error: a reference left as a tag would build from bytes nobody recorded.
+fn image_files(
+    project: &Project,
+    manifest: &Path,
+    renew: bool,
+) -> Result<[(&'static str, String); 2], String> {
+    let path = manifest.with_extension("lock");
+    let named = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    if path == manifest {
+        return Err(named(&"a manifest may not have its lock file's name"));
+    }
+    let old: Option<BTreeMap<String, String>> = match std::fs::read_to_string(&path) {
+        _ if renew => None,
+        Ok(text) => Some(toml::from_str(&text).map_err(|e| named(&e))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(named(&e)),
+    };
+    let mut new = BTreeMap::new();
+    let files = emit::image(project, |reference| {
+        // A reference the manifest gives a digest is pinned there.
+        if reference.contains('@') || !(renew || old.is_some()) {
+            return Ok(reference.to_owned());
+        }
+        if !new.contains_key(reference) {
+            let digest = match &old {
+                Some(old) => old.get(reference).cloned().ok_or_else(|| {
+                    named(&format_args!(
+                        "no digest for `{reference}`; run `toolkeeper image --lock`"
+                    ))
+                })?,
+                None => registry_digest(reference)?,
+            };
+            // The digest becomes part of a Dockerfile line and of the lock.
+            let hex = digest.strip_prefix("sha256:").unwrap_or_default();
+            if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(format!("`{reference}`: `{digest}` is not a sha256 digest"));
+            }
+            new.insert(reference.to_owned(), digest);
+        }
+        Ok(format!("{reference}@{}", new[reference]))
+    })?;
+    if renew {
+        let mut text = "# Written by `toolkeeper image --lock`. Do not edit.\n".to_owned();
+        for (reference, digest) in &new {
+            let _ = writeln!(text, "{reference:?} = \"{digest}\"");
+        }
+        write_file(&path, &text, false)?;
+        show(&format!("wrote {}\n", path.display()));
+    } else if let Some(gone) = old.iter().flatten().find(|(r, _)| !new.contains_key(*r)) {
+        return Err(named(&format_args!(
+            "the manifest no longer names `{}`; run `toolkeeper image --lock`",
+            gone.0
+        )));
+    }
+    Ok(files)
 }
 
 /// Write `text` to `path`, creating its directory. With `append` the file's
@@ -391,8 +475,12 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             );
         }
         "image" => {
-            let files = emit::image(&project)?;
-            return write_or_check(&root, emit::image_dir(&project)?, &files, o.on("--check"));
+            let (check, lock) = (o.on("--check"), o.on("--lock"));
+            if check && lock {
+                return Err("--check writes nothing and --lock a file; give one".to_owned());
+            }
+            let files = image_files(&project, &manifest, lock)?;
+            return write_or_check(&root, emit::image_dir(&project)?, &files, check);
         }
         "list" => (emit::list(&tools), 0),
         "files" => (run::files(&project, &tools, &root, staged)?, 0),
