@@ -526,6 +526,10 @@ a temporary file means a manifest toolkeeper refuses leaves no empty
 fragment for the next run to include. `toolkeeper make` refuses a manifest
 or root path that holds `#` or a line break; a path with spaces is carried.
 
+Where toolkeeper is not installed, `include` stops every target of the
+Makefile at the fragment's rule. Written `-include`, make prints the
+failed command once and goes on without the fragment's targets.
+
 The fragment names no build directory. A tool that needs the compile
 database is given one through the variable:
 `make check-clang-tidy TOOLKEEPER_OPTS="--manifest toolkeeper.toml --build-dir build"`.
@@ -671,6 +675,10 @@ docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.ym
   with the recipe; `docker compose config --images` prints it.
 - The directory goes to the same path: the Python environment names its
   files by absolute path.
+- The tools image tells git to trust a tree that another user owns, with
+  `git config --system --add safe.directory '*'`. An image whose user is
+  not the tree's owner does the same, or git refuses the tree and every
+  command that lists files stops.
 - `apt.sh` installs what the tools image installed from the distribution:
   git, the apt tools with their repository, `[image] packages`, and what
   the copied tools load there, a `python3` for the environment and
