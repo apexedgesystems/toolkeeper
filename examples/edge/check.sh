@@ -1443,6 +1443,54 @@ upx_refused "OUTPUT without a file is refused, not taken as packing in place" "t
 upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
 	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
 
+# --- sanitizer builds from the CMake module ----------------------------------------
+# The one section that compiles: a C program with a signed overflow, built
+# through toolkeeper_sanitizers() and run as a project command. It runs where
+# a C compiler and a cmake the module takes are, and says so where they are
+# not.
+printf 'cmake_minimum_required(VERSION 3.24)\n' >"$W/floor.cmake"
+if cmake -P "$W/floor.cmake" >/dev/null 2>&1 && command -v cc >/dev/null; then
+	fresh
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(edge LANGUAGES C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_sanitizers()
+add_executable(overflow overflow.c)
+T
+	cat >overflow.c <<'T'
+#include <limits.h>
+int main(int argc, char **argv) {
+	int big = INT_MAX;
+	(void)argv;
+	big += argc;
+	return big == 0;
+}
+T
+	built() { # <name> <value of TOOLKEEPER_SANITIZER>: a tool that configures, builds and runs the program
+		cat <<T
+[tool.$1]
+run = ["sh", "-c", "cmake -S . -B build/$1 -DTOOLKEEPER_SANITIZER='$2' >/dev/null && cmake --build build/$1 && build/$1/overflow"]
+T
+	}
+	{
+		built plain ""
+		built commas "undefined,float-divide-by-zero"
+		built semicolons "float-divide-by-zero;undefined"
+		built nosuch nosuch
+	} >san.toml
+	out=$("$TK" run --manifest san.toml --tool plain 2>&1)
+	expect "sanitizers: none named, the program with the overflow exits 0" 0 $? "^plain .* pass$" "$out"
+	for form in commas semicolons; do
+		out=$("$TK" run --manifest san.toml --tool $form 2>&1)
+		expect "sanitizers: two named between $form, the overflow is reported and fails the tool" 1 $? "runtime error: signed integer overflow" "$out"
+	done
+	out=$("$TK" run --manifest san.toml --tool nosuch 2>&1)
+	expect "sanitizers: a name the compiler does not know fails the build, in the compiler's words" 1 $? "error: .*nosuch" "$out"
+else
+	printf 'skip  sanitizers: no cmake 3.24 or newer, or no C compiler\n'
+fi
+
 # --- the repository this was started from ------------------------------------------
 # Started from a git hook, this script inherits the caller's repository in
 # git's environment: its index alone, or its git directory and working tree

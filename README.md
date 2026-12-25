@@ -549,6 +549,70 @@ a temporary file means a manifest toolkeeper refuses leaves no empty
 fragment for the next run to include. `toolkeeper make` refuses a manifest
 or root path that holds `#` or a line break; a path with spaces is carried.
 
+### Sanitizer builds
+
+```cmake
+toolkeeper_sanitizers()              # then the targets
+```
+
+`toolkeeper_sanitizers()` comes with `toolkeeper_init()`, or from an
+`include()` of this repository's `cmake/Toolkeeper.cmake`. It compiles and
+links every target made after the call, in its directory and below, with
+the sanitizers the cache variable `TOOLKEEPER_SANITIZER` lists. Empty, as
+it is by default, nothing is added: the call stays in the project and each
+build directory chooses.
+
+```bash
+cmake -S . -B build/asan -DTOOLKEEPER_SANITIZER=address,undefined
+```
+
+- The names are the compiler's own, between commas or semicolons, and go
+  to it as written. The flags, to compile and to link, are
+  `-fsanitize=<names>`, `-fno-sanitize-recover=all` and
+  `-fno-omit-frame-pointer`. Without the second, undefined behaviour is
+  reported and the program goes on to exit 0; with it, a finding gives the
+  process a status other than 0, so the test that meets it fails.
+- Nothing else is set. Optimization and debug information stay the build
+  type's, and runtime options such as `ASAN_OPTIONS` stay with the command
+  that runs the tests.
+- Where the call stands decides what is instrumented: every target and
+  subdirectory made after it, a dependency fetched after it included, and
+  nothing made before it. There is no form for named targets, since a
+  sanitizer's runtime has to be in the whole program. It needs no
+  `toolkeeper_init()`.
+- toolkeeper keeps no list of names. The compiler knows which sanitizers
+  it has and which combine, and what it refuses fails the build, not the
+  configure step, in its words. A toolchain without the sanitizer's
+  runtime is given the flags like any other: for `address`,
+  arm-none-eabi-gcc 13.2 ended the link with `cannot find -lasan`. Below,
+  `nosuch` and `address,thread` from GCC 14 and Clang 21, and
+  `realtime,undefined` from Clang 21:
+
+```text
+g++-14: error: unrecognized argument to '-fsanitize=' option: 'nosuch'
+clang++-21: error: unsupported argument 'nosuch' to option '-fsanitize='
+cc1plus: error: '-fsanitize=thread' is incompatible with '-fsanitize=address'
+clang++-21: error: invalid argument '-fsanitize=address' not allowed with '-fsanitize=thread'
+clang++-21: error: invalid argument '-fsanitize=realtime' not allowed with '-fsanitize=undefined'
+```
+
+A sanitizer run joins a tier as a project command, with a build directory
+of its own:
+
+```toml
+[tool.asan]
+run = ["sh", "-c", """
+  cmake -S . -B build/asan -DTOOLKEEPER_SANITIZER=address,undefined &&
+  cmake --build build/asan &&
+  ctest --test-dir build/asan --output-on-failure"""]
+tiers = ["nightly"]
+```
+
+`toolkeeper run --tier nightly` then builds and tests under the sanitizer
+beside the tier's other tools, and `check-asan` is its CMake and make
+target. It runs where the compiler is, which is not the generated
+[image](#image-1).
+
 ### Image
 
 `toolkeeper image` writes `toolkeeper.Dockerfile` and
@@ -735,6 +799,17 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
   from the start. `cmake --install --strip` prints `strip`'s refusal of
   each packed file and installs it as packed; `-s` on the link line strips
   before the packing.
+- `toolkeeper_sanitizers()` has been run with `address`, `undefined` and
+  `thread` under GCC 13, 14 and 16 and Clang 19, 20 and 21, with `memory`
+  under those Clangs and with `realtime` under Clang 20 and 21: a program
+  with a defect its sanitizer finds exited with a failure status each
+  time. GCC refused `memory` and `realtime`, and Clang 19 `realtime`.
+- In a Docker container with the default seccomp profile, on a host with
+  32 bits of address randomization (`vm.mmap_rnd_bits`), a program with no
+  defect failed as it started in 9 or more of 20 runs under the thread and
+  memory sanitizers. With `--security-opt seccomp=unconfined` it ran every
+  time under Clang 19 and 21 and GCC 16; under GCC 13 and 14 it needed
+  `setarch -R` in front of it too.
 - Linux is the supported system, and x86_64 the only processor it has been
   run on. Nothing in it is written for one processor.
 
@@ -771,7 +846,7 @@ toolkeeper run --tier pr --report build/toolkeeper/pr.json --summary "$GITHUB_ST
 ```
 
 Complete projects: [examples/cmake_demo](examples/cmake_demo) takes its
-targets from the CMake fragment, and
+targets from the CMake fragment and has a sanitizer build in a tier, and
 [examples/image_demo](examples/image_demo) takes its tools from an image;
 run `toolkeeper image` there first.
 [examples/edge/check.sh](examples/edge/check.sh) runs the edge cases, and

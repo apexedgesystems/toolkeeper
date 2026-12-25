@@ -3,6 +3,10 @@ project(toolkeeper_demo LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Sanitizers for the targets below, when TOOLKEEPER_SANITIZER names any.
+include(../../cmake/Toolkeeper.cmake)
+toolkeeper_sanitizers()
+
 # The whole integration: ask toolkeeper for its targets and include them.
 find_program(TOOLKEEPER toolkeeper REQUIRED)
 execute_process(
@@ -16,3 +20,5 @@ if(TOOLKEEPER_CCACHE_EXECUTABLE)
 endif()
 
 add_executable(hello src/hello.cpp)
+enable_testing()
+add_test(NAME hello COMMAND hello)

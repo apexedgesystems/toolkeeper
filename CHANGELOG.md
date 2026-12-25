@@ -13,6 +13,9 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper_sanitizers()`, a CMake function that builds a project with
+  the sanitizers the `TOOLKEEPER_SANITIZER` cache variable names, so that a
+  finding fails the test that meets it.
 - `toolkeeper_upx(<target>)`, a CMake function that packs an executable
   with UPX after each link when the `TOOLKEEPER_UPX` option is on, in place
   or into the file `OUTPUT` names.

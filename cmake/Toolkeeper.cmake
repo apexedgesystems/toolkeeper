@@ -3,6 +3,7 @@
 #
 # toolkeeper_init(): give a CMake project the targets its toolkeeper.toml names.
 # toolkeeper_upx(): pack an executable the project builds with UPX.
+# toolkeeper_sanitizers(): build it with the sanitizers TOOLKEEPER_SANITIZER names.
 # ==============================================================================
 include_guard(GLOBAL)
 
@@ -129,4 +130,32 @@ function(toolkeeper_upx _target)
     TARGET "${_target}" POST_BUILD ${_ready}
     COMMAND "${TOOLKEEPER_UPX_EXECUTABLE}" ${_arg_ARGS} ${_to} "$<TARGET_FILE:${_target}>"
     VERBATIM)
+endfunction()
+
+# ------------------------------------------------------------------------------
+# Sanitizers
+# ------------------------------------------------------------------------------
+
+set(TOOLKEEPER_SANITIZER "" CACHE STRING
+    "The sanitizers toolkeeper_sanitizers() builds with, under the compiler's names: address,undefined")
+
+# toolkeeper_sanitizers()
+#
+# Compiles and links every target made after the call, in its directory and
+# below, with the sanitizers TOOLKEEPER_SANITIZER lists, between commas or
+# semicolons; empty, it does nothing. The names are the compiler's own and go
+# to it as written: it knows which it has and which combine, and a build it
+# refuses fails in its words. A sanitizer's runtime must be in the whole
+# program, so there is no form for single targets. A finding fails the
+# process: undefined behaviour is the one kind that would print and go on,
+# and -fno-sanitize-recover ends that.
+function(toolkeeper_sanitizers)
+  if("${TOOLKEEPER_SANITIZER}" STREQUAL "")
+    return()
+  endif()
+  string(REPLACE ";" "," _names "${TOOLKEEPER_SANITIZER}")
+  set(_flags -fsanitize=${_names} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_compile_options(${_flags})
+  add_link_options(${_flags})
+  message(STATUS "toolkeeper: sanitizers ${_names}")
 endfunction()
