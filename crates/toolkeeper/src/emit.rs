@@ -491,6 +491,10 @@ pub fn cmake(
             "add_custom_target({prefix}{name} COMMAND ${{_tk}} {args} USES_TERMINAL VERBATIM)"
         );
     }
+    // The fragment is included into the project's own scope, so it takes
+    // its variables out again. A project whose policies predate CMake 3.21
+    // is left the loop variable too.
+    out.push_str("unset(_t)\nunset(_tk)\nunset(_tk_opts)\n");
     // A provided tool has no target. Its path goes into a cache variable,
     // which every directory and function of the build reads, when the tool
     // is one a run would call usable: installed, at the wanted version.

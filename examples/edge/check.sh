@@ -383,6 +383,22 @@ mkdir "sp ace"
 cp toolkeeper.toml "sp ace/"
 out=$("$TK" cmake --manifest "sp ace/toolkeeper.toml" 2>&1)
 expect "cmake: a manifest path with a space is carried, quoted" 0 $? "^set(_tk_opts --manifest \"$PWD/sp ace/toolkeeper.toml\" --root \"$PWD/sp ace\" " "$out"
+# The fragment is included into the project's own scope. A project whose
+# policies predate CMake 3.21 keeps a loop variable after its loop.
+"$TK" cmake >tk.cmake
+mkdir scope
+cat >scope/CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.20)
+project(scope NONE)
+include("$PWD/tk.cmake")
+foreach(name _t _tk _tk_opts)
+  if(DEFINED \${name})
+    message(SEND_ERROR "left: \${name}")
+  endif()
+endforeach()
+T
+out=$(cmake -S scope -B scope/build 2>&1)
+expect "cmake: the fragment leaves none of its variables in the project that includes it" 0 $? "Build files have been written" "$out"
 # What a fragment cannot carry is refused, and no fragment written.
 uncarried() { # <generator> <what the name holds> <directory name>
 	mkdir "$3"
