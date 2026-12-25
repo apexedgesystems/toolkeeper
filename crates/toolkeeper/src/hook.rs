@@ -128,8 +128,13 @@ pub fn install(
         }
         let script =
             format!("#!/bin/sh\n{MARK} Runs the `{tier}` tier{place}.\n{body} --hook {name}\n");
-        std::fs::write(&path, script).map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        // The script is written beside its place and moved there whole: a
+        // commit or another install that comes meanwhile reads the script
+        // that was there or this one, and never a part of either.
+        let new = dir.join(format!("{name}.{}", std::process::id()));
+        std::fs::write(&new, script)
+            .and_then(|()| std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)))
+            .and_then(|()| std::fs::rename(&new, &path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let _ = writeln!(report, "wrote {} (tier `{tier}`{place})", path.display());
     }

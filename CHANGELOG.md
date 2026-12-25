@@ -93,6 +93,13 @@ entry that begins with **Breaking:**.
 - `toolkeeper run`: a batch holds at most 128 KiB of paths, so a tool given
   many files with long paths is no longer unusable with the system's
   `Argument list too long`.
+- `toolkeeper install-hooks`: each script is moved into place whole, so
+  one of two installs at once no longer stops at a hook it takes for
+  someone else's.
+- A `version` that is not digits and dots, such as `^1.2`, `v3.12.0` or
+  `latest`, is refused when the manifest is read. It was accepted, matched
+  no installed version, and went into the image's install commands as
+  written.
 - `toolkeeper run`: a tool that a signal ended, as the system does to a
   process out of memory, is `unusable` and the run exits 2; it was counted
   as findings, which `on_finding = "report"` let pass with exit 0.

@@ -734,6 +734,18 @@ out=$("$TK" install-hooks 2>&1)
 expect "a script that only quotes the mark is not toolkeeper's, and is not overwritten" 2 $? "not written by toolkeeper" "$out"
 "$TK" remove-hooks >/dev/null 2>&1
 expect "nor removed" 0 "$(code test -f .git/hooks/pre-commit)"
+# Each of two installs at once finds the other's script whole or not yet
+# there, and never one it would take for someone else's.
+fresh
+refused=0
+for _ in $(seq 60); do
+	"$TK" install-hooks >/dev/null 2>&1 &
+	"$TK" install-hooks >/dev/null 2>&1 || refused=$((refused + 1))
+	wait $! || refused=$((refused + 1))
+done
+expect "two installs at once both succeed, sixty times over" 0 $refused
+out=$(git commit --allow-empty -m hooked 2>&1)
+expect "and the hook they leave runs its tier" 0 $? "trailing-whitespace .* skipped: no matching files" "$out"
 
 # --- paths given relative to another directory ----------------------------------
 fresh
