@@ -1111,6 +1111,19 @@ printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
 out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | head -n 1)
 expect "gitleaks is given the root as ., so its paths and its config's path rules are taken from the root" 0 0 \
 	'^gitleaks --config g.toml dir --no-banner --redact \.$' "$out"
+# A copied tool lands under the name of its executable, which the manifest
+# may give: a file name, and nothing that leaves the tools directory or
+# that a Dockerfile reads as more. Each is a TOML string's text.
+printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "shfmt-3"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a copied tool is installed under the executable name the manifest gives" 0 $? '^COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt-3$' "$(cat toolkeeper.Dockerfile)"
+rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
+for bad in '../../usr/bin/env' 'shfmt /etc/' 'shfmt\nUSER root' "\$PATH" '..' ''; do
+	printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "%s"\n' "$bad" >toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "the executable name \`$bad\` of a copied tool is refused, and nothing is written" 2 $? \
+		"^toolkeeper: tool .shfmt.: the image copies it under its executable's name, which must be a file name of letters, digits and . _ + -$" "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
+done
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1

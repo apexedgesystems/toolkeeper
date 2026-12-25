@@ -591,6 +591,9 @@ project commits both and uses them the same way on a workstation and in CI.
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds
   lowercase letters, digits, `+`, `-` and `.`, and carries no version.
+- A tool copied from its image lands in `/opt/toolkeeper/bin` under the
+  name of its executable, so a `bin` the manifest gives it is a file name
+  of letters, digits and `. _ + -`, or `image` refuses the manifest.
 - `[image] base`, `node` and `name` are each written as given into a line
   of a generated file, so each holds letters, digits and `. _ - / : @`
   only, and begins with a letter or digit.

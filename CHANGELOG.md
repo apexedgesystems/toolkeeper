@@ -47,6 +47,11 @@ entry that begins with **Breaking:**.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.
+- **Breaking:** `toolkeeper image` refuses a tool copied from its image
+  whose executable name is not a file name of letters, digits and
+  `. _ + -`; the name was written into the Dockerfile's `COPY` line as
+  given, where `..` left the tools directory and a space or a line break
+  added words or instructions. Give `bin` a file name.
 - **Breaking:** `[image] base`, `node` and `name` hold letters, digits and
   `. _ - / : @` only, and begin with a letter or digit; `toolkeeper image`
   wrote any other text into the Dockerfile or the compose file, where a

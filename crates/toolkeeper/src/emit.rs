@@ -225,6 +225,16 @@ fn dockerfile(
         let version = t.version.as_deref();
         match &t.recipe {
             Recipe::Copy { image, path, bin } => {
+                // The executable's name ends the line's last word, a path
+                // under `PREFIX`: a file name, with nothing that leaves that
+                // directory or that a Dockerfile reads as more.
+                if !crate::manifest::target_name(bin) || bin.starts_with('.') {
+                    return Err(format!(
+                        "tool `{}`: the image copies it under its executable's name, which must \
+                         be a file name of letters, digits and . _ + -",
+                        t.name
+                    ));
+                }
                 let from = pinned(&image_ref(image, version))?;
                 let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
             }
