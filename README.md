@@ -34,7 +34,7 @@ cargo install --locked --path toolkeeper/crates/toolkeeper   # puts toolkeeper i
 
 This needs Rust 1.89 or newer and git. toolkeeper itself is one executable
 of about 2 MB. The tools a manifest names are separate programs: they come
-from the host or from the [generated image](#image), and `toolkeeper
+from the host or from the [generated image](#image-1), and `toolkeeper
 doctor` says which are present. The [built-in checks](#catalogue) need
 nothing else.
 
@@ -157,7 +157,7 @@ toolkeeper remove-hooks
 
 ### image
 
-Writes a Dockerfile and a compose file for an [image](#image) of the
+Writes a Dockerfile and a compose file for an [image](#image-1) of the
 manifest's tools.
 
 ```text
@@ -167,7 +167,7 @@ toolkeeper image [--check | --lock]
 | Option    | Description                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `--check` | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
-| `--lock`  | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image) (optional). |
+| `--lock`  | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image-1) (optional). |
 
 ### cmake
 
@@ -348,27 +348,23 @@ without search permission, a path through a directory link that leads to
 itself, or a target that is there but takes more than 40 links to reach
 once the links in its directories are counted.
 
-trivy, osv-scanner and semgrep each scan the whole project once, and
-unlike the other tools they use the network when they run. What trivy
-0.77.0, osv-scanner 2.8.1 and semgrep 1.190.0 did in the generated image:
+trivy, osv-scanner and semgrep each scan the whole project once, and use
+the network when they run. A scanner that cannot reach it exits with a
+status other than 0, so the result is `findings` and its own output says
+why.
 
-| Scanner       | Scans                                                                        | Uses the network for                                                                | With no network                                                         |
-| ------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `trivy`       | Lock files and secrets, in every file under the root, those git ignores too. | Its vulnerability database, when it holds none or a newer one is due, daily.        | Exits 1 before it scans.                                                |
-| `osv-scanner` | The lock files git does not ignore.                                          | Every run: it asks `api.osv.dev` about the packages the lock files name.            | Exits 127 after 19 seconds.                                             |
-| `semgrep`     | The files git does not ignore, with the rules `config` names.                | Rules that `config` names in semgrep's registry, such as `p/default`, at every run. | Rules in the project: scans. Registry rules: exits 2 after 100 seconds. |
-
-- Each of those exits is a status other than 0, so the result is `findings`
-  and the scanner's own output says why.
-- semgrep has no default rules, so a `[tool.semgrep]` without `config` is
-  no check: semgrep exits 2 at once with "Cannot create auto config when
-  metrics are off", and the result is `findings`. Add a `config` that names
-  a rule file or directory in the project, or a registry set.
-- osv-scanner exits 128 on a project with no lock file.
-- trivy keeps its database, 1.9 GB, below the home directory. The image
-  holds none and `docker compose run --rm` keeps none, so each run there
-  fetched it, in 18 to 26 seconds. `args = ["--scanners", "secret"]`
-  leaves the database out and needs no network.
+- `trivy` reads lock files and secrets in every file under the root, those
+  git ignores too. It fetches its vulnerability database, 1.9 GB, when it
+  holds none or a newer one is due; the image holds none, so each run in a
+  new container fetches it. `args = ["--scanners", "secret"]` leaves the
+  database out and needs no network.
+- `osv-scanner` reads the lock files git does not ignore and asks
+  `api.osv.dev` about their packages at every run. A project with no lock
+  file is a status other than 0 too.
+- `semgrep` reads the files git does not ignore with the rules `config`
+  names: a rule file or directory in the project, which needs no network,
+  or a set in semgrep's registry, fetched at every run. It has no default
+  rules, so `[tool.semgrep]` without `config` fails at once.
 - trivy and semgrep are given their options that turn off usage reports
   and the look for a newer version.
 
@@ -542,34 +538,25 @@ add_executable(app src/main.cpp)
 toolkeeper_upx(app)
 ```
 
-`toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])` does
-this when the cache option `TOOLKEEPER_UPX` is on:
+`toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])` packs
+when the cache option `TOOLKEEPER_UPX` is on. It is off by default: packing
+adds to every link, and a debugger finds no `main` in a packed executable.
 
-- Packing is off by default (`-DTOOLKEEPER_UPX=ON` turns it on): it adds to
-  every link, and a debugger finds no `main` in a packed executable. Off,
-  the call checks the target and adds nothing to the build.
 - The executable is packed in place as the last step of its link, so what
-  the build runs, tests and installs is the packed file. A build with
-  nothing to link packs nothing, and turning the option on or off links the
-  executable again.
-- With `OUTPUT <file>` the executable is left as linked and the packed
-  file is written there instead, after every link, in place of an earlier
-  one. A relative path is taken from the current binary directory, its
-  directory is made, and the build's `clean` removes the file. Nothing
-  installs it: the project does, or leaves it.
-- `ARGS` are given to UPX ahead of the file; without them UPX chooses the
-  compression. Its output is shown as it prints it. `ARGS -qq` makes that
-  one line, and UPX then gives no reason when it refuses a file that is
-  packed already.
+  the build runs, tests and installs is the packed file. With
+  `OUTPUT <file>` it is left as linked and the packed file is written
+  there, from the current binary directory when the path is relative; the
+  build's `clean` removes it and nothing installs it.
+- `ARGS` go to UPX ahead of the file; without them UPX chooses the
+  compression.
 - UPX is the file the cache entry `TOOLKEEPER_UPX_EXECUTABLE` names, and
-  the function looks for no other. `toolkeeper_init()` sets the entry for a
-  manifest that names `[tool.upx]`, so call it first; without that entry
-  in the manifest, pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`. With packing
-  on and the entry empty, configuring fails and says both.
-- A target that is not an executable the project builds, such as a library
-  or an imported executable, is refused when configuring, with packing off
-  too. What UPX refuses fails the build with UPX's message: an executable
-  for a processor it does not pack, or a second call for one target.
+  the function looks for no other. `toolkeeper_init()` sets the entry for
+  a manifest that names `[tool.upx]`, so call it first; without that,
+  pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`. With packing on and the entry
+  empty, configuring fails.
+- A target that is not an executable the project builds is refused when
+  configuring, with packing off too. What UPX refuses fails the build with
+  UPX's message.
 
 ### Make
 
@@ -595,49 +582,27 @@ or root path that holds `#` or a line break; a path with spaces is carried.
 toolkeeper_sanitizers()              # then the targets
 ```
 
-`toolkeeper_sanitizers()` comes with `toolkeeper_init()`, or from an
-`include()` of this repository's `cmake/Toolkeeper.cmake`. It compiles and
-links every target made after the call, in its directory and below, with
-the sanitizers the cache variable `TOOLKEEPER_SANITIZER` lists. Empty, as
-it is by default, nothing is added: the call stays in the project and each
-build directory chooses.
+`toolkeeper_sanitizers()` compiles and links every target made after the
+call, in its directory and below, with the sanitizers the cache variable
+`TOOLKEEPER_SANITIZER` lists. Empty, as it is by default, nothing is added:
+the call stays in the project and each build directory chooses.
 
 ```bash
 cmake -S . -B build/asan -DTOOLKEEPER_SANITIZER=address,undefined
 ```
 
 - The names are the compiler's own, between commas or semicolons, and go
-  to it as written. The flags, to compile and to link, are
-  `-fsanitize=<names>`, `-fno-sanitize-recover=all` and
-  `-fno-omit-frame-pointer`. Without the second, undefined behaviour is
-  reported and the program goes on to exit 0; with it, a finding gives the
-  process a status other than 0, so the test that meets it fails.
-- Nothing else is set. Optimization and debug information stay the build
-  type's, and runtime options such as `ASAN_OPTIONS` stay with the command
-  that runs the tests.
-- Where the call stands decides what is instrumented: every target and
-  subdirectory made after it, a dependency fetched after it included, and
-  nothing made before it. There is no form for named targets, since a
-  sanitizer's runtime has to be in the whole program. It needs no
-  `toolkeeper_init()`.
-- toolkeeper keeps no list of names. The compiler knows which sanitizers
-  it has and which combine, and what it refuses fails the build, not the
-  configure step, in its words. A toolchain without the sanitizer's
-  runtime is given the flags like any other: for `address`,
-  arm-none-eabi-gcc 13.2 ended the link with `cannot find -lasan`. Below,
-  `nosuch` and `address,thread` from GCC 14 and Clang 21, and
-  `realtime,undefined` from Clang 21:
-
-```text
-g++-14: error: unrecognized argument to '-fsanitize=' option: 'nosuch'
-clang++-21: error: unsupported argument 'nosuch' to option '-fsanitize='
-cc1plus: error: '-fsanitize=thread' is incompatible with '-fsanitize=address'
-clang++-21: error: invalid argument '-fsanitize=address' not allowed with '-fsanitize=thread'
-clang++-21: error: invalid argument '-fsanitize=realtime' not allowed with '-fsanitize=undefined'
-```
+  to it as written: what it refuses fails the build in its words. The
+  flags are `-fsanitize=<names>`, `-fno-sanitize-recover=all` and
+  `-fno-omit-frame-pointer`, so a finding ends the process with a failure
+  status and the test that meets it fails.
+- Nothing else is set: optimization, debug information and runtime options
+  such as `ASAN_OPTIONS` stay the project's. There is no form for named
+  targets, since a sanitizer's runtime has to be in the whole program.
 
 A sanitizer run joins a tier as a project command, with a build directory
-of its own:
+of its own. It runs where the compiler is, which is not the generated
+[image](#image-1):
 
 ```toml
 [tool.asan]
@@ -647,11 +612,6 @@ run = ["sh", "-c", """
   ctest --test-dir build/asan --output-on-failure"""]
 tiers = ["nightly"]
 ```
-
-`toolkeeper run --tier nightly` then builds and tests under the sanitizer
-beside the tier's other tools, and `check-asan` is its CMake and make
-target. It runs where the compiler is, which is not the generated
-[image](#image-1).
 
 ### Image
 
@@ -691,7 +651,10 @@ project commits both and uses them the same way on a workstation and in CI;
   that holds `/toolkeeper` replaces that stage.
 - The compose file has one service that builds the Dockerfile, mounts the
   project at `/work` and runs `toolkeeper` as `TOOLKEEPER_UID` and
-  `TOOLKEEPER_GID`, so a fix writes files the caller owns.
+  `TOOLKEEPER_GID`, so a fix writes files the caller owns. The
+  Dockerfile's last instruction is `USER 1000:1000`, an ordinary user by
+  number, which the service's user replaces; an image built `FROM` the
+  tools image writes `USER root` before it installs anything.
 - `toolkeeper image --lock` also writes a lock file beside the manifest,
   under the manifest's name with the extension `lock` (`toolkeeper.lock`):
   a line per image the Dockerfile names, with the digest its registry
@@ -784,7 +747,7 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 ### GitHub Actions
 
 This repository is also an action: a step that runs one tier in the
-project's [image](#image), on a runner with docker and its compose plugin.
+project's [image](#image-1), on a runner with docker and its compose plugin.
 The [examples](#examples) show a job.
 
 | Input          | Description                                                                                                                                 |
@@ -863,34 +826,17 @@ The [examples](#examples) show a job.
   workstation it was measured on, Linux 6.8 now and then refused a path
   through more than 20 links that it otherwise follows. The check is then
   unusable for that run, not a finding; run it again.
-- `toolkeeper_upx()` has been run with CMake 3.24 and 3.28, UPX 4.2.2, and
-  the Makefile and Ninja generators. Called with packing on from another
-  directory than the one that creates the target, or with an alias, CMake
-  stops with `TARGET ... was not created in this directory`.
-- With a multi-configuration generator the option packs every
-  configuration, each into the one `OUTPUT` unless that holds `$<CONFIG>`;
-  an expression that names a target is refused there by CMake.
-  Turning the option off leaves an earlier `OUTPUT` where it is. One
-  deleted by hand comes back at the next link under the Makefile
-  generators; Ninja links again for it.
-- Installing a packed executable: CMake cannot rewrite the run path of
-  one, so an executable that links a shared library of the build tree is
-  installed still naming that tree, without a message;
-  `CMAKE_BUILD_WITH_INSTALL_RPATH` links it with the installed run path
-  from the start. `cmake --install --strip` prints `strip`'s refusal of
-  each packed file and installs it as packed; `-s` on the link line strips
-  before the packing.
-- `toolkeeper_sanitizers()` has been run with `address`, `undefined` and
-  `thread` under GCC 13, 14 and 16 and Clang 19, 20 and 21, with `memory`
-  under those Clangs and with `realtime` under Clang 20 and 21: a program
-  with a defect its sanitizer finds exited with a failure status each
-  time. GCC refused `memory` and `realtime`, and Clang 19 `realtime`.
-- In a Docker container with the default seccomp profile, on a host with
-  32 bits of address randomization (`vm.mmap_rnd_bits`), a program with no
-  defect failed as it started in 9 or more of 20 runs under the thread and
-  memory sanitizers. With `--security-opt seccomp=unconfined` it ran every
-  time under Clang 19 and 21 and GCC 16; under GCC 13 and 14 it needed
-  `setarch -R` in front of it too.
+- `toolkeeper_upx()` called with packing on from another directory than
+  the one that creates the target, or with an alias, is stopped by CMake.
+  With a multi-configuration generator every configuration is packed into
+  the one `OUTPUT` unless that holds `$<CONFIG>`. Turning the option off
+  leaves an earlier `OUTPUT` where it is.
+- CMake cannot rewrite the run path of a packed executable at install: one
+  that links a shared library of the build tree is installed still naming
+  that tree, without a message, unless `CMAKE_BUILD_WITH_INSTALL_RPATH`
+  links it with the installed run path from the start. `cmake --install
+  --strip` installs each packed file as packed, with `strip`'s refusal
+  printed; `-s` on the link line strips before the packing.
 - Linux is the supported system, and x86_64 the only processor it has been
   run on. Nothing in it is written for one processor.
 

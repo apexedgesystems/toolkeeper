@@ -86,8 +86,6 @@ endfunction()
 # UPX
 # ------------------------------------------------------------------------------
 
-option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
-
 # toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])
 #
 # With TOOLKEEPER_UPX on, packs the executable <target> each time it is
@@ -99,6 +97,7 @@ option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" 
 # no other: the targets fragment sets it for a manifest that names upx, so no
 # second lookup can choose a UPX the manifest's version check refused.
 function(toolkeeper_upx _target)
+  option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
   if(DEFINED _arg_UNPARSED_ARGUMENTS OR "OUTPUT" IN_LIST _arg_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) takes one file after OUTPUT and UPX's arguments after ARGS: ${_arg_UNPARSED_ARGUMENTS}")
@@ -136,9 +135,6 @@ endfunction()
 # Sanitizers
 # ------------------------------------------------------------------------------
 
-set(TOOLKEEPER_SANITIZER "" CACHE STRING
-    "The sanitizers toolkeeper_sanitizers() builds with, under the compiler's names: address,undefined")
-
 # toolkeeper_sanitizers()
 #
 # Compiles and links every target made after the call, in its directory and
@@ -150,6 +146,8 @@ set(TOOLKEEPER_SANITIZER "" CACHE STRING
 # process: undefined behaviour is the one kind that would print and go on,
 # and -fno-sanitize-recover ends that.
 function(toolkeeper_sanitizers)
+  set(TOOLKEEPER_SANITIZER "" CACHE STRING
+      "The sanitizers toolkeeper_sanitizers() builds with, under the compiler's names: address,undefined")
   if("${TOOLKEEPER_SANITIZER}" STREQUAL "")
     return()
   endif()

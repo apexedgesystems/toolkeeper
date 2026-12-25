@@ -37,9 +37,8 @@ contribution follows.
   rustup installs it on the first `cargo` command.
 - git, Bash, Python 3, GNU make, and CMake 3.24 or newer with a C compiler,
   for the edge cases in the `build` tier, run as an ordinary user and not
-  as root. Where the compiler has UndefinedBehaviorSanitizer they also
-  build through the sanitizer helper; without CMake or a compiler, that
-  section says it was left out.
+  as root. The compiler needs its UndefinedBehaviorSanitizer runtime: the
+  cases build through the sanitizer helper.
 - Docker with the compose plugin, only for the format tier and for work on
   image generation.
 
@@ -108,18 +107,20 @@ using a release depends on:
 - the keys of `toolkeeper.toml`, and the names of the catalogue's tools;
 - the commands, options and exit codes of the `toolkeeper` executable;
 - the JSON report, versioned by its `schema` field;
-- the names of the generated files, of the targets in the CMake and make
-  fragments, and of the variables those fragments read;
+- the names of the generated files, the lock file among them, of the
+  targets in the CMake and make fragments, and of the variables those
+  fragments read;
 - the `toolkeeper_init()`, `toolkeeper_upx()` and `toolkeeper_sanitizers()`
-  CMake functions and the cache options they read, `TOOLKEEPER_SANITIZER`
-  among them;
+  CMake functions and the cache variables they and the fragment read or
+  set: `TOOLKEEPER_EXECUTABLE`, `TOOLKEEPER_UPX`, `TOOLKEEPER_SANITIZER` and
+  `TOOLKEEPER_<NAME>_EXECUTABLE`;
 - the generated image's tools directory `/opt/toolkeeper`, with its
   `apt.sh` and the four directories its path line names, which another
   image copies, runs and names;
 - the inputs of the GitHub action.
 
-How a catalogue tool is invoked, the text of the generated Dockerfile and
-hook scripts, and the wording of messages are not part of it.
+How a catalogue tool is invoked, the text of the generated Dockerfile, lock
+file and hook scripts, and the wording of messages are not part of it.
 
 ### Changelog Entries
 

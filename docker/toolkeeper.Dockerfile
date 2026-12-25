@@ -35,4 +35,5 @@ COPY --from=node /opt/toolkeeper/node /opt/toolkeeper/node
 COPY --from=rust /opt/rust /opt/toolkeeper/rust
 COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
 ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
+USER 1000:1000
 # Project commands, not installed here: advisories, doc, edge, test

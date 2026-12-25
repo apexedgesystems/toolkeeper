@@ -291,6 +291,8 @@ fn dockerfile(
     // it runs, and the rustc beside them that gives the version, are these
     // and not any the base image holds. The Python environment and node are
     // behind them, so the base image's python3, pip and node stay its own.
+    // The image runs as an ordinary user by number, which needs no account
+    // on any base; the compose service names the caller's in its place.
     let _ = write!(
         out,
         "FROM {}\n\
@@ -300,7 +302,8 @@ fn dockerfile(
           && git config --system --add safe.directory '*'\n\
          {layers}\
          COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
-         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:{PREFIX}/python/bin:{PREFIX}/node/bin\"\n",
+         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:{PREFIX}/python/bin:{PREFIX}/node/bin\"\n\
+         USER 1000:1000\n",
         pinned(project.image.base.as_deref().unwrap_or("ubuntu:24.04"))?,
         apt_script(project)?
     );

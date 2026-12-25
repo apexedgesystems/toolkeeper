@@ -44,9 +44,14 @@ entry that begins with **Breaking:**.
 
 ### Changed
 
-- **Breaking:** a manifest tool named `upx`, `doxygen` or `ccache` that
-  gives its own `run` is a catalogue tool, which the image installs. Run
-  `toolkeeper image` again, or rename the tool to keep it a project command.
+- **Breaking:** a manifest tool that gives its own `run` under one of the
+  nine names new to the catalogue (`clippy`, `taplo`, `include-what-you-use`,
+  `trivy`, `osv-scanner`, `semgrep`, `upx`, `doxygen`, `ccache`) is a
+  catalogue tool, which the image installs. Run `toolkeeper image` again,
+  or rename the tool to keep it a project command.
+- **Breaking:** the generated Dockerfile ends with `USER 1000:1000`, so the
+  image runs as an ordinary user where no user is named. An image built
+  `FROM` it writes `USER root` before it installs anything.
 - `toolkeeper image`: every tool that is not a distribution package is in
   `bin`, `python`, `node` or `rust` under `/opt/toolkeeper`, and none in
   `/usr/local/bin`, `/opt/node` or `/opt/rust`. The Dockerfile holds a
