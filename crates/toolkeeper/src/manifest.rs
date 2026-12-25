@@ -45,31 +45,27 @@ impl Cmd {
     }
 }
 
-/// `toolkeeper.toml` as written.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// `toolkeeper.toml` as written. An omitted key takes its type's empty value,
+/// here and in every table below.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct ManifestFile {
     /// Tier name to a one-line description. A tool may only name these.
-    #[serde(default)]
     tiers: BTreeMap<String, String>,
     /// Globs of the files tools may be given. Empty: every project file.
-    #[serde(default)]
     include: Vec<String>,
     /// Globs no tool is given, on top of what git already ignores.
-    #[serde(default)]
     exclude: Vec<String>,
-    #[serde(default)]
     image: Image,
     /// Git hook name to the tier it runs: `pre-commit` or `pre-push`.
-    #[serde(default)]
     hooks: BTreeMap<String, String>,
-    #[serde(default, rename = "tool")]
+    #[serde(rename = "tool")]
     tools: BTreeMap<String, ToolEntry>,
 }
 
 /// Settings for the generated image.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Image {
     /// Base image; Debian or Ubuntu, since recipes are apt and pip.
     pub base: Option<String>,
@@ -83,7 +79,6 @@ pub struct Image {
     pub node: Option<String>,
     /// Distribution packages installed beside the tools: what the project's
     /// own commands call, such as `make`.
-    #[serde(default)]
     pub packages: Vec<String>,
     /// The git repository the image builds toolkeeper from; toolkeeper's own
     /// when omitted.
@@ -95,21 +90,16 @@ pub struct Image {
 
 /// One `[tool.<name>]` table.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct ToolEntry {
     version: Option<String>,
-    #[serde(default)]
     tiers: Vec<String>,
-    #[serde(default)]
     on_finding: OnFinding,
     config: Option<String>,
-    #[serde(default)]
     args: Vec<String>,
     /// Packages installed beside the tool, such as its plugins.
-    #[serde(default)]
     with: Vec<String>,
     files: Option<Vec<String>>,
-    #[serde(default)]
     exclude: Vec<String>,
     bin: Option<String>,
     run: Option<Cmd>,
@@ -119,23 +109,18 @@ struct ToolEntry {
 
 /// One catalogue entry.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct ToolDef {
     bin: Option<String>,
     version_args: Option<Vec<String>>,
     version_bin: Option<String>,
-    #[serde(default)]
     files: Vec<String>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
-    #[serde(default)]
     config_args: Vec<String>,
     needs: Option<String>,
-    #[serde(default)]
     serial: bool,
-    #[serde(default)]
     builtin: bool,
-    #[serde(default)]
     probe_pip: bool,
     apt: Option<String>,
     apt_key: Option<String>,
