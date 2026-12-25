@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+# A newer run for the same pull request or branch replaces the one in
+# progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
