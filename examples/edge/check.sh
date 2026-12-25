@@ -317,6 +317,22 @@ fresh
 printf '\n[image]\ndir = "/tmp"\n' >>toolkeeper.toml
 out=$("$TK" image 2>&1)
 expect "an image directory outside the root is refused" 2 $? "under the project root" "$out"
+# The base, the node tag and the image's name are each written into a line
+# of a generated file as they are, so each is the text of a reference and
+# nothing that either file reads as more. Each is a TOML string's text.
+fresh
+printf '\n[image]\nbase = "registry.example:5000/Team_a/base-img:1.2"\nnode = "22.1-bookworm-slim"\nname = "team/proj_tools.v2"\n[tool.prettier]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
+expect "a base with a registry and a port, a node tag and a name with a path are written as given" 0 $? "^3$" \
+	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e '^FROM registry.example:5000/Team_a/base-img:1.2$' -e '^FROM node:22.1-bookworm-slim AS node$' -e "^    image: \${TOOLKEEPER_IMAGE:-team/proj_tools.v2}:[0-9a-f]*\$")"
+for bad in 'base = ubuntu AS toolkeeper' 'base = --platform=linux/arm64' "base = ubuntu:\${TOOLKEEPER}" 'base = ubuntu\nUSER root' \
+	'node = 22 AS toolkeeper' 'node = 22\nRUN id' 'name = tools}:x\n    privileged: true' 'name = tools #x' 'name = '; do
+	fresh
+	printf '\n[image]\n%s = "%s"\n[tool.prettier]\n' "${bad%% = *}" "${bad#* = }" >>toolkeeper.toml
+	out=$("$TK" image 2>&1)
+	expect "[image] $bad, which is more than a reference, is refused, and nothing is written" 2 $? \
+		"^toolkeeper: \[image\] ${bad%% = *} takes letters, digits and .* beginning with a letter or digit$" "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
+done
 
 # --- the make fragment ---------------------------------------------------------
 fresh

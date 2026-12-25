@@ -595,6 +595,25 @@ pub fn image(
     project: &Project,
     pinned: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<[(&'static str, String); 2], String> {
+    // Each is part of an image reference, written as it is into a line of
+    // the Dockerfile or of the compose file: letters, digits and the marks
+    // a reference holds, none of which either file reads as its own.
+    let image = &project.image;
+    for (key, value) in [
+        ("base", &image.base),
+        ("node", &image.node),
+        ("name", &image.name),
+    ] {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-/:@".contains(c);
+        if value.as_deref().is_some_and(|v| {
+            !v.starts_with(|c: char| c.is_ascii_alphanumeric()) || !v.chars().all(plain)
+        }) {
+            return Err(format!(
+                "[image] {key} takes letters, digits and . _ - / : @ only, beginning with a \
+                 letter or digit"
+            ));
+        }
+    }
     let mount = match image_dir(project)?.components().count() {
         0 => ".".to_owned(),
         depth => vec![".."; depth].join("/"),

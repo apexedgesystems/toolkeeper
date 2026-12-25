@@ -47,6 +47,11 @@ entry that begins with **Breaking:**.
 - **Breaking:** `gitleaks` scans the project root as `.` and no longer by
   its absolute path, so a finding names its file from the root. Write an
   allowlist path in its config from the root too: `^config\.toml$`.
+- **Breaking:** `[image] base`, `node` and `name` hold letters, digits and
+  `. _ - / : @` only, and begin with a letter or digit; `toolkeeper image`
+  wrote any other text into the Dockerfile or the compose file, where a
+  space or a line break added words, instructions or keys. Give the
+  reference alone.
 - **Breaking:** a `with` package that is empty, begins with `-` or holds a
   control character is refused when the manifest is read; `toolkeeper image`
   wrote it into the install command, where a line break added a Dockerfile

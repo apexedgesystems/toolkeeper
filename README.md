@@ -591,6 +591,9 @@ project commits both and uses them the same way on a workstation and in CI.
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds
   lowercase letters, digits, `+`, `-` and `.`, and carries no version.
+- `[image] base`, `node` and `name` are each written as given into a line
+  of a generated file, so each holds letters, digits and `. _ - / : @`
+  only, and begins with a letter or digit.
 - toolkeeper is built in a first stage with `cargo install --locked`, from
   `[image] toolkeeper_git` at `[image] toolkeeper_rev` (best a commit id,
   which cannot move), or else at the tag of the version that generated the
