@@ -991,7 +991,7 @@ expect "the image installs the packages the manifest names, and node's library b
 printf '[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "an image with no node tool installs no library for node" 1 "$(code grep -e libatomic1 -e ' make ' toolkeeper.Dockerfile)"
-for bad in 'make; id' 'Make' '-y' 'a b' ''; do
+for bad in 'make;id' 'Make' '-y' 'a b' ''; do
 	fresh
 	printf '\n[image]\npackages = ["%s"]\n' "$bad" >>toolkeeper.toml
 	out=$("$TK" image 2>&1)
