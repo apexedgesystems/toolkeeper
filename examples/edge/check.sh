@@ -1171,6 +1171,14 @@ git commit -q -am ours
 git merge -q other >/dev/null 2>&1
 out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
 expect "in a merge that left a conflict its markers are findings" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git merge --abort
+git cherry-pick other >/dev/null 2>&1
+out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
+expect "and so are those of a cherry-pick that left one" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git cherry-pick --abort
+git revert --no-edit HEAD~1 >/dev/null 2>&1
+out=$("$TK" run --manifest m12.toml --tool check-merge-conflict 2>&1)
+expect "and of a revert" 1 $? "^a.txt:1: merge conflict marker$" "$out"
 
 # --- the repository and revision the image builds toolkeeper from -----------------
 # The generated command is run by a shell, with a stand-in for cargo that

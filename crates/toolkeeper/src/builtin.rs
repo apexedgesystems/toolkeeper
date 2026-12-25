@@ -158,12 +158,20 @@ fn staged_added() -> Result<Vec<String>, String> {
     git::paths(Path::new("."), &added)
 }
 
-/// Whether a merge or a rebase is under way: only then is a line of equals
-/// signs a conflict marker and not a heading underline.
+/// Whether a merge, a rebase, a cherry-pick or a revert is under way: only
+/// then is a line of equals signs a conflict marker and not a heading
+/// underline.
 fn merging() -> Result<bool, String> {
+    const UNDER_WAY: [&str; 5] = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+    ];
     let dir = git::line(Path::new("."), &["rev-parse", "--git-dir"])?;
     let has = |name: &str| Path::new(&dir).join(name).exists();
-    Ok(has("MERGE_MSG") && (has("MERGE_HEAD") || has("rebase-apply") || has("rebase-merge")))
+    Ok(has("MERGE_MSG") && UNDER_WAY.iter().any(|name| has(name)))
 }
 
 /// The 1-based numbers of the lines in `data` that begin with a conflict marker.

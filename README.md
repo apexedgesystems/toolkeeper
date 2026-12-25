@@ -291,15 +291,15 @@ The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
 bytes; the others look at what git records.
 
-| Check                     | Finding                                                               | Fix mode                          |
-| ------------------------- | --------------------------------------------------------------------- | --------------------------------- |
-| `trailing-whitespace`     | Spaces, tabs, vertical tabs or form feeds at the end of a line.       | Removes them.                     |
-| `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                             | The more frequent; `\n` on a tie. |
-| `check-added-large-files` | A file the index adds that is over 500 KB.                            | None.                             |
-| `check-merge-conflict`    | A conflict marker at the start of a line, during a merge or a rebase. | None.                             |
-| `check-symlinks`          | An indexed link that leads nowhere.                                   | None.                             |
-| `forbid-submodules`       | A submodule in the index.                                             | None.                             |
-| `forbid-new-submodules`   | A submodule the index adds.                                           | None.                             |
+| Check                     | Finding                                                                                        | Fix mode                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------- |
+| `trailing-whitespace`     | Spaces, tabs, vertical tabs or form feeds at the end of a line.                                | Removes them.                     |
+| `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                                                      | The more frequent; `\n` on a tie. |
+| `check-added-large-files` | A file the index adds that is over 500 KB.                                                     | None.                             |
+| `check-merge-conflict`    | A conflict marker at the start of a line, during a merge, a rebase, a cherry-pick or a revert. | None.                             |
+| `check-symlinks`          | An indexed link that leads nowhere.                                                            | None.                             |
+| `forbid-submodules`       | A submodule in the index.                                                                      | None.                             |
+| `forbid-new-submodules`   | A submodule the index adds.                                                                    | None.                             |
 
 `check-symlinks` skips a link the working tree does not hold and passes a
 link the system follows in one lookup. A link whose target is not there, or
@@ -808,9 +808,8 @@ The [examples](#examples) show a job.
 - `check-added-large-files` measures the working file. One that a clean
   filter stores as a short pointer, as Git LFS does, is a finding by its
   own size; this was run with a stand-in filter, not with Git LFS.
-- `check-merge-conflict` looks while a merge or a rebase is stopped on a
-  conflict. The markers that a `git cherry-pick`, a `git revert` or a
-  `git stash pop` in conflict leaves pass.
+- `check-merge-conflict` passes the markers a `git stash pop` in conflict
+  leaves: git keeps no record that one is under way.
 - A submodule's files, and those of another repository nested in the
   tree, are in no list: run toolkeeper in that repository. Nor is a file
   the index holds and the working tree does not, as outside a sparse
