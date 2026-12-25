@@ -162,6 +162,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     if o.hook.is_some() && o.tier.is_some() {
         return Err("--hook and --tier each name the tier to run; give one of them".to_owned());
     }
+    if o.on("--check") && o.on("--lock") {
+        return Err("--check writes nothing and --lock a file; give one".to_owned());
+    }
     // The prefix begins every target's name, so it is held to what a name
     // may be, and to a first character the build tools do not read as an
     // option. Without a prefix a target would take the name of a tool or a
@@ -485,12 +488,8 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             );
         }
         "image" => {
-            let (check, lock) = (o.on("--check"), o.on("--lock"));
-            if check && lock {
-                return Err("--check writes nothing and --lock a file; give one".to_owned());
-            }
-            let files = image_files(&project, &manifest, lock)?;
-            return write_or_check(&root, emit::image_dir(&project)?, &files, check);
+            let files = image_files(&project, &manifest, o.on("--lock"))?;
+            return write_or_check(&root, emit::image_dir(&project)?, &files, o.on("--check"));
         }
         "list" => (emit::list(&tools), 0),
         "files" => (run::files(&project, &tools, &root, staged)?, 0),
