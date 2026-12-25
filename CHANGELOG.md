@@ -51,15 +51,12 @@ entry that begins with **Breaking:**.
   or rename the tool to keep it a project command.
 - **Breaking:** a tool that gives its own `run` under a catalogue name runs
   as written, with no `files`, `fix`, config flag or `needs` of the
-  catalogue's; it took them before. Give the tool its own `files`. A name
-  added to the catalogue therefore changes no command of a manifest that
-  already used it.
+  catalogue's; it took them before. Give the tool its own `files`.
 - **Breaking:** the generated Dockerfile ends with `USER 1000:1000`, so the
   image runs as an ordinary user where no user is named. An image built
   `FROM` it writes `USER root` before it installs anything.
-- The built-in checks ask git less at a commit: with the seven in the hook
-  tier and one file staged, a repository of 100,000 files took 0.25 s
-  before and takes 0.14 s.
+- The built-in checks take less time at a commit in a repository of many
+  files.
 - `toolkeeper image`: the Dockerfile no longer lists the project's own
   commands in a comment, so adding or renaming one leaves the image tag as
   it was. Every tag changes once.
@@ -76,11 +73,6 @@ entry that begins with **Breaking:**.
   failed.
 - `toolkeeper run --summary`: a line of a failing tool's output is cut at
   6.4 KiB, so one long line no longer makes a summary of megabytes.
-- `toolkeeper cmake`: the fragment says which provided tool is not usable,
-  and `toolkeeper_upx()` no longer advises adding a `[tool.upx]` that is
-  there.
-- `toolkeeper run` with provided tools alone selected is refused; it
-  exited 0 with nothing checked.
 - A tool name the catalogue does not hold is reported with the version of
   the toolkeeper that was asked, since a newer one may hold it.
 - `toolkeeper image`: the stage that builds toolkeeper installs it into a
