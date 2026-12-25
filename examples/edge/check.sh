@@ -1349,7 +1349,7 @@ expect "a summary that cannot be written: exit 2, and the report says so beside 
 	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: No space left on device.*"result": "pass".*toolkeeper: could not write the summary: /dev/full' "$(cat r.json err | tr -s '\n ' ' ')"
 both /dev/full s.md
 expect "a report that cannot be written: exit 2, the reason, and the summary still written" 2 $? \
-	'| echo | pass | .*toolkeeper: /dev/full: No space left on device' "$(cat s.md err 2>&1 | tr -s '\n ' ' ')"
+	'| echo | pass | .*toolkeeper: could not write the report: /dev/full: No space left on device' "$(cat s.md err 2>&1 | tr -s '\n ' ' ')"
 # One file cannot hold both, however the path to it is written: refused
 # before anything runs, so the marker tool leaves no mark, no directory is
 # made and what a file held stays. Each name of a path is resolved by the
@@ -1414,7 +1414,7 @@ unreached() { # <path that cannot be reached> <the reason given>
 		"$([ -e ran ] && echo ran) $(tr -s '\n ' ' ' <r.json | grep -o '"output_error": .*')"
 	outputs "$1" r.json
 	expect "a report that cannot be reached ($1) is not the summary's file: the tool runs and the summary holds its result" 2 $? \
-		"^ran kept .*| mark | pass | .*toolkeeper: $1: $2" \
+		"^ran kept .*| mark | pass | .*toolkeeper: could not write the report: $1: $2" \
 		"$([ -e ran ] && echo ran) $(cat r.json err | tr -s '\n ' ' ')"
 }
 unreached plain/../r.json 'Not a directory'

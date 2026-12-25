@@ -418,7 +418,8 @@ fn run_tools(
         report.lost.get_or_insert(why);
     }
     if let Some(path) = &o.report {
-        write_file(path, &report.json(&request), false)?;
+        write_file(path, &report.json(&request), false)
+            .map_err(|why| format!("could not write the report: {why}"))?;
     }
     Ok(report.code)
 }
