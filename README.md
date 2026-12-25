@@ -108,9 +108,9 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
   with the terminal attached, one at a time.
 - A tool's output is read until the tool and every process it started have
   closed it. A process it leaves running with the output open, such as a
-  server started in the background, holds the run for half a second after
-  the tool has ended; what that process writes later is not read, and the
-  write fails.
+  server started in the background, holds the run for about half a second
+  after the tool has ended; what that process writes later is not read,
+  and the write fails.
 - The arguments after `--` go ahead of the tool's file list, and need
   exactly one `--tool`. A built-in check takes none.
 - A selection that names no tool (an empty tier) is an error: a gate that

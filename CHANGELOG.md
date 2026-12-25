@@ -134,8 +134,8 @@ entry that begins with **Breaking:**.
   a whole-project tool printed; past 1 MiB of output it left the rest out.
 - `toolkeeper run` and `doctor`: a process a tool leaves running with its
   output open, such as a server started in the background, holds the run
-  for half a second after the tool has ended, and no longer until that
-  process ends. What it writes later is not read, and the write fails.
+  for about half a second after the tool has ended, and no longer until
+  that process ends. What it writes later is not read, and the write fails.
 - `toolkeeper run` where the system grants no further thread, as under a
   container's process limit, runs the tools on the threads it has; it
   ended with a panic and exit 101.

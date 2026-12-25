@@ -48,8 +48,10 @@ const BATCH_BYTES: usize = 128 * 1024;
 /// and of each line there the end is kept, a byte, which the summary counts.
 const KEPT_BYTES: usize = 1024 * 1024;
 
-/// The longest wait between two looks at a running tool and its output.
-const PAUSE: Duration = Duration::from_millis(1);
+/// The time between two looks at whether a running tool has ended. It is how
+/// late a tool that left a process holding its output is seen to have ended;
+/// any other is seen at once, by its pipes.
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// How long output is still read after its tool has ended, while another
 /// process holds the pipe open.
@@ -224,48 +226,54 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, Strin
 /// pipe does, which is as a rule when the child ends. A process the child
 /// started and left holding a pipe open, a server in the background, does
 /// not keep the run waiting as reading to the pipe's end would: [`GRACE`]
-/// after the child has ended the rest is left unread. Until then it is read,
-/// since a process that passes the tool's output on, as `tee` does, may end
-/// a moment after the tool.
+/// after the child is seen to have ended the rest is left unread. Until then
+/// it is read, since a process that passes the tool's output on, as `tee`
+/// does, may end a moment after the tool.
 ///
-/// The pipes are read without waiting, so that the child can be asked
-/// whether it has ended; with nothing to read, both are looked at again
-/// after a pause that grows with the time since the last output, up to
-/// [`PAUSE`].
+/// The wait is for the pipes, which say when there is something to read and
+/// when the last process holding them has gone. Only a child that has ended
+/// with its pipe still held says nothing there, so the child is asked each
+/// [`PAUSE`] as well, and before the pipes are read: what it wrote is then
+/// in them.
 fn attend(
     child: &mut Child,
     pipes: &[BorrowedFd],
     mut take: impl FnMut(usize, &[u8]),
 ) -> std::io::Result<ExitStatus> {
-    use rustix::io::{Errno, ioctl_fionbio, read};
-    for pipe in pipes {
-        ioctl_fionbio(pipe, true)?;
-    }
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut buffer = vec![0u8; 64 * 1024];
-    let (mut quiet, mut ended) = (Instant::now(), None);
-    loop {
+    let mut open: Vec<usize> = (0..pipes.len()).collect();
+    let mut ended = None;
+    while !open.is_empty() {
         if ended.is_none() {
             ended = child.try_wait()?.map(|status| (status, Instant::now()));
         }
-        // Whether some pipe is still held for writing, and whether none
-        // held anything to read.
-        let (mut open, mut idle) = (false, true);
-        for (i, pipe) in pipes.iter().enumerate() {
-            match read(pipe, &mut *buffer) {
-                Ok(0) => {}
-                Ok(n) => {
-                    take(i, &buffer[..n]);
-                    (open, idle, quiet) = (true, false, Instant::now());
-                }
-                Err(Errno::AGAIN | Errno::INTR) => open = true,
-                Err(e) => return Err(e.into()),
+        let wait = match ended.map(|(status, at)| (status, at.elapsed())) {
+            Some((status, since)) if since >= GRACE => return Ok(status),
+            Some((_, since)) => GRACE - since,
+            None => PAUSE,
+        };
+        let watch = |&i: &usize| PollFd::new(&pipes[i], PollFlags::IN);
+        let mut watched: Vec<PollFd> = open.iter().map(watch).collect();
+        match poll(&mut watched, Timespec::try_from(wait).ok().as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+        for (i, pipe) in open.clone().into_iter().zip(watched) {
+            // A pipe with something to say holds output or is at its end,
+            // so reading it does not wait.
+            if pipe.revents().is_empty() {
+                continue;
+            }
+            match rustix::io::read(pipes[i], &mut *buffer)? {
+                0 => open.retain(|&other| other != i),
+                n => take(i, &buffer[..n]),
             }
         }
-        match ended {
-            Some((status, at)) if !open || at.elapsed() > GRACE => return Ok(status),
-            _ if idle => std::thread::sleep((quiet.elapsed() / 16).min(PAUSE)),
-            _ => {}
-        }
+    }
+    match ended {
+        Some((status, _)) => Ok(status),
+        None => child.wait(),
     }
 }
 
