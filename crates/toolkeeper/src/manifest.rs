@@ -282,21 +282,16 @@ fn resolve(
         Recipe::Project
     } else if def.builtin {
         Recipe::Builtin
-    } else if let Some((image, path)) = def.image.zip(def.image_path) {
-        Recipe::Copy { image, path }
-    } else if let Some(package) = def.apt {
-        Recipe::Apt {
-            package,
-            repo: def.apt_key.zip(def.apt_repo),
-        }
-    } else if let Some(package) = def.pip {
-        Recipe::Pip(package)
-    } else if let Some(package) = def.npm {
-        Recipe::Npm(package)
-    } else if let Some(component) = def.rustup {
-        Recipe::Rustup(component)
     } else {
-        return Err(format!("catalogue `{name}` has no install recipe"));
+        let copied = def.image.zip(def.image_path);
+        let repo = def.apt_key.zip(def.apt_repo);
+        copied
+            .map(|(image, path)| Recipe::Copy { image, path })
+            .or(def.apt.map(|package| Recipe::Apt { package, repo }))
+            .or(def.pip.map(Recipe::Pip))
+            .or(def.npm.map(Recipe::Npm))
+            .or(def.rustup.map(Recipe::Rustup))
+            .ok_or_else(|| format!("catalogue `{name}` has no install recipe"))?
     };
     if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
         return Err(format!(
