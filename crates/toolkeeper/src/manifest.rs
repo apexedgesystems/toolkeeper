@@ -223,7 +223,13 @@ fn resolve(
 ) -> Result<Tool, String> {
     let def = catalogue.remove(&name);
     let custom = def.is_none();
-    let def = def.unwrap_or_default();
+    let mut def = def.unwrap_or_default();
+    // The manifest's own command runs as written. A catalogue entry of its
+    // name says how the image installs the tool and how its version is
+    // asked, and nothing of how it is run.
+    if entry.run.is_some() {
+        (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
+    }
 
     let (bin, mut check) = match entry.run.map(Cmd::into_args) {
         Some(mut args) if !args.is_empty() => {

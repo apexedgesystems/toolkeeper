@@ -1105,6 +1105,13 @@ expect "cmake: bin names the executable a provided tool is, whatever the path ho
 printf '[tiers]\ng = "x"\n[tool.upx]\nrun = "upx -t"\ntiers = ["g"]\n' >bad.toml
 out=$("$TK" list --manifest bad.toml 2>&1)
 expect "given a run of its own, the same name is a check in a tier" 0 $? "^upx  *any  *fail  *catalogue  *g$" "$out"
+# A command of the manifest's own under a catalogue name runs as written:
+# no file list, config flag or fix arguments of the catalogue's reach it.
+printf '[tool.taplo]\nrun = ["sh", "-c", "echo own $*", "sh"]\nconfig = "c.toml"\n' >own.toml
+out=$("$TK" run --manifest own.toml 2>&1)
+expect "a catalogue name with its own run takes nothing of how the catalogue runs it" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
+out=$("$TK" run --manifest own.toml --fix 2>&1)
+expect "and has no fix mode the manifest does not give" 0 $? '^taplo .*skipped: no fix mode$' "$out"
 rm -r bad.toml pbin 'p;bin' out err r.json
 
 # --- the lock file of image digests -------------------------------------------------

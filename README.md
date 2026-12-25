@@ -292,6 +292,10 @@ The keys of a `[tool.<name>]` table:
   its `config` as well; any other name must give `run`. An unknown key, a
   tier not in `[tiers]`, a glob that does not parse and `with` on a tool
   that is neither pip nor node are errors.
+- A catalogue name that gives its own `run` runs as written: its `files`,
+  `fix` and `needs` are the manifest's alone, and `config` reaches it as
+  `{config}` only. The catalogue still says how the image installs the
+  tool and how its version is asked.
 - Tool and tier names become target names in CMake and make: letters,
   digits, `.`, `_`, `+` and `-`. `all`, `fix` and `doctor` are reserved,
   and a tool and a tier may not share a name.
@@ -324,7 +328,8 @@ run, which files it reads, and how the image gets it:
   database, and with `--error`, so that a suggested change is a finding;
   `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,
   such as `["-o", "clang"]`. Arguments for include-what-you-use itself
-  follow a `--` after the files, which takes the manifest's own `run`.
+  follow a `--` after the files, which takes the manifest's own `run`
+  with its `files` and `needs = "compile-db"`.
 
 The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
