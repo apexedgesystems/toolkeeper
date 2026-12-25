@@ -1027,7 +1027,7 @@ cp scan/trivy scan/semgrep
 printf '[tool.trivy]\nversion = "0.77.0"\n[tool.osv-scanner]\nversion = "2.8.1"\n[tool.semgrep]\nversion = "1.190.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
 expect "the image copies trivy and osv-scanner from their images and installs semgrep with pip" 0 $? \
-	"semgrep==1.190.0 .*COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy " \
+	"COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy .*semgrep==1.190.0 " \
 	"$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$(PATH="$PWD/scan:$PATH" "$TK" doctor --tool semgrep 2>&1)
 expect "semgrep is asked its version without its look for a newer one" 0 $? "found 1.190.0 .* ok " "$out"
