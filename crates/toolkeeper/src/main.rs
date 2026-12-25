@@ -19,7 +19,7 @@ use manifest::Project;
 
 const USAGE: &str = "\
 toolkeeper <command> [options]
-toolkeeper --version | --help
+toolkeeper --version
 
 Commands:
   run            run the selected tools; exit 1 when a tool has findings it
@@ -36,6 +36,7 @@ Commands:
   remove-hooks   remove the git hooks toolkeeper wrote
 
 Options:
+  --help, -h          print this text, with a command or without one
   --manifest <file>   the manifest (default: toolkeeper.toml)
   --root <dir>        the project root (default: the manifest's directory)
   --build-dir <dir>   run, doctor: the build directory, for tools that need the
@@ -126,6 +127,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         prefix: "check-".to_owned(),
         ..Opts::default()
     };
+    if o.command.starts_with('-') {
+        return Err(format!("the command comes first, ahead of `{}`", o.command));
+    }
     if !COMMANDS.contains(&o.command.as_str()) {
         return Err(format!("unknown command `{}`", o.command));
     }
@@ -557,8 +561,15 @@ fn main() -> ExitCode {
         complain("an argument is not UTF-8, and toolkeeper takes only UTF-8");
         return ExitCode::from(2);
     };
+    // Help is asked for with no word at all, or with `--help` or `-h`
+    // wherever it stands ahead of a `--`, whose arguments are a tool's own.
+    let mut options = args.iter().take_while(|a| *a != "--");
+    let help =
+        args.first().is_none_or(|a| a == "help") || options.any(|a| a == "--help" || a == "-h");
     let result = match args.first().map(String::as_str) {
-        None | Some("--help" | "-h" | "help") => {
+        // What a built-in catalogue tool runs.
+        Some("builtin") => builtin::main(&args[1..]),
+        _ if help => {
             show(USAGE);
             Ok(0)
         }
@@ -566,8 +577,6 @@ fn main() -> ExitCode {
             show(concat!("toolkeeper ", env!("CARGO_PKG_VERSION"), "\n"));
             Ok(0)
         }
-        // What a built-in catalogue tool runs.
-        Some("builtin") => builtin::main(&args[1..]),
         _ => parse(args.into_iter()).and_then(dispatch),
     };
     let code = result.unwrap_or_else(|why| {

@@ -75,7 +75,7 @@ total                                0.00s
 
 ```text
 toolkeeper <command> [options]
-toolkeeper --version | --help
+toolkeeper --version
 ```
 
 ### run
@@ -135,6 +135,7 @@ The options of `run` alone are in its table.
 
 | Option              | Commands                         | Description                                                                                                              |
 | ------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--help`, `-h`      | every command, or none           | Print the usage text; taken anywhere ahead of a `--`.                                                                    |
 | `--manifest <file>` | every command                    | The manifest (default: `toolkeeper.toml` in the current directory).                                                      |
 | `--root <dir>`      | every command                    | The project root (default: the manifest's directory).                                                                    |
 | `--tier <name>`     | `run`, `list`, `files`, `doctor` | Select the tools in one tier (optional).                                                                                 |
@@ -153,7 +154,8 @@ started in. Paths in the manifest, such as a `run` of `./check.sh` or a
 `--tier` and `--tool` together select the tools that are in both. An option
 is refused with a command whose result it does not change: `run --check`
 and `image --tool x` are errors. So is any option but `--tool` given twice:
-two tiers are two runs.
+two tiers are two runs. The command comes first, and an option ahead of it
+is refused.
 
 ---
 

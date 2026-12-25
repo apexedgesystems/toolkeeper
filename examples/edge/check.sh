@@ -147,6 +147,14 @@ expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"
 mkdir -p "$W/nomanifest"
 out=$(cd "$W/nomanifest" && "$TK" nosuch --fix 2>&1)
 expect "and where there is no manifest, and ahead of its options" 2 $? "^toolkeeper: unknown command .nosuch.$" "$out"
+out=$("$TK" --manifest toolkeeper.toml list 2>&1)
+expect "an option ahead of the command is refused, and says the command comes first" 2 $? "^toolkeeper: the command comes first, ahead of .--manifest.$" "$out"
+for h in --help -h; do
+	out=$("$TK" run --tier nosuch "$h" 2>&1)
+	expect "$h after a command prints the usage text, whatever else the line holds" 0 $? "^toolkeeper <command> \[options\]$" "$out"
+done
+out=$("$TK" run --tool echo -- --help -h 2>&1)
+expect "after -- both are the tool's own arguments" 0 $? "args:2 \[--help\] \[-h\]" "$out"
 out=$("$TK" run --tier 2>&1)
 expect "an option without its value says so" 2 $? "^toolkeeper: --tier needs a value$" "$out"
 
