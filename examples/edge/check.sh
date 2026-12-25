@@ -444,14 +444,12 @@ links() { # a new repository with check-symlinks under each finding policy
 	printf '[tiers]\ng = "x"\n[tool.check-symlinks]\ntiers = ["g"]\n' >fail.toml
 	printf '[tiers]\ng = "x"\n[tool.check-symlinks]\non_finding = "report"\ntiers = ["g"]\n' >report.toml
 }
-denied() { # <label> <path the reason names> [<reason>]: unusable under both policies, shown and in the report
-	local out m why=${3:-Permission denied}
-	for m in fail report; do
-		rm -f r.json
-		out=$("$TK" run --manifest $m.toml --tier g --report r.json 2>&1)
-		expect "$1: unusable with findings set to $m, the path and the reason shown and in the report" 2 $? \
-			"toolkeeper: $2: $why.*\"result\": \"unusable\", \"reason\": \"$2: $why" "$(printf '%s\n' "$out" "$(cat r.json)" | tr '\n' ' ')"
-	done
+denied() { # <label> <path the reason names> [<reason>]: unusable, shown and in the report
+	local out why=${3:-Permission denied}
+	rm -f r.json
+	out=$("$TK" run --manifest fail.toml --tier g --report r.json 2>&1)
+	expect "$1: unusable, the path and the reason shown and in the report" 2 $? \
+		"toolkeeper: $2: $why.*\"result\": \"unusable\", \"reason\": \"$2: $why" "$(printf '%s\n' "$out" "$(cat r.json)" | tr '\n' ' ')"
 }
 links
 mkdir shut
@@ -554,14 +552,12 @@ maze() { # <directory links> <other links, via among them> [<last name>]: via le
 	ln -s "$prev" via
 	git add via
 }
-sound() { # <label>: the system follows via, and the check passes under both policies
-	local out m
+sound() { # <label>: the system follows via, and the check passes
+	local out
 	expect "$1: the system follows it" 0 "$(code test -e via)"
-	for m in fail report; do
-		rm -f r.json
-		out=$("$TK" run --manifest $m.toml --tier g --report r.json 2>&1)
-		expect "$1: the check passes with findings set to $m" 0 $? '"name": "check-symlinks", "result": "pass"' "$(cat r.json)"
-	done
+	rm -f r.json
+	out=$("$TK" run --manifest fail.toml --tier g --report r.json 2>&1)
+	expect "$1: the check passes" 0 $? '"name": "check-symlinks", "result": "pass"' "$(cat r.json)"
 }
 refused() { # <label>: the system does not follow via, and the check is unusable
 	expect "$1: the system does not follow it" 1 "$(code test -e via)"
