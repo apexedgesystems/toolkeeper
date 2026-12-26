@@ -1402,7 +1402,7 @@ expect "and names its directories in one path line" 0 $? \
 	"^ENV PATH=\"/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:\${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin\"\$" "$(grep PATH= toolkeeper.Dockerfile)"
 sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile >"$W/apt.sh"
 expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
-	'^set -e .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
+	'^#!/bin/sh # Written by toolkeeper.* set -eu .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
 # The Python packages are installed once the distribution's python3 is
 # there and ahead of the copied tools, so a new version of one of those

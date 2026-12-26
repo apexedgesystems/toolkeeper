@@ -5,7 +5,7 @@
 name: toolkeeper
 services:
   toolkeeper:
-    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:08b3e2660dd51733
+    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:e234970938cfcf27
     build:
       context: .
       dockerfile: toolkeeper.Dockerfile

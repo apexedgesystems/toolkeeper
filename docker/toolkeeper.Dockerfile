@@ -17,7 +17,10 @@ RUN rustup component add clippy \
  && mv "$(rustc --print sysroot)" /opt/rust
 FROM ubuntu:24.04
 COPY <<'EOF' /opt/toolkeeper/apt.sh
-set -e
+#!/bin/sh
+# Written by toolkeeper: installs the distribution packages of the
+# manifest's tools. Run as root, in the image the tools are copied to.
+set -eu
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \

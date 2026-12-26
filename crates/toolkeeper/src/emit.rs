@@ -202,7 +202,13 @@ fn apt_script(project: &Project) -> Result<String, String> {
     }
     let install = "apt-get update\n\
          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
-    let mut out = format!("set -e\n{install}{}\n", lines(first));
+    let mut out = format!(
+        "#!/bin/sh\n\
+         # Written by toolkeeper: installs the distribution packages of the\n\
+         # manifest's tools. Run as root, in the image the tools are copied to.\n\
+         set -eu\n{install}{}\n",
+        lines(first)
+    );
     if !repos.is_empty() {
         // `{codename}` in a source line is the base image's release name.
         out.push_str(". /etc/os-release\n");
@@ -214,9 +220,11 @@ fn apt_script(project: &Project) -> Result<String, String> {
             let known = source.split_once("://").map_or(&*source, |(_, rest)| rest);
             let _ = write!(
                 out,
-                "if ! grep -rqsF \"{known}\" /etc/apt/sources.list /etc/apt/sources.list.d; then\n  \
+                "if ! grep -rqsF \"{known}\" /etc/apt/sources.list \
+                 /etc/apt/sources.list.d; then\n  \
                    curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n  \
-                   echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] {source}\" \\\n      \
+                   echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] \
+                   {source}\" \\\n      \
                      > /etc/apt/sources.list.d/toolkeeper-{i}.list\nfi\n"
             );
         }
@@ -333,7 +341,8 @@ fn dockerfile(
           && git config --system --add safe.directory '*'\n\
          {layers}\
          COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
-         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:{PREFIX}/python/bin:{PREFIX}/node/bin\"\n\
+         ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:\
+         {PREFIX}/python/bin:{PREFIX}/node/bin\"\n\
          USER 1000:1000\n",
         pinned(project.image.base.as_deref().unwrap_or("ubuntu:24.04"))?,
         apt_script(project)?
@@ -496,7 +505,8 @@ pub fn cmake(
         let _ = write!(
             out,
             "foreach(_t IN ITEMS {})\n  \
-               add_custom_target({prefix}${{_t}} COMMAND ${{_tk}} run ${{_tk_opts}} {flag} ${{_t}}\n    \
+               add_custom_target({prefix}${{_t}} \
+               COMMAND ${{_tk}} run ${{_tk_opts}} {flag} ${{_t}}\n    \
                  USES_TERMINAL VERBATIM COMMENT \"toolkeeper: ${{_t}}\")\n\
              endforeach()\n",
             items.join(" ")
