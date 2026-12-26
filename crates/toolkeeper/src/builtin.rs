@@ -1,6 +1,6 @@
 //! Checks toolkeeper carries itself, which need no tool installed: whitespace
 //! hygiene on text files, and what git records about the tree (large added
-//! files, conflict markers during a merge, broken symlinks, submodules). They
+//! files, conflict markers git left, broken symlinks, submodules). They
 //! run in the project root.
 
 use std::collections::HashSet;
@@ -18,7 +18,7 @@ const SNIFF: usize = 8000;
 /// The size above which an added file is a finding, in kibibytes.
 const LARGE_KB: u64 = 500;
 
-/// What a line begins with when a merge left a conflict in the file.
+/// What a line begins with when git left a conflict in the file.
 const CONFLICT: [&[u8]; 5] = [
     b"<<<<<<< ",
     b"======= ",
@@ -158,20 +158,23 @@ fn staged_added() -> Result<Vec<String>, String> {
     git::paths(Path::new("."), &added)
 }
 
-/// Whether a merge, a rebase, a cherry-pick or a revert is under way: only
-/// then is a line of equals signs a conflict marker and not a heading
-/// underline.
+/// Whether a merge, a squashed merge, a rebase, a cherry-pick or a revert
+/// has stopped at a conflict: only then is a line of equals signs a conflict
+/// marker and not a heading underline.
 fn merging() -> Result<bool, String> {
+    // What git keeps beside its merge message while one of them is stopped.
     const UNDER_WAY: [&str; 5] = [
         "MERGE_HEAD",
+        "SQUASH_MSG",
         "CHERRY_PICK_HEAD",
         "REVERT_HEAD",
-        "rebase-apply",
         "rebase-merge",
     ];
     let dir = git::line(Path::new("."), &["rev-parse", "--git-dir"])?;
     let has = |name: &str| Path::new(&dir).join(name).exists();
-    Ok(has("MERGE_MSG") && UNDER_WAY.iter().any(|name| has(name)))
+    // A rebase that applies patches stops only at a conflict, and writes no
+    // merge message.
+    Ok(has("rebase-apply") || (has("MERGE_MSG") && UNDER_WAY.iter().any(|name| has(name))))
 }
 
 /// The 1-based numbers of the lines in `data` that begin with a conflict marker.

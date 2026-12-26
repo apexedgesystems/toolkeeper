@@ -2290,6 +2290,7 @@ git add new.txt
 out=$("$TK" run --manifest b.toml --tool forbid-new-submodules 2>&1)
 expect "a submodule already committed is not a new one, whatever else the index adds" 0 $? "^forbid-new-submodules .*pass" "$out"
 
+# --- conflict markers in a rebase and a squashed merge ----------------------------
 # A rebase stops at a conflict, and stops where nothing conflicts when a
 # command it runs fails: only the first leaves conflict markers.
 fresh
@@ -2312,7 +2313,25 @@ git rebase -q --exec false HEAD~1 >/dev/null 2>&1
 out=$("$TK" run --manifest b.toml 2>&1)
 expect "in a rebase stopped where nothing conflicts a line of equals signs is no marker" 0 $? "^check-merge-conflict .*pass" "$out"
 git rebase --abort
+git rebase -q --apply main >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "a rebase that applies patches leaves no merge message, and its markers are findings too" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git rebase --abort
+git checkout -q main
+git merge --squash topic >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "so are those of a squashed merge that left a conflict" 1 $? "^a.txt:1: merge conflict marker$" "$out"
+git reset -q --hard
+git checkout -q -b plain
+printf 'more\n' >more.txt
+git add more.txt
+git commit -q -m more
+git checkout -q main
+git merge --squash plain >/dev/null 2>&1
+out=$("$TK" run --manifest b.toml 2>&1)
+expect "after a squashed merge that left none a line of equals signs is no marker" 0 $? "^check-merge-conflict .*pass" "$out"
 
+# --- the pre-push hook, a linked hook and the image hook's user -------------------
 # Hooks.
 fresh
 git init -q --bare "$W/remote.git"
