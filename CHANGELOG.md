@@ -65,6 +65,9 @@ entry that begins with **Breaking:**.
 - **Breaking:** `toolkeeper image` refuses a copied tool whose executable
   name is not a file name of letters, digits and `. _ + -`. Give `bin` a
   file name. ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
+- **Breaking:** `toolkeeper image` refuses two copied tools under one
+  executable name, and one under the name `toolkeeper`. Give each its own
+  `bin`. ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - **Breaking:** `[image] base`, `node` and `name` hold letters, digits and
   `. _ - / : @` only, and begin with a letter or digit. Give the reference
   alone. ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))

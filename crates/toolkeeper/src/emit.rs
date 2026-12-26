@@ -1,6 +1,7 @@
 //! What toolkeeper writes for other programs and for people: the tool table,
 //! the health report, the CMake and make fragments and the image files.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -233,6 +234,27 @@ fn apt_script(project: &Project) -> Result<String, String> {
     Ok(out + "rm -rf /var/lib/apt/lists/*\n")
 }
 
+/// Copied tools and toolkeeper go into one directory of the image, where a
+/// second file of a name replaces the first: each name there has one owner,
+/// and a manifest that gives one two is refused before an image is asked
+/// its digest.
+fn one_owner(project: &Project) -> Result<(), String> {
+    let mut owners = BTreeMap::from([("toolkeeper", "toolkeeper itself".to_owned())]);
+    for t in &project.tools {
+        if let Recipe::Copy { bin, .. } = &t.recipe {
+            let owner = format!("tool `{}`", t.name);
+            if let Some(first) = owners.insert(bin.as_str(), owner) {
+                return Err(format!(
+                    "tool `{}`: the image copies it to {PREFIX}/bin/{bin}, as it does {first}; \
+                     give the tool another `bin`",
+                    t.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A Dockerfile that installs the manifest's tools from their catalogue
 /// recipes, all but the distribution packages under `PREFIX`, and builds
 /// toolkeeper. Each image it names is written as `pinned` returns it.
@@ -242,6 +264,7 @@ fn dockerfile(
 ) -> Result<String, String> {
     let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
     let mut layers = String::new();
+    one_owner(project)?;
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {

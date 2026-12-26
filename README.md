@@ -658,8 +658,10 @@ project commits both and uses them the same way on a workstation and in CI.
   lowercase letters, digits, `+`, `-` and `.`, and carries no version.
 - A tool copied from its image lands in `/opt/toolkeeper/bin` under the
   name of its executable, so a `bin` the manifest gives it is a file name
-  of letters, digits and `. _ + -`, or `image` refuses the manifest.
-  Without a `version` it is copied from its image's tag `latest`.
+  of letters, digits and `. _ + -`, or `image` refuses the manifest. It
+  refuses two copied tools under one name too, and one under the name
+  `toolkeeper`, which is toolkeeper's own file there. Without a `version`
+  a tool is copied from its image's tag `latest`.
 - `[image] base`, `node` and `name` are each written as given into a line
   of a generated file, so each holds letters, digits and `. _ - / : @`
   only, and begins with a letter or digit.

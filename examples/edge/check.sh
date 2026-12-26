@@ -2659,6 +2659,27 @@ for base in short other; do
 	expect "a digest from the $base image, too short or of other characters than a digest's, is refused" 2 $? \
 		"^toolkeeper: .$base:1.: .sha256:[0-9a-g]*. is not a sha256 digest$" "$out"
 done
+# Two copied tools under one executable name, or one under toolkeeper's,
+# would be one file in the image's bin directory. The manifest is refused
+# before docker is asked anything, and what an earlier run wrote stays.
+printf '[tool.shellcheck]\nbin = "check"\n[tool.shfmt]\nbin = "fmt"\n' >toolkeeper.toml
+out=$("$TK" image 2>&1)
+expect "two copied tools under different names are two files of the image" 0 $? '^2$' \
+	"$(grep -c -e '^COPY --from=koalaman/shellcheck:latest .* /opt/toolkeeper/bin/check$' -e '^COPY --from=mvdan/shfmt:latest .* /opt/toolkeeper/bin/fmt$' toolkeeper.Dockerfile)"
+before=$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | cksum)
+printf 'echo asked >>"%s/asked"\n' "$W" >>"$W/stub/docker"
+for how in "" --check --lock; do
+	printf '[tool.shellcheck]\nbin = "checkfmt"\n[tool.shfmt]\nbin = "checkfmt"\n' >toolkeeper.toml
+	out=$(PATH="$W/stub:$PATH" "$TK" image ${how:+"$how"} 2>&1)
+	expect "image${how:+ $how}: two copied tools under one name are refused, naming the file and both" 2 $? \
+		'^toolkeeper: tool .shfmt.: the image copies it to /opt/toolkeeper/bin/checkfmt, as it does tool .shellcheck.; give the tool another .bin.$' "$out"
+	printf '[tool.shellcheck]\nbin = "toolkeeper"\n' >toolkeeper.toml
+	out=$(PATH="$W/stub:$PATH" "$TK" image ${how:+"$how"} 2>&1)
+	expect "image${how:+ $how}: so is a copied tool under toolkeeper's own name" 2 $? \
+		'^toolkeeper: tool .shellcheck.: the image copies it to /opt/toolkeeper/bin/toolkeeper, as it does toolkeeper itself; give the tool another .bin.$' "$out"
+done
+expect "and the refusals wrote no image file, no lock file, and asked docker nothing" 0 0 "^$before neither$" \
+	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | cksum) $([ -e toolkeeper.lock ] || [ -e "$W/asked" ] || echo neither)"
 rm -r "$W/stub"
 
 # --- the default command of each catalogue tool -----------------------------------
