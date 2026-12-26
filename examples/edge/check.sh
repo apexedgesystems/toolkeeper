@@ -202,16 +202,19 @@ expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not ap
 # neither is left saying what an earlier run found.
 fresh
 "$TK" run --tier commit --report r.json --summary s.md >/dev/null 2>&1
-expect "a run that passes writes exit code 0" 0 $? '"exit_code": 0' "$(cat r.json)"
+expect "a run that passes writes exit code 0, with no output lost and no stop" 0 $? '"schema": 1, .*"exit_code": 0, "output_error": null, "stopped": null,' "$(tr -s '\n ' ' ' <r.json)"
 printf 'good\n' >p.txt
 git add p.txt
 printf 'bad   \n' >p.txt
 out=$("$TK" run --tier commit --staged --report r.json --summary s.md 2>&1)
 expect "a second run that stops early says why" 2 $? "^toolkeeper: 1 staged file(s) also have unstaged changes" "$out"
-expect "and leaves a report that says 2 and why, with no tools" 0 0 \
-	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) also have unstaged changes.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
+expect "and leaves a report that says 2 and why it stopped, with no tools and no output lost" 0 0 \
+	'"exit_code": 2, "output_error": null, "stopped": "1 staged file(s) also have unstaged changes.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
 expect "and a summary whose last heading says so" 0 0 \
 	'^### toolkeeper: tier .commit.: stopped: 1 staged file(s) also have unstaged changes' "$(grep '^### ' s.md | tail -n 1)"
+"$TK" run --tier commit --staged --report r.json --summary /dev/full >/dev/null 2>&1
+expect "a run that stops and cannot write its summary reports each in its own field" 2 $? \
+	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: .*", "stopped": "1 staged file(s) also have unstaged changes' "$(tr -s '\n ' ' ' <r.json)"
 
 # --- staged files, and a manifest below the repository top --------------------
 fresh
@@ -400,7 +403,7 @@ expect "and so does a run of the staged files, as a command that stopped" 2 $? "
 git checkout -q p.txt
 "$TK" run --tier commit --staged --report "$W/rw.json" >/dev/null 2>&1
 expect "whose report says 2 and why, beside the result of the tool that ran" 2 $? \
-	'"exit_code": 2, "output_error": "stopped: 1 staged file(s) were changed by a tool during the run.*"name": "rewrite", "result": "pass"' "$(tr -s '\n ' ' ' <"$W/rw.json")"
+	'"exit_code": 2, "output_error": null, "stopped": "1 staged file(s) were changed by a tool during the run.*"name": "rewrite", "result": "pass"' "$(tr -s '\n ' ' ' <"$W/rw.json")"
 git add p.txt
 out=$(git commit -m staged-again 2>&1)
 expect "staged as the message says, the commit goes through: the tool writes the files again and changes nothing in them" 0 $? "^rewrite .* 1 files .*pass" "$out"
@@ -1782,7 +1785,7 @@ expect "a report and a summary, both written: exit 0, and each says the tool pas
 	'"exit_code": 0, "output_error": null, .*"result": "pass".*| echo | pass |' "$(cat r.json s.md | tr -s '\n ' ' ')"
 both r.json /dev/full
 expect "a summary that cannot be written: exit 2, and the report says so beside the tool's pass" 2 $? \
-	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: No space left on device.*"result": "pass".*toolkeeper: could not write the summary: /dev/full' "$(cat r.json err | tr -s '\n ' ' ')"
+	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: No space left on device[^"]*", "stopped": null, .*"result": "pass".*toolkeeper: could not write the summary: /dev/full' "$(cat r.json err | tr -s '\n ' ' ')"
 both /dev/full s.md
 expect "a report that cannot be written: exit 2, the reason, and the summary still written" 2 $? \
 	'| echo | pass | .*toolkeeper: could not write the report: /dev/full: No space left on device' "$(cat s.md err 2>&1 | tr -s '\n ' ' ')"
@@ -2235,6 +2238,9 @@ run = ["sh", "-c", "echo marker-line; exit 1"]
 
 [tool.over]
 run = ["sh", "-c", "head -c 262145 /dev/zero | tr '\\0' x; exit 1"]
+
+[tool.ticks]
+run = ["sh", "-c", "head -c $N /dev/zero | tr '\\0' '`'; exit 1"]
 T
 "$TK" run --manifest keep.toml --tool marker --summary s.md >/dev/null 2>&1
 expect "--summary alone keeps a whole-project tool's output too" 1 $? '^marker-line$' "$(cat s.md)"
@@ -2246,6 +2252,12 @@ expect "an unusable tool: the summary says a tool could not run, and why" 2 $? \
 	'^### toolkeeper: selected tools: a tool could not run .*| gone | unusable: .* is not installed' "$(tr -s '\n' ' ' <su.md)"
 "$TK" run --manifest keep.toml --tool forty --summary s40.md >/dev/null 2>&1
 expect "a failing tool's forty lines are all in the summary, with no count of more" 1 $? '^40 0$' "$(grep -c '^[0-9][0-9]*$' s40.md) $(grep -c 'more lines' s40.md)"
+# One line of backticks, longer than the summary shows of a line: the fence
+# is as long as what is shown needs, whatever the length of the rest.
+N=6554 "$TK" run --manifest keep.toml --tool ticks --summary t1.md >/dev/null 2>&1
+N=524288 "$TK" run --manifest keep.toml --tool ticks --summary t2.md >/dev/null 2>&1
+expect "a summary's size does not follow the length of a line it cuts, and the line stays fenced" 1 $? "^$(wc -c <t1.md) 6553 6554 6554$" \
+	"$(wc -c <t2.md) $(($(sed -n 10p t2.md | wc -c) - 1)) $(($(sed -n 9p t2.md | wc -c) - 5)) $(($(sed -n 11p t2.md | wc -c) - 1))"
 "$TK" run --manifest keep.toml --tool exact --tool over --report r.json >/dev/null 2>&1
 expect "output of exactly 256 KiB is kept whole in the report, and one byte more is cut to it" 1 $? '^exact 262144 False over 262144 True$' \
 	"$(python3 -c 'import json; print(*[x for t in json.load(open("r.json"))["tools"] for x in (t["name"], len(t["output"]), t["output_truncated"])])')"

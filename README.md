@@ -428,7 +428,7 @@ Each tool of a run ends with one result:
 
 `--report <file>` writes JSON: `schema`, `toolkeeper` (its version),
 `manifest`, `root`, `tier`, `staged`, `fix`, `exit_code`, `output_error`,
-`seconds`, and under `tools`, per tool, `name`, `result`, `reason`,
+`stopped`, `seconds`, and under `tools`, per tool, `name`, `result`, `reason`,
 `files`, `seconds`, `output` and `output_truncated`. A tool's output is cut
 at 256 KiB. `output_error` is null, or the first reason toolkeeper could
 not write to the terminal or to the summary file: the exit code is then 2
@@ -442,9 +442,11 @@ option a whole-project tool's output is captured as well as shown.
 
 A run that stops, as at a staged file with unstaged changes or a failure
 of git, writes both as well, so that neither is left saying what an
-earlier run found: the exit code is 2, `output_error` is `stopped:` and
-the reason, which heads the summary too, and `tools` holds the results the
-run reached, none where it stopped before its tools started. A command
+earlier run found: the exit code is 2, `stopped` is the reason, which
+heads the summary too after `stopped:`, and `tools` holds the results the
+run reached, none where it stopped before its tools started. `stopped` is
+null for a run that reached its end, and `output_error` keeps its one
+meaning beside it: a run may have both. A command
 that is refused, as for an unknown option or an empty selection, writes
 neither.
 

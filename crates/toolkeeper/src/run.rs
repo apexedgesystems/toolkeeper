@@ -845,6 +845,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
         secs,
         entries,
         lost,
+        stopped: None,
     })
 }
 

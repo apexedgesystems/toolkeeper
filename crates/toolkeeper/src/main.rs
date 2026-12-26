@@ -444,6 +444,7 @@ fn run_tools(
         secs: 0.0,
         entries: Vec::new(),
         lost: None,
+        stopped: None,
     };
     let ran = (|| {
         ctx.staged = staged.then(|| run::staged(&ctx.root)).transpose()?;
@@ -463,7 +464,7 @@ fn run_tools(
     })();
     if let Err(why) = &ran {
         report.code = 2;
-        report.lost.get_or_insert(format!("stopped: {why}"));
+        report.stopped = Some(why.clone());
     }
     let request = report::Request {
         manifest: &manifest.to_string_lossy(),

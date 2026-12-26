@@ -124,8 +124,9 @@ entry that begins with **Breaking:**.
   the command does not run.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - `toolkeeper run --report` and `--summary`: a run that stops, as at a
-  staged file with unstaged changes, writes both files with exit code 2 and
-  the reason. ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
+  staged file with unstaged changes, writes both files with exit code 2, the
+  reason in the report's new `stopped` field and in the summary's heading.
+  ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - `toolkeeper_init()` called in a project that is built inside another, as a
   fetched dependency is, defines nothing and says so. Call it in the
   top-level project.
