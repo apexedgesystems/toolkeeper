@@ -222,20 +222,20 @@ version = "4.2"
 
 The keys of a `[tool.<name>]` table:
 
-| Key          | Meaning                                                                       | Default                                                                |
-| ------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                             | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
-| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.  | Any version.                                                           |
-| `on_finding` | `fail` or `report`.                                                           | `fail`                                                                 |
-| `config`     | A config file, passed with the tool's own config flag and as `{config}`.      | None.                                                                  |
-| `args`       | Arguments added ahead of the file list.                                       | None.                                                                  |
-| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.      | The catalogue's; none for a project tool.                              |
-| `exclude`    | Globs of files this tool is not given.                                        | None.                                                                  |
-| `run`        | The command, executable first: a list, or one string split on whitespace.     | The catalogue's; required for any other name.                          |
-| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.     | The catalogue's; else the tool has no fix mode.                        |
-| `bin`        | The executable, in place of the catalogue's or of `run`'s first word.         | The catalogue's, or `run`'s first word.                                |
-| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database. | The catalogue's.                                                       |
-| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.   | None.                                                                  |
+| Key          | Meaning                                                                                             | Default                                                                |
+| ------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                   | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
+| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.                        | Any version.                                                           |
+| `on_finding` | `fail` or `report`.                                                                                 | `fail`                                                                 |
+| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`. | None.                                                                  |
+| `args`       | Arguments added ahead of the file list.                                                             | None.                                                                  |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                            | The catalogue's; none for a project tool.                              |
+| `exclude`    | Globs of files this tool is not given.                                                              | None.                                                                  |
+| `run`        | The command, executable first: a list, or one string split on whitespace.                           | The catalogue's; required for any other name.                          |
+| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                           | The catalogue's; else the tool has no fix mode.                        |
+| `bin`        | The executable, in place of the catalogue's or of `run`'s first word.                               | The catalogue's, or `run`'s first word.                                |
+| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                       | The catalogue's.                                                       |
+| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                         | None.                                                                  |
 
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
@@ -297,17 +297,18 @@ run, which files it reads, and how the image gets it:
 
 The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
-bytes; the others look at what git records.
+bytes; `check-merge-conflict` reads the working files while git is stopped
+at a conflict; the others look at what git records.
 
-| Check                     | Finding                                                                                        | Fix mode                          |
-| ------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------- |
-| `trailing-whitespace`     | Spaces, tabs, vertical tabs or form feeds at the end of a line.                                | Removes them.                     |
-| `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                                                      | The more frequent; `\n` on a tie. |
-| `check-added-large-files` | A file the index adds that is over 500 KB as git stores it.                                    | None.                             |
-| `check-merge-conflict`    | A conflict marker at the start of a line, during a merge, a rebase, a cherry-pick or a revert. | None.                             |
-| `check-symlinks`          | An indexed link that leads nowhere.                                                            | None.                             |
-| `forbid-submodules`       | A submodule in the index.                                                                      | None.                             |
-| `forbid-new-submodules`   | A submodule the index adds.                                                                    | None.                             |
+| Check                     | Finding                                                                                                                                  | Fix mode                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `trailing-whitespace`     | Spaces, tabs, vertical tabs, form feeds or stray carriage returns at the end of a line.                                                  | Removes them.                     |
+| `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                                                                                                | The more frequent; `\n` on a tie. |
+| `check-added-large-files` | A file the index adds that is over 500 KB in the working tree and as git stores it.                                                      | None.                             |
+| `check-merge-conflict`    | A conflict marker at the start of a line, while a merge, a squashed merge, a rebase, a cherry-pick or a revert is stopped at a conflict. | None.                             |
+| `check-symlinks`          | An indexed link that leads nowhere.                                                                                                      | None.                             |
+| `forbid-submodules`       | A submodule in the index.                                                                                                                | None.                             |
+| `forbid-new-submodules`   | A submodule the index adds.                                                                                                              | None.                             |
 
 `check-symlinks` skips a link the working tree does not hold and passes a
 link the system follows in one lookup. A link whose target is not there, or
@@ -503,7 +504,7 @@ toolkeeper_init()
 `check-doctor`, each calling `toolkeeper` with the build directory, and
 re-runs the configure step when the manifest changes. `MANIFEST` defaults
 to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. Any other
-argument, and a keyword without its value, is refused. The executable
+argument, and a keyword with no value or an empty one, is refused. The executable
 is built by cargo into the project's build directory at configure time, or
 `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
@@ -797,6 +798,11 @@ The [examples](#examples) show a job.
   or node package is held to a checksum. The image tag therefore says
   "same recipe", not "same bytes", and a `TOOLKEEPER` build argument
   gives a different image under the same tag.
+- A toolkeeper built from a commit after a release carries that release's
+  version until the next one, so the Dockerfile it writes builds toolkeeper
+  from that release's tag, which lacks what was added since. Name the
+  commit in `[image] toolkeeper_rev`, and in `GIT_TAG` where CMake fetches
+  the repository.
 - hadolint reports a node package without a version in the generated
   Dockerfile (DL3016): a project that lints that file gives each node tool
   a `version`, and each `with` package beside one its own.
