@@ -569,7 +569,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             0,
         ),
         "remove-hooks" => (hook::remove(&root)?, 0),
-        other => unreachable!("`{other}` is in COMMANDS and has no arm here"),
+        other => return Err(format!("unknown command `{other}`")),
     };
     show(&text);
     Ok(code)

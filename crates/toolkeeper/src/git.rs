@@ -60,3 +60,22 @@ pub fn paths(dir: &Path, args: &[&str]) -> Result<Vec<String>, String> {
     paths.dedup();
     Ok(paths)
 }
+
+/* ----------------------------- Tests ----------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+
+    /// @test A UTF-8 path is taken as it is, and any other is refused by name.
+    #[test]
+    fn a_path_that_is_not_utf8_is_an_error() {
+        assert_eq!(text(b"a/b.txt"), Ok("a/b.txt"));
+        assert_eq!(text("caf\u{e9}".as_bytes()), Ok("caf\u{e9}"));
+        let why = text(b"a\xff.txt").unwrap_err();
+        assert!(
+            why.starts_with("`a\u{fffd}.txt` is not a UTF-8 path"),
+            "{why}"
+        );
+    }
+}

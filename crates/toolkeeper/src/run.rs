@@ -497,6 +497,49 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     }
 }
 
+/// The project's files that tools may be given: those under `root`, or only
+/// the `staged` ones, inside the manifest's `include` when it has one, outside
+/// its `exclude`. Paths are relative to `root`, so a manifest below the
+/// repository's top works.
+fn scope(
+    project: &Project,
+    root: &Path,
+    staged: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    // A symlink, or a file below one, is not given to a tool: a fixer
+    // would write through it, possibly outside the project.
+    // `check-symlinks` reads them from the index.
+    let (mut files, mut real) = (Vec::new(), HashSet::new());
+    let listed = match staged {
+        Some(staged) => staged,
+        None => git::paths(root, ALL)?,
+    };
+    for f in listed {
+        if (project.include.is_empty() || project.include.is_match(&f))
+            && !project.exclude.is_match(&f)
+            && regular(root, &f, &mut real)?
+        {
+            files.push(f);
+        }
+    }
+    Ok(files)
+}
+
+/// The files of `scope` that `tool` is given, in path order.
+fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
+    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
+    scope.iter().filter(given).cloned().collect()
+}
+
+/// Whether `tool` is given its files, in batches, when it checks or when it
+/// fixes: it has `files`, and that command holds `{files}`. Any other
+/// command runs once, for the whole project; `files` then say which files
+/// make it run.
+fn batched(tool: &Tool, fix: bool) -> bool {
+    let command = if fix { &tool.fix } else { &tool.check };
+    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
+}
+
 /* ----------------------------- API ----------------------------- */
 
 /// Write `bytes` to `stream`, which a failure's message calls `name`. A
@@ -693,49 +736,6 @@ pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, Stri
     Ok(both.cloned().collect())
 }
 
-/// The project's files that tools may be given: those under `root`, or only
-/// the `staged` ones, inside the manifest's `include` when it has one, outside
-/// its `exclude`. Paths are relative to `root`, so a manifest below the
-/// repository's top works.
-fn scope(
-    project: &Project,
-    root: &Path,
-    staged: Option<Vec<String>>,
-) -> Result<Vec<String>, String> {
-    // A symlink, or a file below one, is not given to a tool: a fixer
-    // would write through it, possibly outside the project.
-    // `check-symlinks` reads them from the index.
-    let (mut files, mut real) = (Vec::new(), HashSet::new());
-    let listed = match staged {
-        Some(staged) => staged,
-        None => git::paths(root, ALL)?,
-    };
-    for f in listed {
-        if (project.include.is_empty() || project.include.is_match(&f))
-            && !project.exclude.is_match(&f)
-            && regular(root, &f, &mut real)?
-        {
-            files.push(f);
-        }
-    }
-    Ok(files)
-}
-
-/// The files of `scope` that `tool` is given, in path order.
-fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
-    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
-    scope.iter().filter(given).cloned().collect()
-}
-
-/// Whether `tool` is given its files, in batches, when it checks or when it
-/// fixes: it has `files`, and that command holds `{files}`. Any other
-/// command runs once, for the whole project; `files` then say which files
-/// make it run.
-fn batched(tool: &Tool, fix: bool) -> bool {
-    let command = if fix { &tool.fix } else { &tool.check };
-    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
-}
-
 /// Run `tools` and print a summary. The report's code is the process exit
 /// code: 0 clean, 1 a failing tool had findings, 2 a tool could not be run
 /// or output could not be delivered.
@@ -870,7 +870,23 @@ pub fn files(
 
 #[cfg(test)]
 mod tests {
-    use super::{version_in, version_ok};
+    use super::{batched, version_in, version_ok};
+    use crate::manifest::Project;
+
+    /// @test A tool is given its files only where it has some and the
+    /// command asks for them; its check and its fix are each read alone.
+    #[test]
+    fn a_command_takes_files_only_with_globs_and_the_placeholder() {
+        let project = Project::parse(
+            "[tool.each]\nrun = [\"t\", \"{files}\"]\nfix = [\"-w\"]\nfiles = [\"*.txt\"]\n\
+             [tool.whole]\nrun = [\"t\"]\nfiles = [\"*.txt\"]\n",
+        )
+        .unwrap();
+        let tool = |name: &str| project.tools.iter().find(|t| t.name == name).unwrap();
+        assert!(batched(tool("each"), false));
+        assert!(!batched(tool("each"), true));
+        assert!(!batched(tool("whole"), false));
+    }
 
     /// @test The first dotted number of a version banner is the version.
     #[test]

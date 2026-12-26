@@ -362,6 +362,15 @@ fn resolve(
     })
 }
 
+/// `patterns` as one matcher, or the pattern that is not a glob.
+fn globs(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut set = GlobSetBuilder::new();
+    for p in patterns {
+        set.add(Glob::new(p).map_err(|e| e.to_string())?);
+    }
+    set.build().map_err(|e| e.to_string())
+}
+
 /* ----------------------------- API ----------------------------- */
 
 /// Whether `text` can be part of a target's name in both CMake and make:
@@ -373,15 +382,6 @@ pub fn target_name(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
 }
 
-/// `patterns` as one matcher, or the pattern that is not a glob.
-fn globs(patterns: &[String]) -> Result<GlobSet, String> {
-    let mut set = GlobSetBuilder::new();
-    for p in patterns {
-        set.add(Glob::new(p).map_err(|e| e.to_string())?);
-    }
-    set.build().map_err(|e| e.to_string())
-}
-
 impl Project {
     /// Read and validate the manifest at `path`.
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -389,7 +389,8 @@ impl Project {
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    /// Validate the manifest `text`.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let file: ManifestFile = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut catalogue: BTreeMap<String, ToolDef> =
             toml::from_str(CATALOGUE).map_err(|e| format!("built-in catalogue: {e}"))?;
@@ -493,5 +494,25 @@ mod tests {
         let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
         let project = Project::parse(&tables.join("\n")).unwrap();
         assert_eq!(project.tools.len(), catalogue.len());
+    }
+
+    /// @test A version is numbers between dots, and a `with` package a name.
+    #[test]
+    fn a_value_that_is_not_what_its_key_holds_is_refused() {
+        let parse = |entry: &str| Project::parse(&format!("[tool.black]\n{entry}"));
+        assert!(parse("version = \"24.8\"").is_ok());
+        for version in ["v24", "24.", "24.8-rc1", ""] {
+            assert!(
+                parse(&format!("version = \"{version}\"")).is_err(),
+                "{version}"
+            );
+        }
+        assert!(parse("with = [\"setuptools<81\"]").is_ok());
+        for package in ["", "-r", "a\\nb"] {
+            assert!(
+                parse(&format!("with = [\"{package}\"]")).is_err(),
+                "{package}"
+            );
+        }
     }
 }

@@ -28,8 +28,8 @@ pub struct Entry {
 
 /// A whole run.
 pub struct Report {
-    /// The process exit code: 0 clean, 1 findings, 2 a tool could not run or
-    /// output could not be delivered.
+    /// The process exit code: 0 clean, 1 findings, 2 a tool could not run,
+    /// output could not be delivered or the run stopped.
     pub code: u8,
     pub secs: f64,
     pub entries: Vec<Entry>,
