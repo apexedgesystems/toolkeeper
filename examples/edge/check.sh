@@ -431,8 +431,6 @@ printf '\n[image]\ndir = "ci"\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 out=$("$TK" install-hooks --image 2>&1)
 expect "then it is written" 0 $? "in the tools image" "$out"
-expect "it sets the caller's ids, then exports them: an export of a command's output would pass over the command's failure" 0 0 \
-	"^TOOLKEEPER_UID=\$(id -u) TOOLKEEPER_GID=\$(id -g) export TOOLKEEPER_UID TOOLKEEPER_GID\$" "$(grep TOOLKEEPER_UID .git/hooks/pre-commit | tr '\n' ' ' | sed 's/ $//')"
 # The hook is run with a stand-in for docker that records what it is given.
 mkdir "$W/stub"
 stand_in "$W/stub/docker" "" "$record_args"
@@ -441,7 +439,15 @@ ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
 expect "commit -a: the hook gives docker the compose file, the index git names as a path in the tree, and the hook's run" 0 $? \
 	"ci/docker-compose.toolkeeper.yml run .* GIT_INDEX_FILE=.git/index.lock toolkeeper run --manifest toolkeeper.toml --root . --hook pre-commit$" \
 	"$(tr '\n' ' ' <"$W/args" | sed 's/ $//')"
-rm -r "$W/stub" "$W/args"
+# The service runs as the caller: where the caller's ids cannot be read the
+# hook stops, and does not start the service as nobody.
+rm "$W/args"
+stand_in "$W/stub/id" "" "exit 1"
+printf 'again\n' >>a.txt
+ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m ids >/dev/null 2>&1
+expect "where the caller's ids cannot be read the hook refuses the commit, and docker is not started" 1 $? '^none$' "$([ -e "$W/args" ] && echo started || echo none)"
+git reset -q --hard
+rm -r "$W/stub"
 git worktree add -q "$W/wt2" -b wt2 2>/dev/null
 out=$(cd "$W/wt2" && printf 'x\n' >x.txt && git add x.txt && git commit -m x 2>&1)
 expect "in a linked worktree the image hook stops and says why" 1 $? "commit from the main working tree" "$out"
@@ -2640,8 +2646,10 @@ chmod +x "$CAT"/check-*
 out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
 expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
 
-# The action's one step, as its file gives it, with a stand-in for docker
-# that records the user it is given and its arguments, and fails.
+# --- the action's step ------------------------------------------------------------
+# The action's one step, as its file gives it and under the shell options a
+# runner gives a bash step, with a stand-in for docker that records the user
+# it is given and its arguments, and fails.
 awk '/^      run: \|$/ { on = 1; next } on' "$EXAMPLES/../action.yml" | sed 's/^        //' >"$W/step.sh"
 mkdir "$W/stub"
 cat >"$W/stub/docker" <<'S'
@@ -2650,10 +2658,14 @@ printf '%s\n' "$TOOLKEEPER_UID:$TOOLKEEPER_GID" "$@" >"$SEEN"
 exit 3
 S
 chmod +x "$W/stub/docker"
-SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash "$W/step.sh"
+SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh"
 expect "the action's step runs the tier in the compose file's service as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
 	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
-rm -r "$W/stub" "$W/seen" "$W/step.sh"
+rm "$W/seen"
+stand_in "$W/stub/id" "" "exit 1"
+SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh" 2>/dev/null
+expect "where the runner's ids cannot be read the step fails, and docker is not started" 1 $? '^none$' "$([ -e "$W/seen" ] && echo started || echo none)"
+rm -r "$W/stub" "$W/step.sh"
 
 # --- the repository this was started from ------------------------------------------
 # Started from a git hook, this script inherits the caller's repository in

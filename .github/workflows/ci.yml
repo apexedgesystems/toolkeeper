@@ -55,7 +55,9 @@ jobs:
       # at run time would fail here.
       - name: Run the format tier without a network
         run: |
-          export TOOLKEEPER_UID="$(id -u)" TOOLKEEPER_GID="$(id -g)"
+          TOOLKEEPER_UID="$(id -u)"
+          TOOLKEEPER_GID="$(id -g)"
+          export TOOLKEEPER_UID TOOLKEEPER_GID
           printf 'services:\n  toolkeeper:\n    network_mode: none\n' >"$RUNNER_TEMP/offline.yml"
           docker compose -f docker/docker-compose.toolkeeper.yml -f "$RUNNER_TEMP/offline.yml" run --rm -T toolkeeper run --tier format
 

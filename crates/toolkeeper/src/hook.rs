@@ -66,7 +66,8 @@ fn body(project: &Project, manifest: &Path, root: &Path, image: bool) -> Result<
         return Ok(format!(
             "tk={}\n\
              if [ ! -x \"$tk\" ]; then\n  \
-               echo \"toolkeeper: $tk is missing; run install-hooks again or remove this hook\" >&2\n  \
+               echo \"toolkeeper: $tk is missing; \
+               run install-hooks again or remove this hook\" >&2\n  \
                exit 1\n\
              fi\n\
              exec \"$tk\" run {target}",
@@ -94,7 +95,8 @@ fn body(project: &Project, manifest: &Path, root: &Path, image: bool) -> Result<
            exit 1\n\
          fi\n\
          index=${{GIT_INDEX_FILE:-.git/index}}\n\
-         TOOLKEEPER_UID=$(id -u) TOOLKEEPER_GID=$(id -g)\n\
+         TOOLKEEPER_UID=$(id -u) || exit 1\n\
+         TOOLKEEPER_GID=$(id -g) || exit 1\n\
          export TOOLKEEPER_UID TOOLKEEPER_GID\n\
          exec docker compose --progress quiet -f {} run --rm -T \\\n  \
            -e GIT_INDEX_FILE=\"${{index#\"$PWD\"/}}\" toolkeeper run {target}",
