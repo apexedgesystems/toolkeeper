@@ -3,9 +3,16 @@
 #
 # toolkeeper_init(): give a CMake project the targets its toolkeeper.toml names.
 # toolkeeper_upx(): pack an executable the project builds with UPX.
-# toolkeeper_sanitizers(): build it with the sanitizers TOOLKEEPER_SANITIZER names.
+# toolkeeper_sanitizers(): build the targets that follow with the sanitizers
+# TOOLKEEPER_SANITIZER names.
 # ==============================================================================
 include_guard(GLOBAL)
+
+# A keyword given an empty value is parsed as given: the functions refuse it
+# themselves, on every CMake version alike.
+if(POLICY CMP0174)
+  cmake_policy(SET CMP0174 NEW)
+endif()
 
 # ------------------------------------------------------------------------------
 # Options
@@ -13,6 +20,8 @@ include_guard(GLOBAL)
 
 set(_TOOLKEEPER_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." CACHE INTERNAL "toolkeeper's source directory")
 set(TOOLKEEPER_EXECUTABLE "" CACHE FILEPATH "A toolkeeper executable to use instead of building this source")
+# TOOLKEEPER_UPX and TOOLKEEPER_SANITIZER are declared by the functions that
+# read them, so a project that calls neither has neither in its cache.
 
 # ------------------------------------------------------------------------------
 # Executable
@@ -71,7 +80,12 @@ function(toolkeeper_init)
     return()
   endif()
   cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
-  if(DEFINED _arg_UNPARSED_ARGUMENTS OR DEFINED _arg_KEYWORDS_MISSING_VALUES)
+  foreach(_key MANIFEST PREFIX)
+    if("${_key}" IN_LIST ARGV AND "${_arg_${_key}}" STREQUAL "")
+      message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_key} has none")
+    endif()
+  endforeach()
+  if(DEFINED _arg_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_arg_UNPARSED_ARGUMENTS}")
   endif()
   if("${_arg_MANIFEST}" STREQUAL "")
@@ -102,14 +116,17 @@ endfunction()
 # toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])
 #
 # With TOOLKEEPER_UPX on, packs the executable <target> each time it is
-# linked, in place or into OUTPUT; with it off, the default, only <target>
-# is checked. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and no other:
+# linked, in place or into OUTPUT; with it off, the default, the call is
+# only checked. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and no other:
 # the targets fragment sets it for a manifest that names upx, so no second
 # lookup can choose a UPX the manifest's version check refused.
 function(toolkeeper_upx _target)
   option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
-  if(DEFINED _arg_UNPARSED_ARGUMENTS OR "OUTPUT" IN_LIST _arg_KEYWORDS_MISSING_VALUES)
+  if("OUTPUT" IN_LIST ARGN AND "${_arg_OUTPUT}" STREQUAL "")
+    message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) takes one file after OUTPUT and UPX's arguments after ARGS: OUTPUT has none")
+  endif()
+  if(DEFINED _arg_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) takes one file after OUTPUT and UPX's arguments after ARGS: ${_arg_UNPARSED_ARGUMENTS}")
   endif()
   get_target_property(_type "${_target}" TYPE)

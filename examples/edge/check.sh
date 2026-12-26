@@ -1928,9 +1928,9 @@ toolkeeper_init(MANIFEST toolkeeper.toml PREFIX tk-)
 T
 out=$(cd "$W" && cmake -S repo -B repo/build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build repo/build --target tk-echo 2>&1)
 expect "init: a relative MANIFEST is taken from the directory of the call, and a target runs its tool" 0 $? "^args:0$" "$out"
-# A word that is no keyword, and a keyword with nothing after it, are the
-# caller's mistake, and no default is taken in their place.
-for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX'; do
+# A word that is no keyword, and a keyword with nothing or an empty text
+# after it, are the caller's mistake, and no default is taken in their place.
+for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX' 'MANIFEST toolkeeper.toml PREFIX ""' 'MANIFEST ""'; do
 	sed -i "s/^toolkeeper_init(.*/toolkeeper_init($call)/" CMakeLists.txt
 	out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
 	expect "init: \`$call\` is refused when configuring" 1 $? \
@@ -2025,12 +2025,13 @@ upx_refused "a static library is refused, with packing off too" "toolkeeper: lib
 upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable this project builds" 'toolkeeper_upx(ext)'
 upx_refused "a word that is neither the target nor after a keyword is refused" "UPX's arguments after ARGS: --best" 'toolkeeper_upx(app --best)'
 upx_refused "OUTPUT without a file is refused, not taken as packing in place" "takes one file after OUTPUT" 'toolkeeper_upx(app OUTPUT ARGS --best)'
+upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "takes one file after OUTPUT.*: OUTPUT has none" 'toolkeeper_upx(app OUTPUT "")' -DTOOLKEEPER_UPX=ON -DTOOLKEEPER_UPX_EXECUTABLE=/bin/true
 upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
 	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
 
 # --- sanitizer builds from the CMake module ----------------------------------------
-# The one section that compiles: a C program with a signed overflow, built
-# through toolkeeper_sanitizers() and run as a project command.
+# A C program with a signed overflow, compiled through
+# toolkeeper_sanitizers() and run as a project command.
 fresh
 cat >CMakeLists.txt <<T
 cmake_minimum_required(VERSION 3.24)
