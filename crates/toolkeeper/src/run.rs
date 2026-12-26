@@ -362,7 +362,7 @@ fn run_batches(
     // is run when the system grants fewer threads than asked, or none.
     std::thread::scope(|s| {
         for _ in 1..ctx.jobs.min(batches.len()) {
-            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+            if start_thread(s, work).is_err() {
                 break;
             }
         }
@@ -495,6 +495,19 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
         Ok((outcome, output)) => done(outcome, matched.len(), output),
         Err(why) => done(Outcome::Unusable(why), 0, Vec::new()),
     }
+}
+
+/// Starts `work` on a thread of its own within `s`, or gives the system's
+/// reason for granting none. Both callers then do the work themselves.
+fn start_thread<'scope, T: Send + 'scope>(
+    s: &'scope std::thread::Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+    #[cfg(test)]
+    if tests::refuses_a_thread() {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new().spawn_scoped(s, work)
 }
 
 /// The project's files that tools may be given: those under `root`, or only
@@ -764,10 +777,7 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
         for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
             let workers: Vec<_> = group
                 .iter()
-                .map(|&i| {
-                    let work = move || run_tool(tools[i], ctx, scope, slots);
-                    std::thread::Builder::new().spawn_scoped(s, work)
-                })
+                .map(|&i| start_thread(s, move || run_tool(tools[i], ctx, scope, slots)))
                 .collect();
             for (&i, worker) in group.iter().zip(workers) {
                 // A tool the system grants no thread runs on this one.
@@ -871,8 +881,84 @@ pub fn files(
 
 #[cfg(test)]
 mod tests {
-    use super::{batched, version_in, version_ok};
+    use std::cell::Cell;
+
+    use super::{Ctx, batched, run, version_in, version_ok};
     use crate::manifest::Project;
+
+    thread_local! {
+        /// While it holds a count, `start_thread` grants this thread no other and
+        /// adds one to the count.
+        static REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Whether a test has the calling thread refused another, counting the
+    /// refusal.
+    pub(super) fn refuses_a_thread() -> bool {
+        REFUSED.with(|refused| {
+            let count = refused.get();
+            refused.set(count.map(|n| n + 1));
+            count.is_some()
+        })
+    }
+
+    /// Runs two file tools over twelve files with four jobs in a new
+    /// directory named after `case`, each tool writing the files of every
+    /// call to a log of its own: the two logs, sorted, and each tool's
+    /// result with its count of files.
+    fn two_tools_over_twelve_files(case: &str) -> (Vec<String>, Vec<(&'static str, usize)>) {
+        let root = std::env::temp_dir().join(format!("toolkeeper-{}-{case}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let names: Vec<String> = (1..=12).map(|i| format!("f{i:02}.txt")).collect();
+        for name in &names {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let tool = |name: &str| {
+            format!(
+                "[tool.{name}]\nrun = [\"sh\", \"-c\", \"printf '%s\\\\n' \\\"$@\\\" >>{name}.log\", \
+                 \"sh\", \"{{files}}\"]\nfiles = [\"*.txt\"]\n"
+            )
+        };
+        let project = Project::parse(&(tool("one") + &tool("two"))).unwrap();
+        let ctx = Ctx {
+            root: root.clone(),
+            build_dir: None,
+            fix: false,
+            staged: Some(names),
+            extra: Vec::new(),
+            capture: false,
+            jobs: 4,
+        };
+        let tools: Vec<_> = project.tools.iter().collect();
+        let report = run(&project, &tools, &ctx).unwrap();
+        let mut logged = Vec::new();
+        for log in ["one.log", "two.log"] {
+            let text = std::fs::read_to_string(root.join(log)).unwrap();
+            let mut lines: Vec<_> = text.lines().map(|line| format!("{log} {line}")).collect();
+            lines.sort();
+            logged.extend(lines);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        let results = report.entries.iter().map(|e| (e.result, e.files));
+        (logged, results.collect())
+    }
+
+    /// @test Where the system grants no thread, for a tool or for a batch,
+    /// each batch still runs once, on the thread that asked.
+    #[test]
+    fn work_no_thread_is_granted_for_runs_once_on_the_asking_thread() {
+        let granted = two_tools_over_twelve_files("granted");
+        REFUSED.set(Some(0));
+        let refused = two_tools_over_twelve_files("refused");
+        // One refusal for each tool's own thread, and one where each tool
+        // asks for a second thread to share its three batches.
+        assert_eq!(REFUSED.take(), Some(4));
+        assert_eq!(refused, granted);
+        assert_eq!(refused.1, [("pass", 12), ("pass", 12)]);
+        let once =
+            |log: &str| -> Vec<String> { (1..=12).map(|i| format!("{log} f{i:02}.txt")).collect() };
+        assert_eq!(refused.0, [once("one.log"), once("two.log")].concat());
+    }
 
     /// @test A tool is given its files only where it has some and the
     /// command asks for them; its check and its fix are each read alone.

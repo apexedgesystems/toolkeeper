@@ -1147,7 +1147,7 @@ chmod +x slot.sh
 for jobs in 1 4; do
 	rm -f "$W/overlap" "$W/calls"
 	LOCKDIR="$W/lock" OVERLAP="$W/overlap" CALLS="$W/calls" "$TK" run --manifest m5.toml --tier g --jobs $jobs >/dev/null 2>&1
-	expect "--jobs $jobs: each tool was asked its version and run once" 0 "$(
+	expect "--jobs $jobs: the run passes, and each tool was asked its version and run once" 0 $? '^0$' "$(
 		code cmp <(LC_ALL=C sort "$W/calls") <(printf '%s\n' --version --version --version a.txt a.txt a.txt)
 	)"
 	if [ $jobs = 1 ]; then
@@ -1173,17 +1173,17 @@ mkdir d
 for i in $(seq 1400); do : >"d/$i.py"; done
 git add -A
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool mypy --jobs 4 >/dev/null 2>&1
-expect "a serial tool is given its 1400 files in one invocation" 0 "$(code cmp "$W/calls" <(echo 1400))"
+expect "a serial tool is given its 1400 files in one invocation, and the run passes" 0 $? '^0$' "$(code cmp "$W/calls" <(echo 1400))"
 rm -f "$W/calls"
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 1 >/dev/null 2>&1
-expect "any other is given at most 1000 in one" 0 "$(code cmp <(sort -n "$W/calls") <(printf '400\n1000\n'))"
+expect "any other is given at most 1000 in one" 0 $? '^0$' "$(code cmp <(sort -n "$W/calls") <(printf '400\n1000\n'))"
 rm -f "$W/calls"
 git rm -q -r --cached d
 rm -r d
 for i in $(seq 9); do : >"$i.py"; done
 git add -A
 CALLS="$W/calls" "$TK" run --manifest m6.toml --tool split --jobs 4 >/dev/null 2>&1
-expect "nine files and four jobs are batches of four, four and one: a batch per job, of at least four files" 0 "$(code cmp <(sort "$W/calls") <(printf '1\n4\n4\n'))"
+expect "nine files and four jobs are batches of four, four and one: a batch per job, of at least four files" 0 $? '^0$' "$(code cmp <(sort "$W/calls") <(printf '1\n4\n4\n'))"
 rm -f "$W/calls"
 fresh
 cat >argc.sh <<'S'
