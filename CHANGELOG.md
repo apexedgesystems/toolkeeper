@@ -97,9 +97,8 @@ entry that begins with **Breaking:**.
   `/opt/toolkeeper`, reach a tool through the image's `PATH`, and write
   again a hook that `install-hooks` wrote inside the image.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
-- `toolkeeper image` installs the Python packages ahead of the copied tools,
-  so a new version of a copied tool does not install them again. Run
-  `toolkeeper image` again.
+- `toolkeeper image`: a new version of a copied tool alone does not install
+  the Python packages again. Run `toolkeeper image` again.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - The built-in checks, and a commit with nothing staged, take less time in a
   repository of many files.
@@ -151,9 +150,8 @@ entry that begins with **Breaking:**.
   `latest`, which hadolint accepts. Run `toolkeeper image` again, and
   `toolkeeper image --lock` where a lock file names such a tool.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
-- `toolkeeper image`: the compose service runs under docker's init, so an
-  interrupted `docker compose run` stops the run in the container. Run
-  `toolkeeper image` again.
+- `toolkeeper image`: an interrupt from the terminal of `docker compose run`
+  stops the run in the container. Run `toolkeeper image` again.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - The image hook stops when the caller's user and group ids cannot be read.
   Run `toolkeeper install-hooks --image` again.
@@ -161,8 +159,8 @@ entry that begins with **Breaking:**.
 - `toolkeeper run`: a batch holds at most 128 KiB of paths, so a tool given
   many files with long paths stays within the system's argument limit.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
-- `toolkeeper install-hooks`: each script is moved into place whole, so two
-  installs at once both succeed.
+- `toolkeeper install-hooks`: two installs at once both succeed, and neither
+  leaves a hook written in part.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - `toolkeeper run`: a tool that a signal ended, as the system does to a
   process out of memory, is `unusable` and the run exits 2, whatever its
@@ -207,15 +205,15 @@ entry that begins with **Breaking:**.
 - `toolkeeper <word>` names a word that is no command as an unknown command
   before it reads the manifest.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
-- `toolkeeper image`: a `with` package or a version that holds more than a
-  plain name, such as `setuptools<81`, `black[d]` or `black==24.*`, is one
-  quoted word of the install command. Run `toolkeeper image` again.
+- `toolkeeper image` keeps a `with` package or a version that holds more
+  than a plain name, such as `setuptools<81`, `black[d]` or `black==24.*`,
+  as written in the image's install commands. Run `toolkeeper image` again.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 - A tool name the catalogue does not hold is reported with the version of
   the toolkeeper that was asked, since a newer one may hold it.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
-- `toolkeeper image`: the stage that builds toolkeeper installs it into a
-  directory on the path, so the image build prints no warning from cargo.
+- `toolkeeper image`: building the generated Dockerfile prints no warning
+  from cargo about the directory toolkeeper is installed in.
   ([#1](https://github.com/apexedgesystems/toolkeeper/pull/1))
 
 ## [0.1.0] - 2026-12-25

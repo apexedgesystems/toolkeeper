@@ -510,10 +510,15 @@ toolkeeper_init()
 `check-doctor`, each calling `toolkeeper` with the build directory, and
 re-runs the configure step when the manifest changes. `MANIFEST` defaults
 to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. Any other
-argument, and a keyword with no value or an empty one, is refused. The executable
-is built by cargo into the project's build directory at configure time, or
-`TOOLKEEPER_EXECUTABLE` names one.
+argument, and a keyword with no value or an empty one, is refused. The
+executable is built by cargo into the project's build directory at
+configure time, or `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
+
+`v0.1.0` holds `toolkeeper_init()` alone. `toolkeeper_upx()`,
+`toolkeeper_sanitizers()` and the [provided tools](#provided-tools) came
+after it: for those, name a later revision in `GIT_TAG` or use a local
+checkout, until a release holds them.
 
 Called in a project that is built inside another, as a fetched dependency
 is, `toolkeeper_init()` does nothing and says so: a build has the targets,
@@ -670,7 +675,9 @@ project commits both and uses them the same way on a workstation and in CI.
 - toolkeeper is built in a first stage with `cargo install --locked`, from
   `[image] toolkeeper_git` at `[image] toolkeeper_rev` (best a commit id,
   which cannot move), or else at the tag of the version that generated the
-  file. Each is one quoted word of the build command and may hold no space,
+  file. A toolkeeper built from a revision later than `v0.1.0` still
+  carries that version, and the tag lacks the catalogue tools and commands
+  added since: give `toolkeeper_rev` there. Each is one quoted word of the build command and may hold no space,
   single quote or backslash, nor begin with `-`. A `TOOLKEEPER` build
   argument naming an image that holds `/toolkeeper` replaces that stage.
 - The compose file has one service that builds the Dockerfile, mounts the
@@ -680,8 +687,11 @@ project commits both and uses them the same way on a workstation and in CI.
   number, which the service's user replaces; an image built `FROM` the
   tools image writes `USER root` before it installs anything.
 - The service runs under docker's init (`init: true`), which passes a
-  signal on to toolkeeper: an interrupted `docker compose run` ends the
-  run, and the container and every tool in it end with toolkeeper.
+  signal on to toolkeeper: an interrupt from the terminal, which goes to
+  the process group of `docker compose run`, ends the run, and the
+  container and every tool in it end with toolkeeper. A signal sent to the
+  `docker` process alone can leave the container running; see
+  [Limits](#limits).
 - The compose file names its project `toolkeeper`. Without a name docker
   takes the directory's, and counts the containers of a compose file of
   the project's own in that directory as this one's orphans.
