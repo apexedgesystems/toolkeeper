@@ -369,6 +369,10 @@ are an error for it:
   tool the manifest does not name the fragment leaves the variable alone: a
   value passed with `-D` stays, and so does one from a configure made while
   the manifest named the tool.
+- The variable is a cache entry, and an ordinary `set()` of the same name
+  hides a cache entry from its scope and from each scope below. For a tool
+  the manifest names, the fragment stops the configure step at such a
+  variable, unless it holds the path the fragment found: remove the `set()`.
 - `bin` names the executable, in place of the first of that name on the
   path.
 - The make fragment carries no path. A recipe calls the tool by its name,
@@ -553,7 +557,9 @@ adds to every link, and a debugger finds no `main` in a packed executable.
   the function looks for no other. The fragment sets that entry for a
   [provided](#provided-tools) `[tool.upx]`, so call `toolkeeper_init()`
   first; without `[tool.upx]`, pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`.
-  With packing on and the entry empty, configuring fails.
+  With packing on and the entry empty, configuring fails, and so it does
+  where an ordinary variable of that name holds anything but the entry's
+  value.
 - A target that is not an executable the project builds is refused when
   configuring, with packing off too. What UPX refuses fails the build with
   UPX's message.

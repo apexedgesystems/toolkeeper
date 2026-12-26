@@ -1534,7 +1534,7 @@ out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
 expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tools are selected$' "$out"
 out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
 expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
-	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) message(STATUS \"toolkeeper: ccache is not usable here; check-doctor says why\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) message(STATUS \"toolkeeper: doxygen is not usable here; check-doctor says why\") set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() message(STATUS \"toolkeeper: ccache is not usable here; check-doctor says why\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() message(STATUS \"toolkeeper: doxygen is not usable here; check-doctor says why\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
 PATH="$PWD/p;bin" "$TK" cmake >out 2>err
 expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
 out=$("$TK" make 2>&1)
@@ -1545,7 +1545,7 @@ expect "the image installs each provided tool, asking apt for the wanted version
 bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
 printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
 out=$("$TK" cmake --manifest bad.toml 2>&1)
-expect "cmake: bin names the executable a provided tool is, whatever the path holds" 0 $? "^set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" " "$out"
+expect "cmake: bin names the executable a provided tool is, whatever the path holds" 0 $? "^set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" " "$(printf '%s\n' "$out" | grep '^set(')"
 printf '[tiers]\ng = "x"\n[tool.upx]\nrun = "upx -t"\ntiers = ["g"]\n' >bad.toml
 out=$("$TK" list --manifest bad.toml 2>&1)
 expect "given a run of its own, the same name is a check in a tier" 0 $? "^upx  *any  *fail  *catalogue  *g$" "$out"
@@ -2033,6 +2033,100 @@ upx_refused "OUTPUT without a file is refused, not taken as packing in place" "t
 upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "takes one file after OUTPUT.*: OUTPUT has none" 'toolkeeper_upx(app OUTPUT "")' -DTOOLKEEPER_UPX=ON -DTOOLKEEPER_UPX_EXECUTABLE=/bin/true
 upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
 	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
+
+# --- an ordinary variable that would hide a provided tool ---------------------------
+# A build reads a provided tool from its cache entry. A set() of the same
+# name hides that entry from its own scope and from each scope below, so the
+# configure step stops there. The manifest's upx marks what it packs "good",
+# and the one a variable or -D names marks it "other": the text of a case
+# ends with the marks the built executable holds.
+P="$W/hidden"
+rm -rf "$P"
+mkdir "$P" "$P/good" "$P/other" "$P/sub"
+cd "$P" || {
+	echo "check.sh: could not enter $P" >&2
+	exit 2
+}
+for mark in good other; do
+	stand_in "$mark/upx" "upx 4.2.2" "for file; do :; done; printf '\n$mark\n' >>\"\$file\""
+done
+printf 'int main(void) { return 0; }\n' >app.c
+printf '[tool.upx]\nversion = "4.2"\nbin = "good/upx"\n' >toolkeeper.toml
+printf '[tool.upx]\nversion = "5"\nbin = "good/upx"\n' >refused.toml
+printf '[tool.quick]\nrun = "true"\n' >without.toml
+printf 'toolkeeper_init()\n' >sub/CMakeLists.txt
+HIDES="set(TOOLKEEPER_UPX_EXECUTABLE \"$P/other/upx\")"
+hidden_project() { # <lines ahead of the target> [<lines after it> [<minimum CMake version>]]
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION ${3:-3.24})
+project(p C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+$1
+add_executable(app app.c)
+${2:-}
+toolkeeper_upx(app)
+T
+}
+hidden_build() { # <cmake option>...: configure and build in a new directory
+	local log rc
+	rm -rf build
+	log=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" -DTOOLKEEPER_UPX=ON "$@" 2>&1 && cmake --build build 2>&1)
+	rc=$?
+	printf '%s marks=%s\n' "$(printf '%s' "$log" | tr -s '\n ' ' ')" "$(grep -a -e '^good$' -e '^other$' build/app 2>/dev/null | tr '\n' ' ')"
+	return $rc
+}
+hidden_project 'toolkeeper_init()'
+out=$(hidden_build)
+expect "hidden: with no such variable the manifest's upx packs" 0 $? " marks=good $" "$out"
+hidden_project "set(TOOLKEEPER_UPX_EXECUTABLE \"$P/good/upx\")"$'\n''toolkeeper_init()'
+out=$(hidden_build)
+expect "hidden: a variable that names the manifest's upx hides nothing" 0 $? " marks=good $" "$out"
+hidden_project "$HIDES"$'\n''toolkeeper_init()'
+out=$(hidden_build)
+expect "hidden: a variable set ahead of the call that names another upx is refused, and nothing is built" 1 $? \
+	"TOOLKEEPER_UPX_EXECUTABLE is set as an ordinary variable, $P/other/upx, which hides the cache entry of the upx the manifest names, $P/good/upx: remove that set().* marks=$" "$out"
+hidden_project "$HIDES"$'\n''toolkeeper_init()' '' 3.20
+out=$(hidden_build)
+expect "hidden: so it is under the policies of a CMake before 3.21, where setting a cache entry removes the variable from the scope that does it" 1 $? \
+	"which hides the cache entry of the upx the manifest names.* marks=$" "$out"
+hidden_project "$HIDES"$'\n''function(tools)'$'\n''  toolkeeper_init()'$'\n''endfunction()'$'\n''tools()'
+out=$(hidden_build)
+expect "hidden: so is one inherited by the function that makes the call" 1 $? "which hides the cache entry of the upx the manifest names.* marks=$" "$out"
+hidden_project "$HIDES"$'\n''add_subdirectory(sub)'
+out=$(hidden_build)
+expect "hidden: and one inherited by the directory that makes it" 1 $? "which hides the cache entry of the upx the manifest names.* marks=$" "$out"
+hidden_project 'toolkeeper_init()' "$HIDES"
+out=$(hidden_build)
+expect "hidden: one set after the call is refused by toolkeeper_upx()" 1 $? \
+	"TOOLKEEPER_UPX_EXECUTABLE is set as an ordinary variable, $P/other/upx, which hides the cache entry toolkeeper_upx() packs with.* marks=$" "$out"
+hidden_project 'toolkeeper_init(MANIFEST refused.toml)'
+out=$(hidden_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/other/upx")
+expect "hidden: a upx at another version than the manifest wants is not used, and neither is one -D names in its place" 1 $? \
+	"toolkeeper: upx is not usable here.*TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty.* marks=$" "$out"
+hidden_project "$HIDES"$'\n''toolkeeper_init(MANIFEST refused.toml)'
+out=$(hidden_build)
+expect "hidden: nor one a variable names: the configure step stops at the variable" 1 $? \
+	"which hides the cache entry, and the manifest's upx is not usable here: remove that set(); check-doctor says why.* marks=$" "$out"
+# The fragment a project writes and includes itself, without the module's call.
+"$TK" cmake >usable.cmake
+"$TK" cmake --manifest refused.toml >refused.cmake
+hidden_project "include(\"$P/usable.cmake\")"
+out=$(hidden_build)
+expect "hidden: the fragment included by the project sets the entry too" 0 $? " marks=good $" "$out"
+hidden_project "$HIDES"$'\n'"include(\"$P/usable.cmake\")"
+out=$(hidden_build)
+expect "hidden: and refuses the variable that would hide it" 1 $? "which hides the cache entry of the upx the manifest names.* marks=$" "$out"
+hidden_project "$HIDES"$'\n'"include(\"$P/refused.cmake\")"
+out=$(hidden_build)
+expect "hidden: for a upx it found unusable as well" 1 $? "and the manifest's upx is not usable here.* marks=$" "$out"
+# A manifest that does not name upx leaves the entry to the caller.
+hidden_project 'toolkeeper_init(MANIFEST without.toml)'
+out=$(hidden_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/other/upx")
+expect "hidden: where the manifest names no upx, the one -D names packs" 0 $? " marks=other $" "$out"
+hidden_project "$HIDES"$'\n''toolkeeper_init(MANIFEST without.toml)'
+out=$(hidden_build)
+expect "hidden: and a variable in place of -D is refused by toolkeeper_upx(), which reads the cache entry" 1 $? \
+	"which hides the cache entry toolkeeper_upx() packs with: remove that set(), or pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>.* marks=$" "$out"
 
 # --- sanitizer builds from the CMake module ----------------------------------------
 # A C program with a signed overflow, compiled through

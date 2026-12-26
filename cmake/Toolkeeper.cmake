@@ -117,9 +117,10 @@ endfunction()
 #
 # With TOOLKEEPER_UPX on, packs the executable <target> each time it is
 # linked, in place or into OUTPUT; with it off, the default, the call is
-# only checked. UPX is the file TOOLKEEPER_UPX_EXECUTABLE names and no other:
-# the targets fragment sets it for a manifest that names upx, so no second
-# lookup can choose a UPX the manifest's version check refused.
+# only checked. UPX is the file the cache entry TOOLKEEPER_UPX_EXECUTABLE
+# names and no other: the targets fragment sets it for a manifest that names
+# upx, so no second lookup can choose a UPX the manifest's version check
+# refused, and an ordinary variable that would hide the entry is refused.
 function(toolkeeper_upx _target)
   option(TOOLKEEPER_UPX "Pack the executables given to toolkeeper_upx() with UPX" OFF)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "" "OUTPUT" "ARGS")
@@ -133,6 +134,9 @@ function(toolkeeper_upx _target)
   get_target_property(_imported "${_target}" IMPORTED)
   if(_imported OR NOT _type STREQUAL "EXECUTABLE")
     message(FATAL_ERROR "toolkeeper: ${_target} is not an executable this project builds, so UPX does not pack it")
+  endif()
+  if(NOT "${TOOLKEEPER_UPX_EXECUTABLE}" STREQUAL "$CACHE{TOOLKEEPER_UPX_EXECUTABLE}")
+    message(FATAL_ERROR "toolkeeper: TOOLKEEPER_UPX_EXECUTABLE is set as an ordinary variable, ${TOOLKEEPER_UPX_EXECUTABLE}, which hides the cache entry toolkeeper_upx() packs with: remove that set(), or pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>")
   endif()
   if(NOT TOOLKEEPER_UPX)
     return()

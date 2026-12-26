@@ -382,6 +382,67 @@ fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
     )
 }
 
+/// Whether a CMake fragment can carry `path`, which goes into it as a
+/// quoted argument and into a comment line.
+fn fits(path: &Path) -> Result<(), String> {
+    carried(
+        &path.to_string_lossy(),
+        &['"', '\\', '$', ';', '[', ']', '\n', '\r'],
+        "a quote, backslash, dollar, semicolon, square bracket or line break, which a CMake \
+         fragment",
+    )
+}
+
+/// The lines of a CMake fragment for one provided tool, which has no
+/// target. Its path goes into a cache variable, which every directory and
+/// function of the build reads, when the tool is one a run would call
+/// usable: installed, at the wanted version. Otherwise the configure step
+/// says so and names the target that says why.
+///
+/// An ordinary variable of the same name hides a cache entry from the
+/// scope that set it and from every scope below, and nothing written here
+/// can remove it from a caller's scope. With the cache entry taken away
+/// first, the name is defined only where such a variable is, under every
+/// policy setting, so one that would hide what the manifest chose stops
+/// the configure step.
+fn provided_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
+    let var = format!(
+        "TOOLKEEPER_{}_EXECUTABLE",
+        t.name.to_uppercase().replace('-', "_")
+    );
+    let hidden = format!(
+        "toolkeeper: {var} is set as an ordinary variable, ${{{var}}}, which hides the cache entry"
+    );
+    let mut out = String::new();
+    let _ = match usable(t, root, None) {
+        Ok(path) => {
+            fits(&path)?;
+            let path = path.display();
+            writeln!(
+                out,
+                "unset({var} CACHE)\n\
+                 if(DEFINED {var} AND NOT \"${{{var}}}\" STREQUAL \"{path}\")\n  \
+                   message(FATAL_ERROR \"{hidden} of the {} the manifest names, {path}: \
+                   remove that set()\")\n\
+                 endif()\n\
+                 set({var} \"{path}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)",
+                t.name
+            )
+        }
+        Err(_) => writeln!(
+            out,
+            "unset({var} CACHE)\n\
+             if(DEFINED {var})\n  \
+               message(FATAL_ERROR \"{hidden}, and the manifest's {} is not usable here: \
+               remove that set(); {prefix}doctor says why\")\n\
+             endif()\n\
+             message(STATUS \"toolkeeper: {} is not usable here; {prefix}doctor says why\")",
+            t.name, t.name
+        ),
+    };
+    Ok(out)
+}
+
 /* ----------------------------- API ----------------------------- */
 
 /// `text` as one word of a POSIX shell command.
@@ -474,14 +535,6 @@ pub fn cmake(
     root: &Path,
     prefix: &str,
 ) -> Result<String, String> {
-    let fits = |path: &Path| {
-        carried(
-            &path.to_string_lossy(),
-            &['"', '\\', '$', ';', '[', ']', '\n', '\r'],
-            "a quote, backslash, dollar, semicolon, square bracket or line break, which a CMake \
-             fragment",
-        )
-    };
     for path in [exe, manifest, root] {
         fits(path)?;
     }
@@ -526,31 +579,8 @@ pub fn cmake(
     // its variables out again. A project whose policies predate CMake 3.21
     // is left the loop variable too.
     out.push_str("unset(_t)\nunset(_tk)\nunset(_tk_opts)\n");
-    // A provided tool has no target. Its path goes into a cache variable,
-    // which every directory and function of the build reads, when the tool
-    // is one a run would call usable: installed, at the wanted version.
-    // Otherwise the configure step says so and names the target that says why.
     for t in provided {
-        let var = format!(
-            "TOOLKEEPER_{}_EXECUTABLE",
-            t.name.to_uppercase().replace('-', "_")
-        );
-        let _ = match usable(t, root, None) {
-            Ok(path) => {
-                fits(&path)?;
-                writeln!(
-                    out,
-                    "set({var} \"{}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)",
-                    path.display()
-                )
-            }
-            Err(_) => writeln!(
-                out,
-                "unset({var} CACHE)\nmessage(STATUS \"toolkeeper: {} is not usable here; \
-                 {prefix}doctor says why\")",
-                t.name
-            ),
-        };
+        out.push_str(&provided_entry(t, root, prefix)?);
     }
     let needy: Vec<&str> = project
         .tools
