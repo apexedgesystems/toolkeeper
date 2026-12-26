@@ -1650,6 +1650,8 @@ expect "a lock file with an image the manifest no longer names is refused too" 2
 	"toolkeeper.lock: the manifest no longer names .mvdan/shfmt:v3.12.0.; run .toolkeeper image --lock.$" "$out"
 out=$("$TK" image --lock --check 2>&1)
 expect "--lock with --check is refused" 2 $? "^toolkeeper: --check writes nothing and --lock a file; give one$" "$out"
+out=$("$TK" image --lock --check --manifest absent.toml 2>&1)
+expect "and before the manifest is read: one that is missing is not what is reported" 2 $? "^toolkeeper: --check writes nothing and --lock a file; give one$" "$out"
 printf 'not a table\n' >toolkeeper.lock
 out=$("$TK" image 2>&1)
 expect "a lock file that is not TOML is refused by its name" 2 $? "^toolkeeper: .*/toolkeeper.lock: TOML parse error" "$out"
@@ -2194,6 +2196,16 @@ files = ["*.txt"]
 run   = ["sh", "-c", "echo said", "sh", "{files}"]
 files = ["*.txt"]
 
+[tool.c-mends]
+run   = ["sh", "-c", "exit 0", "sh", "{files}"]
+fix   = ["-c", "sleep 0.3; echo mended-c; exit 1", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.d-mends]
+run   = ["sh", "-c", "exit 0", "sh", "{files}"]
+fix   = ["-c", "grep -c '^mended-c$' shown >d.saw", "sh", "{files}"]
+files = ["*.txt"]
+
 [tool.count]
 run   = ["sh", "-c", "echo $# >>calls", "sh", "{files}"]
 files = ["n/*"]
@@ -2207,6 +2219,11 @@ out=$("$TK" run --manifest run.toml --tool quiet 2>&1)
 expect "a passing file tool's output is not printed" 0 $? '^0$' "$(printf '%s\n' "$out" | grep -c '^said$')"
 out=$("$TK" run --manifest run.toml --tool a-slow --tool b-fast --jobs 2 2>&1)
 expect "file tools' output is printed in the order of their names, whichever ends first" 1 $? '^from-a from-b $' "$(printf '%s\n' "$out" | grep '^from-' | tr '\n' ' ')"
+# Fixing, a tool starts when the one before it has ended and its output has
+# been written: the second tool finds the first's line in what the run has
+# printed.
+"$TK" run --manifest run.toml --tool c-mends --tool d-mends --fix >shown 2>&1
+expect "fixing, a tool's output is written before the next tool starts" 1 $? '^1$' "$(cat d.saw)"
 mkdir n
 for i in $(seq 18); do : >"n/$i"; done
 "$TK" run --manifest run.toml --tool count --jobs 4 >/dev/null 2>&1
