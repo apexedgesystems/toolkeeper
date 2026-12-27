@@ -80,10 +80,10 @@ case is worth having only once it has been seen to fail without the change.
 The `build` tier starts the script, and so does
 `bash examples/edge/check.sh "$PWD/target/release/toolkeeper" <new directory>`
 on its own; its last line counts the rows that passed and failed, and it
-exits 1 when any failed. A row is one `expect` line. Most assert what
-toolkeeper does. A row whose label begins `setup:` asserts only that a
-case's preparation is what the next row takes it to be, such as that the
-system refuses a chain of links; it fails the run as any other row does.
+exits 1 when any failed. A row is one call of `expect`. Most assert what
+toolkeeper does. A row whose label begins `setup:` checks the conditions
+a case rests on, such as that the system refuses a chain of links, and
+nothing toolkeeper does; it fails the run as any other row does.
 
 ---
 

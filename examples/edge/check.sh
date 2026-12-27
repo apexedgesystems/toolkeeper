@@ -5,10 +5,10 @@
 # an ordinary user: the superuser may execute and read what some cases deny.
 # Usage: check.sh <toolkeeper-binary> <work-dir>
 # No -e: a case that is expected to fail must not end the script.
-# A row whose label begins "setup:" shows that a case's preparation is what
-# the next row takes it to be: that the system refuses a chain of links, that
-# a stand-in did what it stands for. It says nothing of toolkeeper, and it
-# counts and fails as any other row does.
+# A row whose label begins "setup:" checks the conditions of a case and not
+# toolkeeper: that the system follows or refuses a chain of links, that a
+# stand-in did change the file a run was seen to accept. It counts and fails
+# as any other row does.
 set -u
 TK=$(realpath "$1")
 SELF=$(realpath "$0")
@@ -1157,7 +1157,7 @@ for jobs in 1 4; do
 	if [ $jobs = 1 ]; then
 		expect "--jobs 1: one process at a time, version queries included" 1 "$(code test -e "$W/overlap")"
 	else
-		expect "setup: --jobs 4: the same tools overlap, so the probe sees it" 0 "$(code test -e "$W/overlap")"
+		expect "--jobs 4: the same tools overlap, so the probe sees it" 0 "$(code test -e "$W/overlap")"
 	fi
 done
 rm -f "$W/overlap" "$W/calls"

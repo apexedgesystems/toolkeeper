@@ -26,7 +26,8 @@ jobs:
           persist-credentials: false
       - name: Check the tag against the package version
         run: |
-          version=$(cargo pkgid --locked -p toolkeeper | sed 's/.*[#@]//')
+          id=$(cargo pkgid --locked -p toolkeeper)
+          version=${id##*[#@]}
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "tag $GITHUB_REF_NAME is not v$version, the version of package toolkeeper" >&2
             exit 1
