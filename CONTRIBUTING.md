@@ -77,6 +77,14 @@ passing and once failing, and checks that repository's index and staged
 content are the same bytes afterwards. A change to behavior adds a case; a
 case is worth having only once it has been seen to fail without the change.
 
+The `build` tier starts the script, and so does
+`bash examples/edge/check.sh "$PWD/target/release/toolkeeper" <new directory>`
+on its own; its last line counts the rows that passed and failed, and it
+exits 1 when any failed. A row is one `expect` line. Most assert what
+toolkeeper does. A row whose label begins `setup:` asserts only that a
+case's preparation is what the next row takes it to be, such as that the
+system refuses a chain of links; it fails the run as any other row does.
+
 ---
 
 ## 4. Quality Gates

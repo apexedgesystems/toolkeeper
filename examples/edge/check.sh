@@ -5,6 +5,10 @@
 # an ordinary user: the superuser may execute and read what some cases deny.
 # Usage: check.sh <toolkeeper-binary> <work-dir>
 # No -e: a case that is expected to fail must not end the script.
+# A row whose label begins "setup:" shows that a case's preparation is what
+# the next row takes it to be: that the system refuses a chain of links, that
+# a stand-in did what it stands for. It says nothing of toolkeeper, and it
+# counts and fails as any other row does.
 set -u
 TK=$(realpath "$1")
 SELF=$(realpath "$0")
@@ -411,7 +415,7 @@ printf 'more\n' >>p.txt
 git add p.txt
 out=$("$TK" run --tier later --staged 2>&1)
 expect "a tool that changes only a file's modification time does not stop the run" 0 $? "^touch .* 1 files .*pass" "$out"
-expect "and it did change the time" 0 0 '^2001-01-01$' "$(date -r p.txt +%F)"
+expect "setup: and the tool did change the time" 0 0 '^2001-01-01$' "$(date -r p.txt +%F)"
 
 # --- commits that stage into a temporary index ---------------------------------
 fresh
@@ -828,13 +832,13 @@ maze() { # <directory links> <other links, via among them> [<last name>]: via le
 }
 sound() { # <label>: the system follows via, and the check passes
 	local out
-	expect "$1: the system follows it" 0 "$(code test -e via)"
+	expect "setup: $1: the system follows it" 0 "$(code test -e via)"
 	rm -f r.json
 	out=$("$TK" run --manifest fail.toml --tier g --report r.json 2>&1)
 	expect "$1: the check passes" 0 $? '"name": "check-symlinks", "result": "pass"' "$(cat r.json)"
 }
 refused() { # <label>: the system does not follow via, and the check is unusable
-	expect "$1: the system does not follow it" 1 "$(code test -e via)"
+	expect "setup: $1: the system does not follow it" 1 "$(code test -e via)"
 	denied "$1" via "Too many levels of symbolic links"
 }
 maze 10 10
@@ -1153,7 +1157,7 @@ for jobs in 1 4; do
 	if [ $jobs = 1 ]; then
 		expect "--jobs 1: one process at a time, version queries included" 1 "$(code test -e "$W/overlap")"
 	else
-		expect "--jobs 4: the same tools overlap, so the probe sees it" 0 "$(code test -e "$W/overlap")"
+		expect "setup: --jobs 4: the same tools overlap, so the probe sees it" 0 "$(code test -e "$W/overlap")"
 	fi
 done
 rm -f "$W/overlap" "$W/calls"
