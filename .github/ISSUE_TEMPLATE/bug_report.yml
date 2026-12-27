@@ -7,7 +7,7 @@ body:
     attributes:
       label: Version
       description: Release tag or commit SHA where you observed the problem.
-      placeholder: v0.1.0, or a commit SHA
+      placeholder: v0.2.0, or a commit SHA
     validations:
       required: true
   - type: dropdown

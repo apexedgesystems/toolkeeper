@@ -500,7 +500,7 @@ docker and neither toolkeeper nor a tool:
 include(FetchContent)
 FetchContent_Declare(toolkeeper
   GIT_REPOSITORY https://github.com/apexedgesystems/toolkeeper
-  GIT_TAG v0.1.0)
+  GIT_TAG v0.2.0)
 FetchContent_MakeAvailable(toolkeeper)
 toolkeeper_init()
 ```
@@ -514,11 +514,6 @@ argument, and a keyword with no value or an empty one, is refused. The
 executable is built by cargo into the project's build directory at
 configure time, or `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
-
-`v0.1.0` holds `toolkeeper_init()` alone. `toolkeeper_upx()`,
-`toolkeeper_sanitizers()` and the [provided tools](#provided-tools) came
-after it: for those, name a later revision in `GIT_TAG` or use a local
-checkout, until a release holds them.
 
 Called in a project that is built inside another, as a fetched dependency
 is, `toolkeeper_init()` does nothing and says so: a build has the targets,
@@ -675,9 +670,7 @@ project commits both and uses them the same way on a workstation and in CI.
 - toolkeeper is built in a first stage with `cargo install --locked`, from
   `[image] toolkeeper_git` at `[image] toolkeeper_rev` (best a commit id,
   which cannot move), or else at the tag of the version that generated the
-  file. A toolkeeper built from a revision later than `v0.1.0` still
-  carries that version, and the tag lacks the catalogue tools and commands
-  added since: give `toolkeeper_rev` there. Each is one quoted word of the build command and may hold no space,
+  file. Each is one quoted word of the build command and may hold no space,
   single quote or backslash, nor begin with `-`. A `TOOLKEEPER` build
   argument naming an image that holds `/toolkeeper` replaces that stage.
 - The compose file has one service that builds the Dockerfile, mounts the

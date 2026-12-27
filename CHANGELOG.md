@@ -11,6 +11,8 @@ entry that begins with **Breaking:**.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
 
 - A tool with `files` whose command holds no `{files}` runs once for the
@@ -243,5 +245,6 @@ entry that begins with **Breaking:**.
   `mixed-line-ending`, `check-added-large-files`, `check-merge-conflict`,
   `check-symlinks`, `forbid-submodules` and `forbid-new-submodules`.
 
-[Unreleased]: https://github.com/apexedgesystems/toolkeeper/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/apexedgesystems/toolkeeper/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/apexedgesystems/toolkeeper/releases/tag/v0.2.0
 [0.1.0]: https://github.com/apexedgesystems/toolkeeper/releases/tag/v0.1.0
