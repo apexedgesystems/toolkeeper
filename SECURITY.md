@@ -36,6 +36,7 @@ release; there are no backport branches.
 ## Scope
 
 In scope: code in this repository and its release artifacts, including
-the Dockerfile and hook scripts toolkeeper generates. A tool that
+the image files and hook scripts toolkeeper generates and its GitHub
+action. A tool that
 toolkeeper installs or runs is its own project: report a vulnerability in
 it upstream.

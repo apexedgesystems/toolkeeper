@@ -4,9 +4,16 @@
 # bin           the executable, when it is not the entry's name.
 # version_args  arguments that print the version; `--version` when omitted.
 # check / fix   arguments after the binary. `{files}` expands to the matched
-#               files, `{build_dir}` and `{config}` to the values in use.
+#               files, `{root}`, `{build_dir}` and `{config}` to the values in
+#               use.
+#               Without `check` the tool is provided to the build and not
+#               run: the image installs it, `doctor` reports it and the
+#               CMake fragment names its path.
+#               The manifest's `args` go ahead of `{files}`, which an entry
+#               without `files` may hold to place them, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
-#               run once, with no file list.
+#               run once, with no file list. So is a command without
+#               `{files}`, when a file matches.
 # config_args   placed first when the manifest sets `config`.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
@@ -19,8 +26,9 @@
 # apt / pip / npm
 #               package for the generated image. `{major}` and `{version}`
 #               expand from the manifest's version, a partial one widened
-#               (`24` to `24.*`); with no version the text from the first
-#               `{` is dropped, and the `-`, `==` or `@` before it.
+#               (`24` to `24.*`), and `{given}` is that version as written;
+#               with no version the text from the first `{` is dropped, and
+#               the `-`, `=`, `==` or `@` before it.
 # apt_key / apt_repo
 #               signing key and source line of the repository that carries
 #               the versioned apt package. `{codename}` is the base image's
@@ -30,7 +38,7 @@
 # image         a published image that carries the tool as one static
 #               executable, at `image_path`. The generated image copies it.
 #               `{version}` is the manifest's version as written; with none,
-#               the tag is dropped and the registry's default applies.
+#               the tag is `latest`.
 
 [clang-format]
 files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]
@@ -54,6 +62,16 @@ apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} m
 files = ["*.cc", "*.cpp", "*.cxx"]
 check = ["--enable=warning,style,performance,portability", "--inline-suppr", "--quiet", "--error-exitcode=1", "{files}"]
 apt   = "cppcheck"
+
+# iwyu_tool gives each file its command from the database and exits with
+# the worst status of its runs, which --error makes 1 for a suggestion.
+[include-what-you-use]
+bin   = "iwyu_tool"
+files = ["*.cc", "*.cpp", "*.cxx"]
+check = ["-p", "{build_dir}", "{files}", "--", "-Xiwyu", "--error"]
+needs = "compile-db"
+version_bin = "include-what-you-use"
+apt   = "iwyu"
 
 [cmake-format]
 files = ["**/CMakeLists.txt", "*.cmake"]
@@ -124,6 +142,15 @@ fix   = ["--fix", "{files}"]
 config_args = ["--config", "{config}"]
 npm   = "markdownlint-cli@{version}"
 
+# The formatter: a file it cannot parse is a finding too. From 0.10.0 on
+# the image holds the executable at this path.
+[taplo]
+files = ["*.toml"]
+check = ["format", "--check", "{files}"]
+fix   = ["format", "{files}"]
+image = "tamasfe/taplo:{version}"
+image_path = "/taplo"
+
 [hadolint]
 files = ["**/Dockerfile", "**/Dockerfile.*", "*.Dockerfile", "*.dockerfile"]
 check = ["{files}"]
@@ -131,12 +158,43 @@ config_args = ["--config", "{config}"]
 image = "hadolint/hadolint:v{version}"
 image_path = "/bin/hadolint"
 
+# The root is given as `.`, where the tool runs: a finding then names its
+# file from the root, as a config's path rules are written.
 [gitleaks]
 version_args = ["version"]
-check = ["dir", "--no-banner", "--redact", "{root}"]
+check = ["dir", "--no-banner", "--redact", "."]
 config_args = ["--config", "{config}"]
 image = "ghcr.io/gitleaks/gitleaks:v{version}"
 image_path = "/usr/bin/gitleaks"
+
+# --- Security scanners: each reads the whole project ----------------------
+# The README says what each asks of the network when it runs.
+
+# The manifest pins the version, so no newer one is asked after; no usage
+# data is sent.
+[trivy]
+check = ["fs", "--exit-code", "1", "--skip-version-check", "--disable-telemetry", "{root}"]
+config_args = ["--config", "{config}"]
+image = "ghcr.io/aquasecurity/trivy:{version}"
+image_path = "/usr/local/bin/trivy"
+
+# No subcommand: `scan source` is the default one, and --config is its
+# option, which is not read ahead of its name.
+[osv-scanner]
+check = ["--recursive", "{root}"]
+config_args = ["--config", "{config}"]
+image = "ghcr.io/google/osv-scanner:v{version}"
+image_path = "/osv-scanner"
+
+# The manifest's `config` names the rules: there is no default set, and with
+# --metrics=off semgrep fetches none of its own choosing. No subcommand, as
+# for osv-scanner: `scan` is the default one. Asked its version alone,
+# semgrep first looks for a newer one, for over a minute with no network.
+[semgrep]
+version_args = ["--version", "--disable-version-check"]
+check = ["--error", "--metrics=off", "--disable-version-check"]
+config_args = ["--config", "{config}"]
+pip   = "semgrep=={version}"
 
 # --- From the Rust toolchain; the version is the toolchain's -------------
 
@@ -158,6 +216,14 @@ check = ["fmt", "--all", "--check"]
 fix   = ["fmt", "--all"]
 version_bin = "rustc"
 rustup = "rustfmt"
+
+# The manifest's `args` are cargo's, ahead of the lint levels. No fix mode:
+# cargo's rewrites source beyond its format, and passes what it leaves.
+[clippy]
+bin   = "cargo"
+check = ["clippy", "--workspace", "--all-targets", "{files}", "--", "-D", "warnings"]
+version_bin = "rustc"
+rustup = "clippy"
 
 # --- Syntax checks from the pre-commit-hooks Python package ---------------
 
@@ -230,3 +296,15 @@ check = ["builtin", "forbid-submodules"]
 builtin = true
 check = ["builtin", "forbid-new-submodules"]
 
+# --- Provided to the build: installed and located, never run ----------------
+# apt takes `=<version>*` as a package version that begins so, and fails
+# the image build where the base's release carries no such version.
+
+[upx]
+apt   = "upx-ucl={given}*"
+
+[doxygen]
+apt   = "doxygen={given}*"
+
+[ccache]
+apt   = "ccache={given}*"

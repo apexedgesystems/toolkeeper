@@ -31,6 +31,7 @@ body:
         - Git hooks
         - CMake and make targets
         - Image generation
+        - GitHub action
         - Documentation
         - Other
     validations:

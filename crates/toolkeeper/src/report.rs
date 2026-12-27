@@ -28,8 +28,8 @@ pub struct Entry {
 
 /// A whole run.
 pub struct Report {
-    /// The process exit code: 0 clean, 1 findings, 2 a tool could not run or
-    /// output could not be delivered.
+    /// The process exit code: 0 clean, 1 findings, 2 a tool could not run,
+    /// output could not be delivered or the run stopped.
     pub code: u8,
     pub secs: f64,
     pub entries: Vec<Entry>,
@@ -37,6 +37,9 @@ pub struct Report {
     /// could not be delivered, when it could not: the first reason. The
     /// tools' results stand as they were.
     pub lost: Option<String>,
+    /// Why the run stopped before its end, when it did. The entries are the
+    /// results it had reached.
+    pub stopped: Option<String>,
 }
 
 /// What was asked for, recorded beside the results.
@@ -87,14 +90,18 @@ fn limited(text: &str, limit: usize) -> (&str, bool) {
 /* ----------------------------- API ----------------------------- */
 
 impl Report {
-    /// The report as JSON. `schema` changes when a field's meaning does.
+    /// The report as JSON. `schema` changes when a field's meaning does; a
+    /// field that is added leaves the others as they were.
     pub fn json(&self, request: &Request) -> String {
         let tier = request.tier.map_or("null".to_owned(), json_string);
         let lost = self.lost.as_deref().map_or("null".to_owned(), json_string);
+        let stopped = self.stopped.as_deref();
+        let stopped = stopped.map_or("null".to_owned(), json_string);
         let mut out = format!(
             "{{\n  \"schema\": 1,\n  \"toolkeeper\": {},\n  \"manifest\": {},\n  \"root\": {},\n  \
              \"tier\": {tier},\n  \"staged\": {},\n  \"fix\": {},\n  \"exit_code\": {},\n  \
-             \"output_error\": {lost},\n  \"seconds\": {:.3},\n  \"tools\": [",
+             \"output_error\": {lost},\n  \"stopped\": {stopped},\n  \"seconds\": {:.3},\n  \
+             \"tools\": [",
             json_string(env!("CARGO_PKG_VERSION")),
             json_string(request.manifest),
             json_string(request.root),
@@ -128,18 +135,28 @@ impl Report {
         let what = request
             .tier
             .map_or("selected tools".to_owned(), |t| format!("tier `{t}`"));
-        let verdict = match (&self.lost, self.code) {
+        let stopped = self.stopped.as_ref().map(|why| format!("stopped: {why}"));
+        let verdict = match (stopped.as_ref().or(self.lost.as_ref()), self.code) {
             (Some(why), _) => why,
             (None, 0) => "passed",
             (None, 1) => "findings",
             _ => "a tool could not run",
         };
         let mut out = format!(
-            "### toolkeeper: {what}: {verdict}\n\n| Tool | Result | Files | Seconds |\n| --- | --- | --- | --- |\n"
+            "### toolkeeper: {what}: {verdict}\n\n\
+             | Tool | Result | Files | Seconds |\n\
+             | --- | --- | --- | --- |\n"
         );
         for e in &self.entries {
+            // A reason may name an executable or a path as the manifest or
+            // the system gives it; a bar or a line break in it would end
+            // the cell or the row.
             let result = match &e.reason {
-                Some(why) => format!("{}: {}", e.result, why.replace('|', "\\|")),
+                Some(why) => format!(
+                    "{}: {}",
+                    e.result,
+                    why.replace('|', "\\|").replace(['\n', '\r'], " ")
+                ),
                 None => e.result.to_owned(),
             };
             let _ = writeln!(
@@ -155,15 +172,29 @@ impl Report {
             if lines.is_empty() {
                 continue;
             }
-            let shown = lines.len().min(SUMMARY_LINES);
-            let _ = write!(out, "\n**{}**\n\n````text\n", e.name);
-            for line in &lines[..shown] {
+            // Each line is cut before the fence is measured, so that the
+            // fence is longer than any run of backticks in what it holds,
+            // and no longer than what is shown lets it be.
+            let shown: Vec<&str> = lines
+                .iter()
+                .take(SUMMARY_LINES)
+                .map(|line| limited(line, OUTPUT_LIMIT / SUMMARY_LINES).0)
+                .collect();
+            let runs = shown.iter().flat_map(|l| l.split(|c| c != '`'));
+            let fence = "`".repeat(runs.map(str::len).max().unwrap_or(0).max(3) + 1);
+            let _ = write!(out, "\n**{}**\n\n{fence}text\n", e.name);
+            for line in &shown {
                 out.push_str(line);
                 out.push('\n');
             }
-            out.push_str("````\n");
-            if shown < lines.len() {
-                let _ = writeln!(out, "\n{} more lines in the log.", lines.len() - shown);
+            out.push_str(&fence);
+            out.push('\n');
+            if shown.len() < lines.len() {
+                let _ = writeln!(
+                    out,
+                    "\n{} more lines in the log.",
+                    lines.len() - shown.len()
+                );
             }
         }
         out.push('\n');
@@ -175,7 +206,7 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Report, Request, json_string, limited};
+    use super::{Entry, OUTPUT_LIMIT, Report, Request, SUMMARY_LINES, json_string, limited};
 
     /// @test A JSON string escapes quotes, backslashes and control characters.
     #[test]
@@ -208,6 +239,7 @@ mod tests {
                 output: "a.sh: bad\n".to_owned(),
             }],
             lost: None,
+            stopped: None,
         };
         let request = Request {
             manifest: "toolkeeper.toml",
@@ -219,6 +251,102 @@ mod tests {
         let md = report.markdown(&request);
         assert!(md.contains("tier `gate`: findings"));
         assert!(md.contains("| shfmt | findings | 2 | 0.25 |"));
-        assert!(md.contains("a.sh: bad"));
+        assert!(md.contains("\n````text\na.sh: bad\n````\n"));
+    }
+
+    /// @test Output that holds a code fence stays inside the summary's own.
+    #[test]
+    fn a_fence_in_a_tools_output_does_not_close_the_summarys() {
+        let report = Report {
+            code: 1,
+            secs: 0.0,
+            entries: vec![Entry {
+                name: "lint".to_owned(),
+                result: "findings",
+                reason: None,
+                files: 0,
+                secs: 0.0,
+                output: "a\r`````\n# no heading\n".to_owned(),
+            }],
+            lost: None,
+            stopped: None,
+        };
+        let request = Request {
+            manifest: "toolkeeper.toml",
+            root: "/p",
+            tier: None,
+            staged: false,
+            fix: false,
+        };
+        let md = report.markdown(&request);
+        assert!(md.contains("\n``````text\na\r`````\n# no heading\n``````\n"));
+    }
+
+    /// A run of one failing tool that printed `output`, and nothing asked.
+    fn failing(output: String) -> (Report, Request<'static>) {
+        let report = Report {
+            code: 1,
+            secs: 0.0,
+            entries: vec![Entry {
+                name: "lint".to_owned(),
+                result: "findings",
+                reason: None,
+                files: 0,
+                secs: 0.0,
+                output,
+            }],
+            lost: None,
+            stopped: None,
+        };
+        let request = Request {
+            manifest: "toolkeeper.toml",
+            root: "/p",
+            tier: None,
+            staged: false,
+            fix: false,
+        };
+        (report, request)
+    }
+
+    /// @test A line of backticks longer than a summary shows is fenced by
+    /// what is shown of it, so the summary's size does not follow the line's.
+    #[test]
+    fn a_fence_is_measured_on_the_line_as_shown() {
+        let shown = OUTPUT_LIMIT / SUMMARY_LINES;
+        let size = |ticks: usize| {
+            let (report, request) = failing("`".repeat(ticks));
+            let md = report.markdown(&request);
+            let fence = "`".repeat(shown + 1);
+            assert!(md.contains(&format!("\n{fence}text\n{}\n{fence}\n", &fence[1..])));
+            md.len()
+        };
+        assert_eq!(size(shown + 1), size(64 * shown));
+        assert!(size(64 * shown) < 4 * shown);
+    }
+
+    /// @test A stopped run and an output that was lost are two fields of
+    /// the report, and the summary's heading gives the stop first.
+    #[test]
+    fn a_stop_and_a_lost_output_are_reported_apart() {
+        let (mut report, request) = failing(String::new());
+        let json = report.json(&request);
+        assert!(json.contains("\"output_error\": null,\n  \"stopped\": null,"));
+        report.stopped = Some("no index".to_owned());
+        let json = report.json(&request);
+        assert!(json.contains("\"output_error\": null,\n  \"stopped\": \"no index\","));
+        report.lost = Some("no terminal".to_owned());
+        let json = report.json(&request);
+        assert!(json.contains("\"output_error\": \"no terminal\",\n  \"stopped\": \"no index\","));
+        assert!(
+            report
+                .markdown(&request)
+                .starts_with("### toolkeeper: selected tools: stopped: no index\n")
+        );
+        report.stopped = None;
+        assert!(
+            report
+                .markdown(&request)
+                .starts_with("### toolkeeper: selected tools: no terminal\n")
+        );
     }
 }

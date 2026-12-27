@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+# A newer run for the same pull request or branch replaces the one in
+# progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -20,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Build
         run: cargo build --release --locked
       - name: Run the build tier
@@ -32,6 +40,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Build
         run: cargo build --release --locked
       - name: Check the generated image files are current
@@ -42,12 +52,23 @@ jobs:
           docker compose -f docker/docker-compose.toolkeeper.yml build --build-arg TOOLKEEPER=toolkeeper:dev
       # The service as generated, with its network taken away: the image
       # holds every tool the tier runs, and one that reached for something
-      # at run time would fail here.
-      - name: Run the format tier without a network
+      # at run time would fail here. The two files are resolved into one,
+      # as this runner's user, which the repository's action is then given
+      # as any project gives it a compose file.
+      - name: Resolve the compose file without a network
         run: |
-          export TOOLKEEPER_UID="$(id -u)" TOOLKEEPER_GID="$(id -g)"
+          TOOLKEEPER_UID="$(id -u)"
+          TOOLKEEPER_GID="$(id -g)"
+          export TOOLKEEPER_UID TOOLKEEPER_GID
           printf 'services:\n  toolkeeper:\n    network_mode: none\n' >"$RUNNER_TEMP/offline.yml"
-          docker compose -f docker/docker-compose.toolkeeper.yml -f "$RUNNER_TEMP/offline.yml" run --rm -T toolkeeper run --tier format
+          docker compose -f docker/docker-compose.toolkeeper.yml -f "$RUNNER_TEMP/offline.yml" config >"$RUNNER_TEMP/compose.yml"
+          grep -x "    network_mode: none" "$RUNNER_TEMP/compose.yml"
+          grep -x "    user: $TOOLKEEPER_UID:$TOOLKEEPER_GID" "$RUNNER_TEMP/compose.yml"
+      - name: Run the format tier without a network
+        uses: ./
+        with:
+          tier: format
+          compose-file: ${{ runner.temp }}/compose.yml
 
   audit:
     name: Dependency advisories
@@ -56,6 +77,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Build
         run: cargo build --release --locked
       # The project's own release archive, checked against its published
