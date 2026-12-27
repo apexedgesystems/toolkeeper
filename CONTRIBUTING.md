@@ -254,3 +254,10 @@ page. At a release the `Unreleased` section of the changelog becomes that
 version's section and its release notes. A release is tagged `v<version>`;
 a generated Dockerfile without `[image] toolkeeper_rev` builds toolkeeper
 from that tag.
+
+Pushing the tag starts the
+[Release tag](.github/workflows/release.yml) workflow, which publishes
+nothing. It fails when the tag is not `v` followed by the version of the
+`toolkeeper` package, and when `cargo install --locked --git` at that tag
+does not build an executable that reports the version. The maintainer
+publishes the release once it has passed.
