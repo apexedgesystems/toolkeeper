@@ -1,0 +1,45 @@
+name: Release tag
+
+# Runs when a version tag is pushed, and publishes nothing. It shows that
+# the tag names this tree's version and that the tag installs; a maintainer
+# waits for it before publishing the release by hand.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tag:
+    name: Tag is the version and installs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check the tag against the package version
+        run: |
+          id=$(cargo pkgid --locked -p toolkeeper)
+          version=${id##*[#@]}
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME is not v$version, the version of package toolkeeper" >&2
+            exit 1
+          fi
+      - name: Install from the tag into a new directory
+        run: |
+          cargo install --locked --git "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" --root "$RUNNER_TEMP/tag" toolkeeper
+      - name: Check the version the installed executable reports
+        run: |
+          got=$("$RUNNER_TEMP/tag/bin/toolkeeper" --version)
+          if [ "$got" != "toolkeeper ${GITHUB_REF_NAME#v}" ]; then
+            echo "the executable installed from $GITHUB_REF_NAME reports: $got" >&2
+            exit 1
+          fi
