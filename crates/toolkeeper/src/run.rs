@@ -663,9 +663,14 @@ pub fn version_ok(wanted: &str, found: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// The usable binary for `tool`, or why it cannot be run here.
-pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let missing = |bin: &str| format!("`{bin}` is not installed, or not executable");
+/// Why the program `bin` cannot be started.
+fn missing(bin: &str) -> String {
+    format!("`{bin}` is not installed, or not executable")
+}
+
+/// The executable of `tool` itself, at the wanted version when one is
+/// wanted, or why there is none here. It is what a build calls.
+pub fn installed(tool: &Tool, root: &Path) -> Result<PathBuf, String> {
     let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
     if let Some(wanted) = tool.version.as_deref() {
         match tool.installed_version(&bin) {
@@ -674,6 +679,12 @@ pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<Path
             None => return Err("version unknown".to_owned()),
         }
     }
+    Ok(bin)
+}
+
+/// The usable binary for `tool`, or why it cannot be run here.
+pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let bin = installed(tool, root)?;
     let db = build_dir.map(|d| d.join("compile_commands.json"));
     if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
         return Err("needs compile_commands.json: pass --build-dir".to_owned());
@@ -707,7 +718,7 @@ impl Tool {
     /// The version the installed binary reports, when it reports one. A
     /// query that fails says nothing about the version, whatever it prints.
     pub fn installed_version(&self, bin: &Path) -> Option<String> {
-        if let (true, Recipe::Pip(package)) = (self.probe_pip, &self.recipe) {
+        if let (true, Recipe::Pip(package)) = (self.version_args.is_empty(), &self.recipe) {
             return pip_version(bin, package);
         }
         let reporter = match &self.version_bin {

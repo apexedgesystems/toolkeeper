@@ -4,7 +4,7 @@
 **Language:** Rust 1.89
 **License:** MIT
 
-One manifest for a project's check tools: which run, on which files, at which version, in which tier.
+One manifest for a project's tools, and one way to call each: the checks a tier runs and the tools a build calls.
 
 ---
 
@@ -15,9 +15,13 @@ described several times over: an install step in an image, a hook
 configuration, a make target, a CI job. `toolkeeper` reads one file,
 `toolkeeper.toml`, and from it runs the tools, reports whether each is
 installed at the wanted version, writes git hooks, writes CMake and make
-targets, and writes the Dockerfile for an image that holds the tools. A
-tool the build calls and no tier runs, such as UPX, is installed and
-reported the same way, and CMake is handed its path.
+targets, and writes the Dockerfile for an image that holds the tools.
+
+The tools a build calls, a compiler cache, a packer, a documentation
+generator, are usually wrapped once more in each project's build files.
+Here the manifest names them as it names the checks, the image installs
+them, and a build calls each through one function of the [CMake](#cmake)
+module, the same in every project, which then keeps no wrapper of its own.
 
 The version is 0.x: the manifest keys and the command line may still
 change, and every breaking change is marked in the
@@ -30,6 +34,7 @@ change, and every breaking change is marked in the
 ```bash
 git clone https://github.com/apexedgesystems/toolkeeper
 cargo install --locked --path toolkeeper/crates/toolkeeper   # puts toolkeeper in ~/.cargo/bin
+toolkeeper cmake --package ~/.cargo/lib/cmake/Toolkeeper     # for find_package(Toolkeeper)
 ```
 
 This needs Rust 1.89 or newer and git. toolkeeper itself is one executable
@@ -93,7 +98,6 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `--jobs <n>`       | Tool processes at once, version queries included (default: every core).                            |
 | `--report <file>`  | Write the results as JSON (optional).                                                              |
 | `--summary <file>` | Append the results as Markdown (optional).                                                         |
-| `-- <args>`        | Arguments added to the one tool `--tool` selects (optional).                                       |
 
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
@@ -118,34 +122,51 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 
 ### Other commands
 
-| Command         | Synopsis                                                                   | Result                                                                                                                        |
-| --------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `list`          | `toolkeeper list [--tier <name>] [--tool <name>]...`                       | Prints the selected tools: version, policy, catalogue, custom or provided, tiers.                                             |
-| `files`         | `toolkeeper files [--tier <name>] [--tool <name>]... [--staged]`           | Prints the files each selected tool is given, as `tool<TAB>path`.                                                             |
-| `doctor`        | `toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]` | Prints each selected tool's path and installed version against the wanted one.                                                |
-| `install-hooks` | `toolkeeper install-hooks [--image]`                                       | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                                       |
-| `remove-hooks`  | `toolkeeper remove-hooks`                                                  | Removes the git hooks toolkeeper wrote.                                                                                       |
-| `image`         | `toolkeeper image [--check \| --lock]`                                     | Writes a Dockerfile and a compose file for an [image](#image) of the manifest's tools.                                        |
-| `cmake`         | `toolkeeper cmake [--prefix <text>]`                                       | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and the path of each [provided tool](#provided-tools). |
-| `make`          | `toolkeeper make [--prefix <text>]`                                        | Prints a [make](#make) fragment with a target per tool and per tier.                                                          |
+| Command         | Synopsis                                                                                                   | Result                                                                                                               |
+| --------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `list`          | `toolkeeper list [--tier <name>] [--tool <name>]...`                                                       | Prints the selected tools: version, policy, catalogue, custom or provided, tiers.                                    |
+| `files`         | `toolkeeper files [--tier <name>] [--tool <name>]... [--staged]`                                           | Prints the files each selected tool is given, as `tool<TAB>path`.                                                    |
+| `doctor`        | `toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]`                                 | Prints each selected tool's path and installed version against the wanted one.                                       |
+| `install-hooks` | `toolkeeper install-hooks [--image]`                                                                       | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                              |
+| `remove-hooks`  | `toolkeeper remove-hooks`                                                                                  | Removes the git hooks toolkeeper wrote.                                                                              |
+| `image`         | `toolkeeper image [--check \| --lock]`                                                                     | Writes a Dockerfile and a compose file for an [image](#image) of the manifest's tools.                               |
+| `cmake`         | `toolkeeper cmake [--prefix <text>]`                                                                       | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and where each [build tool](#build-tools) is. |
+| `cmake`         | `toolkeeper cmake --package <dir>`                                                                         | Writes the package `find_package(Toolkeeper)` reads into `<dir>`. It reads no manifest and takes no other option.    |
+| `make`          | `toolkeeper make [--prefix <text>]`                                                                        | Prints a [make](#make) fragment with a target per tool and per tier.                                                 |
+| `upx`           | `toolkeeper upx --input <file> [--output <file>] [--allow-unpacked] [-- <args>]`                           | Packs a linked file with the manifest's UPX.                                                                         |
+| `doxygen`       | `toolkeeper doxygen --output <dir> [--config <file>] [--input <path>]... [-- <KEY=value>...]`              | Generates documentation with the manifest's Doxygen.                                                                 |
+| `coverage`      | `toolkeeper coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] -- <object>...` | Writes a coverage report with the manifest's llvm-cov.                                                               |
+
+The last three are what the [CMake](#cmake) functions run when a project
+is built; [Build commands](#build-commands) says what each does.
 
 ### Options
 
 The options of `run` alone are in its table.
 
-| Option              | Commands                         | Description                                                                                                              |
-| ------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--help`, `-h`      | every command, or none           | Print the usage text; taken anywhere ahead of a `--`.                                                                    |
-| `--manifest <file>` | every command                    | The manifest (default: `toolkeeper.toml` in the current directory).                                                      |
-| `--root <dir>`      | every command                    | The project root (default: the manifest's directory).                                                                    |
-| `--tier <name>`     | `run`, `list`, `files`, `doctor` | Select the tools in one tier (optional).                                                                                 |
-| `--tool <name>`     | `run`, `list`, `files`, `doctor` | Select one tool; repeatable (optional).                                                                                  |
-| `--staged`          | `run`, `files`                   | Give tools only the files staged for commit (optional).                                                                  |
-| `--build-dir <dir>` | `run`, `doctor`                  | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.        |
-| `--prefix <text>`   | `cmake`, `make`                  | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` or `.` (default: `check-`).                    |
-| `--check`           | `image`                          | Write nothing; exit 1 when a file is missing or stale (optional).                                                        |
-| `--lock`            | `image`                          | First ask the registries for the digest of each image the Dockerfile names and write the [lock file](#image) (optional). |
-| `--image`           | `install-hooks`                  | The hooks run their tier in the tools image (optional).                                                                  |
+| Option              | Commands                            | Description                                                                                                                                                                                                                                 |
+| ------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--help`, `-h`      | every command, or none              | Print the usage text; taken anywhere ahead of a `--`.                                                                                                                                                                                       |
+| `--manifest <file>` | every command                       | The manifest (default: `toolkeeper.toml` in the current directory).                                                                                                                                                                         |
+| `--root <dir>`      | every command                       | The project root (default: the manifest's directory).                                                                                                                                                                                       |
+| `--tier <name>`     | `run`, `list`, `files`, `doctor`    | Select the tools in one tier (optional).                                                                                                                                                                                                    |
+| `--tool <name>`     | `run`, `list`, `files`, `doctor`    | Select one tool; repeatable (optional).                                                                                                                                                                                                     |
+| `--staged`          | `run`, `files`                      | Give tools only the files staged for commit (optional).                                                                                                                                                                                     |
+| `--build-dir <dir>` | `run`, `doctor`                     | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.                                                                                                                           |
+| `--prefix <text>`   | `cmake`, `make`                     | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` or `.` (default: `check-`).                                                                                                                                       |
+| `--check`           | `image`                             | Write nothing; exit 1 when a file is missing or stale (optional).                                                                                                                                                                           |
+| `--lock`            | `image`                             | First ask the registries for the digest of each image the Dockerfile names, fetch each release archive for its checksum, and write the [lock file](#image) (optional).                                                                      |
+| `--image`           | `install-hooks`                     | The hooks run their tier in the tools image (optional).                                                                                                                                                                                     |
+| `--package <dir>`   | `cmake`                             | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                    |
+| `--input <path>`    | `upx`, `doxygen`                    | `upx`: the file to pack. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                                    |
+| `--output <path>`   | `upx`, `doxygen`, `coverage`        | `upx`: the packed file, in place of packing the input where it is (optional). `doxygen`, `coverage`: the directory written into.                                                                                                            |
+| `--allow-unpacked`  | `upx`                               | A file UPX does not pack is no error (optional).                                                                                                                                                                                            |
+| `--config <file>`   | `doxygen`                           | The Doxyfile (default: the manifest's `config`).                                                                                                                                                                                            |
+| `--profiles <dir>`  | `coverage`                          | The directory searched for `.profraw` files.                                                                                                                                                                                                |
+| `--ignore <regex>`  | `coverage`                          | Leave out the source files whose path matches (optional).                                                                                                                                                                                   |
+| `--mcdc`            | `coverage`                          | Show MC/DC in the annotated sources (optional).                                                                                                                                                                                             |
+| `--quiet`           | `coverage`                          | Show what llvm-cov warns of only when it fails (optional).                                                                                                                                                                                  |
+| `-- <words>`        | `run`, `upx`, `doxygen`, `coverage` | The words after it are no options. `run`: arguments added to the one tool `--tool` selects. `upx`: arguments for UPX. `doxygen`: settings laid over the Doxyfile, each `KEY=value`. `coverage`: the instrumented executables and libraries. |
 
 Paths on the command line are taken from the directory toolkeeper is
 started in. Paths in the manifest, such as a `run` of `./check.sh` or a
@@ -153,9 +174,9 @@ started in. Paths in the manifest, such as a `run` of `./check.sh` or a
 
 `--tier` and `--tool` together select the tools that are in both. An option
 is refused with a command whose result it does not change: `run --check`
-and `image --tool x` are errors. So is any option but `--tool` given twice:
-two tiers are two runs. The command comes first, and an option ahead of it
-is refused.
+and `image --tool x` are errors. So is any option but `--tool` and
+`--input` given twice: two tiers are two runs. The command comes first,
+and an option ahead of it is refused.
 
 ---
 
@@ -164,7 +185,7 @@ is refused.
 | Code | Meaning                                                                                                                                                                                                                                                        |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                   |
-| 1    | A tool whose `on_finding` is `fail` had findings; or `image --check` found a stale file.                                                                                                                                                                       |
+| 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; or the tool a [build command](#build-commands) ran failed.                                                                                                               |
 | 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
 
 A run in which every selected tool was `skipped` for want of matching
@@ -216,8 +237,9 @@ tiers = ["pr"]
 run   = "ctest --test-dir {build_dir} --output-on-failure"
 tiers = ["nightly"]                  # not the hook's tier: a hook gives no build directory
 
-[tool.upx]                           # provided to the build: in no tier, never run
-version = "4.2"
+[tool.upx]                           # called by the build: in no tier, never run
+version = "5.1.0"
+args    = ["--best"]
 ```
 
 The keys of a `[tool.<name>]` table:
@@ -228,7 +250,7 @@ The keys of a `[tool.<name>]` table:
 | `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.                        | Any version.                                                           |
 | `on_finding` | `fail` or `report`.                                                                                 | `fail`                                                                 |
 | `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`. | None.                                                                  |
-| `args`       | Arguments added ahead of the file list.                                                             | None.                                                                  |
+| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                        | None.                                                                  |
 | `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                            | The catalogue's; none for a project tool.                              |
 | `exclude`    | Globs of files this tool is not given.                                                              | None.                                                                  |
 | `run`        | The command, executable first: a list, or one string split on whitespace.                           | The catalogue's; required for any other name.                          |
@@ -255,7 +277,9 @@ The keys of a `[tool.<name>]` table:
 - A catalogue name that gives its own `run` runs as written: its `files`,
   `fix` and `needs` are the manifest's alone, and `config` reaches it as
   `{config}` only. The catalogue still says how the image installs the
-  tool and how its version is asked. The version is asked of the tool's own
+  tool, how its version is asked and what a [build](#build-tools) calls,
+  which is the tool itself with the manifest's `config` and `args`
+  whatever the tier runs. The version is asked of the tool's own
   executable, which must be installed, and not of a program the command
   begins with: `python3 -m black` is asked as `black`.
 - Tool and tier names become target names in CMake and make: letters,
@@ -264,18 +288,68 @@ The keys of a `[tool.<name>]` table:
 
 ### Catalogue
 
-The [catalogue](crates/toolkeeper/src/catalogue.toml) says how each tool is
-run, which files it reads, and how the image gets it:
+The [catalogue](crates/toolkeeper/src/catalogue.toml) holds the tools
+below. A row is what a project has once its manifest names the tool: what
+it calls, the files the tool is given unless the manifest says otherwise,
+and what the image installs.
 
-| The image installs it as                              | Tools                                                                                                                                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| An apt package, from LLVM's repository when versioned | clang-format, clang-tidy, cppcheck and include-what-you-use (the last two the distribution's packages)                                                       |
-| An apt package, at the wanted version or not at all   | upx, doxygen, ccache: the [provided tools](#provided-tools)                                                                                                  |
-| A pip package, in one virtual environment             | cmake-format, cmake-lint, black, isort, flake8, mypy, semgrep; check-json, check-toml, check-xml, check-yaml and check-docstring-first from pre-commit-hooks |
-| A node package                                        | prettier, markdownlint                                                                                                                                       |
-| One executable copied from the tool's image           | shfmt, shellcheck, hadolint, gitleaks, trivy, osv-scanner, taplo                                                                                             |
-| A component of the Rust toolchain                     | rustfmt (given files), cargo-fmt and clippy (given the workspace); their version is the toolchain's                                                          |
-| Nothing: toolkeeper carries it                        | the seven checks below                                                                                                                                       |
+| Tool                      | A project calls                                                  | Files                                                                            | The image installs                                                                                                                                                 |
+| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clang-format`            | check, fix                                                       | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                  |
+| `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()` | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                    |
+| `cppcheck`                | check                                                            | `*.cc` `*.cpp` `*.cxx`                                                           | apt `cppcheck`                                                                                                                                                     |
+| `include-what-you-use`    | check                                                            | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `iwyu`                                                                                                                                                         |
+| `cmake-format`            | check, fix                                                       | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
+| `cmake-lint`              | check                                                            | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
+| `shfmt`                   | check, fix                                                       | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                  |
+| `shellcheck`              | check                                                            | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                     |
+| `black`                   | check, fix                                                       | `*.py`                                                                           | pip `black=={version}`                                                                                                                                             |
+| `isort`                   | check, fix                                                       | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                             |
+| `flake8`                  | check                                                            | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                            |
+| `mypy`                    | check                                                            | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                              |
+| `prettier`                | check, fix                                                       | `*`                                                                              | npm `prettier@{version}`                                                                                                                                           |
+| `markdownlint`            | check, fix                                                       | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                   |
+| `taplo`                   | check, fix                                                       | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
+| `hadolint`                | check                                                            | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                         |
+| `gitleaks`                | check                                                            | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                             |
+| `trivy`                   | check                                                            | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
+| `osv-scanner`             | check                                                            | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                 |
+| `semgrep`                 | check                                                            | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                           |
+| `rustfmt`                 | check, fix                                                       | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                 |
+| `cargo-fmt`               | check, fix                                                       | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                 |
+| `clippy`                  | check                                                            | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                  |
+| `check-json`              | check                                                            | `*.json`                                                                         | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-toml`              | check                                                            | `*.toml` `**/Cargo.lock` `**/poetry.lock` `**/uv.lock`                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-xml`               | check                                                            | `*.xml`                                                                          | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-yaml`              | check                                                            | `*.yaml` `*.yml` `**/.clang-format` `**/.clang-tidy`                             | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-docstring-first`   | check                                                            | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `trailing-whitespace`     | check, fix                                                       | `*`                                                                              | built in                                                                                                                                                           |
+| `mixed-line-ending`       | check, fix                                                       | `*`                                                                              | built in                                                                                                                                                           |
+| `check-added-large-files` | check                                                            | `*`                                                                              | built in                                                                                                                                                           |
+| `check-merge-conflict`    | check                                                            | `*`                                                                              | built in                                                                                                                                                           |
+| `check-symlinks`          | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
+| `forbid-submodules`       | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
+| `forbid-new-submodules`   | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
+| `upx`                     | `toolkeeper_upx()`, `toolkeeper upx`                             |                                                                                  | the executable `upx-{version}-{arch}_linux/upx` of the release archive `https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz` |
+| `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`                     |                                                                                  | apt `doxygen={given}*`                                                                                                                                             |
+| `ccache`                  | `toolkeeper_ccache()`                                            |                                                                                  | apt `ccache={given}*`                                                                                                                                              |
+| `llvm-cov`                | `toolkeeper_coverage_report()`, `toolkeeper coverage`            |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                          |
+
+- `check` and `fix` are what [`run`](#run) does with the tool, and so what
+  the `check-` targets of the [CMake](#cmake) and [make](#make) fragments,
+  a [git hook](#git-hooks) and the [action](#github-actions) do.
+- A name that ends in `()` is a function of the [CMake](#cmake) module, and
+  `toolkeeper upx`, `doxygen` and `coverage` are the
+  [commands](#build-commands) those functions run.
+- In a recipe `{major}` is the first number of the manifest's version,
+  `{version}` the whole of it, widened for pip (`24` to `24.*`), and
+  `{given}` the version as written. Without a version the recipe ends
+  ahead of the placeholder, and an image is taken at its tag `latest`. A
+  release archive is the one of its version, which the manifest then
+  gives, and `{arch}` is the image's architecture, `amd64` or `arm64`.
+- Python tools share one virtual environment, cmake-format with cmake-lint
+  and the five syntax checks with each other one package; the Rust tools'
+  version is the toolchain's. llvm-cov's package brings llvm-profdata.
 
 - `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
   Its `args`, and the arguments after `--` on the command line, are cargo's
@@ -340,43 +414,48 @@ why.
 - trivy and semgrep are given their options that turn off usage reports
   and the look for a newer version.
 
-### Provided tools
+### Build tools
 
-upx, doxygen and ccache are in the catalogue as tools a build calls and no
-tier runs. A manifest names one with its version and without `tiers`, which
-are an error for it:
+upx, doxygen, ccache and llvm-cov are in the catalogue as tools a build
+calls and no tier runs, and clang-tidy is a check that a build calls too. A
+manifest names one with its version, and the first four without `tiers`,
+which are an error for them:
 
-- `toolkeeper image` installs it, `doctor` reports its path and version,
-  and `list` shows it as `provided`.
-- A run skips it without looking for it. It is in no tier, so that shows
-  only in a run that names none. The CMake and make fragments define no
-  target for it.
-- The CMake fragment hands the build its path in the cache variable
+- `toolkeeper image` installs it, in the tools image and in the
+  [share](#the-share) an image that builds the project copies. `doctor`
+  reports its path and version, and `list` shows one without a check as
+  `provided`.
+- A run skips a tool without a check, and does not look for it. It is in no
+  tier, so that shows only in a run that names none. The CMake and make
+  fragments define no target for it.
+- A build calls it through its function of the [CMake](#cmake) module, or
+  through the [command](#build-commands) that function runs. The function
+  looks for nothing itself: the CMake fragment says where the manifest's
+  tool is, at the version the manifest wants, and what the manifest's
+  `config` and `args` add to its command.
+- Each of those `args` is one word of a command CMake holds as a list, so
+  `toolkeeper cmake` refuses one that would not stay one: an argument with
+  a semicolon or a line break, with more of one square bracket than of the
+  other, or with a backslash at its end. A pattern such as `[^/]*` is
+  carried. The same holds for the path of a `config`.
+- The fragment also gives the tool's path in the cache variable
   `TOOLKEEPER_<NAME>_EXECUTABLE`, `<NAME>` being the tool's name in upper
-  case with `-` written `_`: `TOOLKEEPER_UPX_EXECUTABLE`. Every directory of
-  the build reads it, so the project calls no `find_program`:
-
-  ```cmake
-  if(TOOLKEEPER_CCACHE_EXECUTABLE)
-    set(CMAKE_CXX_COMPILER_LAUNCHER "${TOOLKEEPER_CCACHE_EXECUTABLE}")
-  endif()
-  ```
-
-- The fragment owns that variable for each provided tool the manifest
-  names. A tool that is installed, at the wanted version when one is wanted,
-  has it set to its path, in place of any earlier value. A tool that is
-  absent or at another version has it unset, and `doctor` says which. For a
-  tool the manifest does not name the fragment leaves the variable alone: a
-  value passed with `-D` stays, and so does one from a configure made while
-  the manifest named the tool.
+  case with `-` written `_`: `TOOLKEEPER_UPX_EXECUTABLE`. That is for a
+  command of the project's own; the functions do not read it. The fragment
+  owns the variable for each build tool the manifest names: set to the
+  tool's path where it is installed at the wanted version, and unset where
+  it is not. For a tool the manifest does not name it leaves the variable
+  alone.
 - The variable is a cache entry, and an ordinary `set()` of the same name
   hides a cache entry from its scope and from each scope below. For a tool
   the manifest names, the fragment stops the configure step at such a
   variable, unless it holds the path the fragment found: remove the `set()`.
 - `bin` names the executable, in place of the first of that name on the
-  path.
-- The make fragment carries no path. A recipe calls the tool by its name,
-  which the image has on its path.
+  path. llvm-profdata is the file beside llvm-cov under the same suffix:
+  `llvm-profdata-21` beside `llvm-cov-21`.
+- The make fragment carries no path. A recipe calls a
+  [build command](#build-commands), or the tool by its name, which the
+  image has on its path.
 
 ### Files and results
 
@@ -421,7 +500,7 @@ Each tool of a run ends with one result:
 | `pass`     | The tool exited 0.                                                                                                                                                                                                                                                                                |
 | `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                                                                                   |
 | `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                                                                       |
-| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [provided tool](#provided-tools).                                                                                                                              |
+| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [build tool](#build-tools) without a check.                                                                                                                    |
 | `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database, names `{build_dir}` in a run without `--build-dir`, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
 
 ### Reports
@@ -497,6 +576,25 @@ docker and neither toolkeeper nor a tool:
 ### CMake
 
 ```cmake
+find_package(Toolkeeper REQUIRED)
+toolkeeper_init()
+```
+
+`find_package(Toolkeeper)` reads the package that
+`toolkeeper cmake --package <dir>` writes: the module, and a configuration
+that names the executable which wrote it as the one the targets call. The
+[image](#image) holds it in `/opt/toolkeeper/lib/cmake/Toolkeeper`, and an
+[installed](#install) toolkeeper writes it beside itself; CMake finds
+either through the `bin` directory on the path. The package answers for
+its own version and each earlier one. A toolchain file that looks for
+packages under its sysroot alone (`CMAKE_FIND_ROOT_PATH_MODE_PACKAGE` set
+to `ONLY`) does not see the build machine's, and the call is then
+`find_package(Toolkeeper REQUIRED NO_CMAKE_FIND_ROOT_PATH)`.
+
+Where toolkeeper is not installed, CMake fetches its repository and builds
+it:
+
+```cmake
 include(FetchContent)
 FetchContent_Declare(toolkeeper
   GIT_REPOSITORY https://github.com/apexedgesystems/toolkeeper
@@ -505,66 +603,266 @@ FetchContent_MakeAvailable(toolkeeper)
 toolkeeper_init()
 ```
 
+The executable is then built by cargo into the project's build directory
+at configure time, unless `TOOLKEEPER_EXECUTABLE` names one.
+`-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
+
+Either way the project has the functions below, and keeps no wrapper of
+its own around a tool:
+
+| Function                                                                                                                                      | Result                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                          | The check targets, and where the manifest's tools are.       |
+| `toolkeeper_ccache([LANGUAGES <language>...] [REQUIRED])`                                                                                     | The compiler is started through ccache.                      |
+| `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                 | clang-tidy runs beside each compile.                         |
+| `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                               | clang-tidy runs on a target's CUDA sources.                  |
+| `toolkeeper_sanitizers([<name>...])`                                                                                                          | The targets are built with the compiler's sanitizers.        |
+| `toolkeeper_coverage([<target>...] [MCDC] [REQUIRED])`                                                                                        | The targets are built with Clang's coverage instrumentation. |
+| `toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [MCDC] [QUIET] [REQUIRED])`   | A target that writes the coverage report.                    |
+| `toolkeeper_doxygen(<name> [DOXYFILE <file>] [INPUT <path>...] [OUTPUT <dir>] [SET <KEY=value>...] [DEPENDS <target or file>...] [REQUIRED])` | A target that generates documentation.                       |
+| `toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED])`               | The target's file is packed with UPX at each link.           |
+
+What holds for each of them:
+
+- The tool is the manifest's. A function calls the tool where
+  `toolkeeper_init()` found it, at the version the manifest wants, with
+  the manifest's `config` and `args` ahead of the call's own arguments. It
+  looks for no other, and no variable or option names one in its place.
+- A tool that is not usable is no error. Where the manifest does not name
+  the tool, or it is not installed, or is at another version, the function
+  does nothing and the configure step says so, once for the tool:
+  `toolkeeper: no target is packed: upx is not usable here: installed
+4.2.2, wanted 5`. The build goes on without it. With `REQUIRED` the
+  configure step stops there instead.
+- A word no keyword takes, and a keyword with no value or an empty one, is
+  refused when configuring.
+- `toolkeeper_ccache()`, `toolkeeper_clang_tidy()`,
+  `toolkeeper_sanitizers()` and `toolkeeper_coverage()` without a target
+  act on the targets made after the call, in its directory and below, so
+  they come ahead of the targets. The others name theirs.
+- The first two of those set CMake's own variables, which a function
+  keeps to itself: called inside a function of the project's they reach
+  the targets that function makes and no other. A `CMakeLists.txt`, or a
+  file it includes, makes the call for a directory.
+
+#### Targets
+
 `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])` defines
 `check-<tool>`, `check-<tier>`, `check-all`, `check-fix` and
 `check-doctor`, each calling `toolkeeper` with the build directory, and
 re-runs the configure step when the manifest changes. `MANIFEST` defaults
-to `toolkeeper.toml` beside the top-level `CMakeLists.txt`. Any other
-argument, and a keyword with no value or an empty one, is refused. The
-executable is built by cargo into the project's build directory at
-configure time, or `TOOLKEEPER_EXECUTABLE` names one.
-`-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
+to `toolkeeper.toml` beside the top-level `CMakeLists.txt`.
 
 Called in a project that is built inside another, as a fetched dependency
-is, `toolkeeper_init()` does nothing and says so: a build has the targets,
-and the `TOOLKEEPER_<NAME>_EXECUTABLE` values, of the project it was
-started for. `toolkeeper_upx()` and `toolkeeper_sanitizers()` act there as
-anywhere.
+is, `toolkeeper_init()` does nothing and says so: a build has the targets
+and the tools of the project it was started for, and the other functions
+call those wherever they are called from.
 
-Without FetchContent, the generated fragment can be included directly, as
-[examples/cmake_demo](examples/cmake_demo) does:
+`toolkeeper_init()` includes the fragment `toolkeeper cmake` prints, which
+a project may also include itself, as
+[examples/cmake_demo](examples/cmake_demo) does. `toolkeeper cmake` refuses
+a manifest, root or executable path that holds `"`, `\`, `$`, `;`, `[`,
+`]` or a line break, which the fragment cannot carry. A path with spaces
+is carried.
+
+#### Compiler cache
 
 ```cmake
-find_program(TOOLKEEPER toolkeeper REQUIRED)
-execute_process(
-  COMMAND ${TOOLKEEPER} cmake --manifest ${CMAKE_SOURCE_DIR}/toolkeeper.toml
-  OUTPUT_FILE ${CMAKE_BINARY_DIR}/toolkeeper.cmake COMMAND_ERROR_IS_FATAL ANY)
-include(${CMAKE_BINARY_DIR}/toolkeeper.cmake)
+toolkeeper_ccache()                  # then the targets
 ```
 
-`toolkeeper cmake` refuses a manifest, root or executable path that holds
-`"`, `\`, `$`, `;`, `[`, `]` or a line break, which the fragment cannot
-carry. A path with spaces is carried.
+- The compilers of C, CXX, OBJC, OBJCXX and CUDA, or of the `LANGUAGES`
+  named, are started through the manifest's ccache: the function sets
+  `CMAKE_<LANG>_COMPILER_LAUNCHER` in the calling directory.
+- Those are ordinary variables and not cache entries, so a configure step
+  that does not make the call leaves no launcher behind: an option of the
+  project's own around the call switches the cache off in a build
+  directory that had it on.
+- A launcher the build names already, as
+  `-DCMAKE_CXX_COMPILER_LAUNCHER=sccache` does, is kept, and the configure
+  step says so.
+- The cache's directory, size and other settings are ccache's own, read
+  from its environment and configuration.
 
-The module also packs an executable with [UPX](https://upx.github.io),
-one call per target:
+#### clang-tidy
+
+```cmake
+toolkeeper_clang_tidy(LANGUAGES CXX)     # then the targets
+```
+
+- The manifest's clang-tidy runs beside each compile of C, CXX, OBJC and
+  OBJCXX, or of the `LANGUAGES` named, with the manifest's `config` as
+  `--config-file` and its `args`: the function sets
+  `CMAKE_<LANG>_CLANG_TIDY` in the calling directory, and keeps a value
+  the build names already.
+- What clang-tidy prints is in the build's output. It fails the compile
+  when it exits with a failure, as it does on a warning its configuration
+  treats as an error.
+- The check `check-clang-tidy` is apart from this: it runs the same tool
+  over the project's files with the compile database.
+
+CMake runs no clang-tidy beside a CUDA compile, and the compile database
+holds the CUDA compiler's command, which Clang cannot read.
+`toolkeeper_clang_tidy_cuda(<target> FILES <file>...)` checks each of
+`FILES` when the target is linked, with a command of Clang's own:
+
+- `-x cuda`, the target's CUDA standard or else its C++ one, its include
+  directories and definitions, the first numbered entry of its
+  `CUDA_ARCHITECTURES` as `--cuda-gpu-arch=sm_<n>`, the toolkit CMake's
+  CUDA language found as `--cuda-path`, with its include directories as
+  system ones, and the sysroot when there is one.
+- `ARGS` follow the manifest's `config` and `args`, as in
+  `ARGS "--header-filter=^${CMAKE_SOURCE_DIR}/src/"`.
+- With `REPORT` what clang-tidy finds is printed and the build goes on;
+  without it a failure fails the link step.
+- The project's CUDA language must be enabled first: the call is refused
+  where no toolkit was found.
+- Clang's CUDA headers include `texture_fetch_functions.h`, which toolkits
+  from 12.0 on no longer hold. Where the toolkit lacks it, an empty one
+  in the build directory stands in. Clang's warning that a toolkit is
+  newer than it knows is switched off (`-Wno-unknown-cuda-version`): it
+  would be counted for every file and is no finding in one.
+- Clang ends a file it had a diagnostic for with a count,
+  `1 warning generated when compiling for sm_75.`, which holds the
+  compiler warnings clang-tidy's checks left out as well, and clang-tidy
+  adds what it suppressed and what it treated as an error. `--quiet` in
+  the manifest's `args` or in `ARGS` takes clang-tidy's lines away, and
+  `--extra-arg=-fno-caret-diagnostics` Clang's count; a finding is printed
+  the same. A file with no diagnostic prints nothing.
+
+#### Coverage
+
+```cmake
+toolkeeper_coverage(mylib mylib_test MCDC)
+toolkeeper_coverage_report(coverage OBJECTS mylib_test)
+```
+
+- `toolkeeper_coverage()` compiles the C and C++ sources of each target,
+  and links it, with Clang's source-based instrumentation
+  (`-fprofile-instr-generate -fcoverage-mapping`, and `-fcoverage-mcdc`
+  with `MCDC`). Without a target it does so for every target made after
+  the call, in its directory and below. An interface library hands the
+  instrumentation to what links it, in this build only.
+- The instrumentation is Clang's. With another compiler nothing is
+  instrumented and the configure step says so; with `REQUIRED` it stops.
+- A program built so writes a `.profraw` file when it ends: where the
+  environment variable `LLVM_PROFILE_FILE` says, or else `default.profraw`
+  where it ran. Tests that run at once each need a file of their own,
+  which the test property `ENVIRONMENT` gives each:
+  `LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/<test>.profraw`.
+- `toolkeeper_coverage_report(<name> OBJECTS ...)` defines the target
+  `<name>`. Built, it merges every `.profraw` file under `PROFILES`, the
+  build directory unless named, and lays the result over `OBJECTS`, the
+  instrumented executables and shared libraries; a static library's code
+  is in what links it. An interface or object library among them has no
+  file to read and is left out: its code is in the targets that use it.
+  `OUTPUT`, `<name>` under the current binary directory unless named,
+  then holds the annotated sources in `html`, the figures as `lcov.info`
+  and a summary as `summary.json`.
+- `IGNORE <regex>` leaves out the source files whose path matches, and
+  `MCDC` shows modified condition/decision coverage in the pages. The
+  manifest's `args` for llvm-cov go to each of its calls.
+- llvm-cov has no switch for its warnings, and each of its three calls
+  repeats them: `1 functions have mismatched data` where one of `OBJECTS`
+  holds a function in a form the profiles do not, as a program that did
+  not run does beside one that did. With `QUIET` what llvm-cov writes to
+  standard error is shown only when it fails.
+- The target builds nothing and runs nothing: it reports on the programs
+  as they are, which are the ones that wrote the profiles. An object that
+  is not there is left out, by name; with no object there, or no profile,
+  it fails. The order is therefore: build, run the tests, build `<name>`.
+- llvm-cov reads the profiles of the Clang of its own release, so the
+  manifest's version of it is the compiler's.
+
+#### Documentation
+
+```cmake
+toolkeeper_doxygen(docs INPUT include src)
+```
+
+- The target `<name>` generates documentation with the manifest's Doxygen
+  into `OUTPUT`, `<name>` under the current binary directory unless named.
+  The build's `clean` removes it.
+- The configuration is `DOXYFILE`, or else the manifest's `config`. Over it
+  are laid the `INPUT` files and directories, the output directory and
+  each `SET`, a setting in Doxygen's own form:
+  `SET GENERATE_LATEX=NO "PROJECT_BRIEF=\"A small library\""`, with
+  `KEY+=value` to add to a list. One Doxyfile so serves every set of
+  documentation a project has, and nothing is written beside it: Doxygen
+  reads the whole from standard input.
+- Doxygen runs in the Doxyfile's directory, where the relative paths in
+  the Doxyfile and in a `SET` lead. `DOXYFILE` and `INPUT` are taken from
+  the current source directory.
+- An `INPUT` that is not there fails the target, where Doxygen would warn
+  and document the rest.
+- Without `DEPENDS` the documentation is generated each time `<name>` is
+  built. With `DEPENDS` it is generated when one of them, or the Doxyfile,
+  the manifest's as much as `DOXYFILE`, is newer than the last run, and a
+  target among them is built first. Another documentation target among
+  them counts by its own last run, in whichever directory of the project
+  it was made, so documentation that links into another's tag file is
+  generated after it and whenever it was.
+- The image holds Doxygen and no graphviz. The Doxygen of Ubuntu 24.04
+  takes `HAVE_DOT` to be `YES` where the Doxyfile does not say: with no
+  `dot` to call it prints errors, leaves the graphs out and still
+  succeeds. A Doxyfile says `HAVE_DOT = NO`, or the image that builds
+  installs graphviz.
+
+#### UPX
 
 ```cmake
 add_executable(app src/main.cpp)
-toolkeeper_upx(app)
+toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)
 ```
 
-`toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <upx arguments>...])` packs
-when the cache option `TOOLKEEPER_UPX` is on. It is off by default: packing
-adds to every link, and a debugger finds no `main` in a packed executable.
+- The executable, or the shared or module library, is packed in place as
+  the last step of its link, so what the build runs, tests and installs is
+  the packed file. With `OUTPUT <file>` it is left as linked and the
+  packed file is written there: from the current binary directory when
+  the path is relative, or an absolute path written with generator
+  expressions, as in
+  `OUTPUT "$<TARGET_FILE_DIR:app>/packed/$<TARGET_FILE_NAME:app>"`. Its
+  directory is made, the build's `clean` removes it and nothing installs
+  it.
+- A shared library that another target of the build links is packed into
+  `OUTPUT`, not in place: the linker does not read a packed library, and
+  the link after it fails with undefined references. The loader does read
+  one, so the packed copy stands in for the linked library where the
+  program runs.
+- A rule of the project's that reads the packed file, to bundle it for
+  one, names `OUTPUT` among its `DEPENDS` and is run after the pack. A
+  path written with generator expressions is not known to the build as
+  the pack's: such a rule depends on the target.
+- `ARGS` go to UPX after the manifest's `args`, ahead of the file; without
+  either UPX chooses the compression. UPX prints a banner and a table for
+  each file: `-qq` among them leaves one line for a file it packs, and its
+  reason for one it does not.
+- With `CONFIGURATIONS` only those builds pack. Packing adds to every
+  link, and a debugger finds no `main` in a packed executable.
+- With `ALLOW_UNPACKED` a file UPX does not pack, one that is too small or
+  of a kind it does not know, is no error: it stays as it was, `OUTPUT`
+  becomes a copy of it, and the build says so. Without it such a file
+  fails the build with UPX's message.
+- A target that is not an executable or a shared or module library the
+  project builds is refused when configuring.
 
-- The executable is packed in place as the last step of its link, so what
-  the build runs, tests and installs is the packed file. With
-  `OUTPUT <file>` it is left as linked and the packed file is written
-  there, from the current binary directory when the path is relative; the
-  build's `clean` removes it and nothing installs it.
-- `ARGS` go to UPX ahead of the file; without them UPX chooses the
-  compression.
-- UPX is the file the cache entry `TOOLKEEPER_UPX_EXECUTABLE` names, and
-  the function looks for no other. The fragment sets that entry for a
-  [provided](#provided-tools) `[tool.upx]`, so call `toolkeeper_init()`
-  first; without `[tool.upx]`, pass `-DTOOLKEEPER_UPX_EXECUTABLE=<path>`.
-  With packing on and the entry empty, configuring fails, and so it does
-  where an ordinary variable of that name holds anything but the entry's
-  value.
-- A target that is not an executable the project builds is refused when
-  configuring, with packing off too. What UPX refuses fails the build with
-  UPX's message.
+#### Build commands
+
+The functions that act when the project is built run toolkeeper, and a
+build without CMake runs the same commands:
+
+```bash
+toolkeeper upx --input build/app --output dist/app -- --best
+toolkeeper doxygen --output build/docs --input include --input src -- GENERATE_LATEX=NO
+toolkeeper coverage --profiles build --output build/coverage --mcdc -- build/app_test
+```
+
+Each reads the manifest as any command does, calls the tool the manifest
+names at the version it wants, with the manifest's `args`, and does what
+its function is described as doing above. It exits 0 when the work is
+done, 1 when the tool ran and failed, and 2 when it could not be run: the
+manifest does not name it, it is not installed or is at another version,
+or the command line is wrong.
 
 ### Make
 
@@ -592,23 +890,28 @@ The fragment names no build directory. A tool that needs the compile
 database is given one through the variable:
 `make check-clang-tidy TOOLKEEPER_OPTS="--manifest toolkeeper.toml --build-dir build"`.
 
+The fragment's targets are the checks. A recipe that packs, documents or
+reports coverage calls the [build command](#build-commands) for it.
+
 ### Sanitizer builds
 
 ```cmake
 toolkeeper_sanitizers()              # then the targets
 ```
 
-`toolkeeper_sanitizers()` compiles and links every target made after the
-call, in its directory and below, with the sanitizers the cache variable
+`toolkeeper_sanitizers([<name>...])` compiles and links every target made
+after the call, in its directory and below, with the sanitizers named in
+the call, or without any with those the cache variable
 `TOOLKEEPER_SANITIZER` lists. Empty, as it is by default, nothing is added:
 the call stays in the project and each build directory chooses, with
 `-DTOOLKEEPER_SANITIZER=address,undefined`.
 
 - The names are the compiler's own, between commas or semicolons, and go
-  to it as written: what it refuses fails the build in its words. The
-  flags are `-fsanitize=<names>`, `-fno-sanitize-recover=all` and
-  `-fno-omit-frame-pointer`, so a finding ends the process with a failure
-  status and the test that meets it fails.
+  to it as written: what it refuses fails the build in its words. `asan`,
+  `tsan`, `ubsan`, `msan`, `lsan` and `rtsan` are read as address, thread,
+  undefined, memory, leak and realtime. The flags are `-fsanitize=<names>`,
+  `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, so a finding
+  ends the process with a failure status and the test that meets it fails.
 - Nothing else is set: optimization, debug information and runtime options
   such as `ASAN_OPTIONS` stay the project's. There is no form for named
   targets, since a sanitizer's runtime has to be in the whole program.
@@ -644,9 +947,10 @@ project commits both and uses them the same way on a workstation and in CI.
 - A package is one word of its install command, quoted where a shell
   reads more than a name, so a `with` package such as `setuptools<81` or
   `black[d]` reaches its installer as written.
-- All of that is under `/opt/toolkeeper`: `bin` holds toolkeeper and the
-  executables copied from other images, and `python`, `node` and `rust`
-  each have a `bin` of their own. The path names the four in one line,
+- All of that is under `/opt/toolkeeper`: `bin` holds toolkeeper, the
+  executables copied from other images and those taken from release
+  archives, `lib` the [CMake package](#cmake), and `python`, `node` and
+  `rust` each have a `bin` of their own. The path names the four in one line,
   the same whatever the manifest holds. `bin` and the toolchain are ahead
   of the base image's entries, so the `cargo` and `rustfmt` toolkeeper
   [finds by name](#files-and-results) are the recipe's on a base image
@@ -658,12 +962,17 @@ project commits both and uses them the same way on a workstation and in CI.
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds
   lowercase letters, digits, `+`, `-` and `.`, and carries no version.
-- A tool copied from its image lands in `/opt/toolkeeper/bin` under the
-  name of its executable, so a `bin` the manifest gives it is a file name
-  of letters, digits and `. _ + -`, or `image` refuses the manifest. It
-  refuses two copied tools under one name too, and one under the name
-  `toolkeeper`, which is toolkeeper's own file there. Without a `version`
-  a tool is copied from its image's tag `latest`.
+- A tool copied from its image, or taken from a release archive, lands in
+  `/opt/toolkeeper/bin` under the name of its executable, so a `bin` the
+  manifest gives it is a file name of letters, digits and `. _ + -`, or
+  `image` refuses the manifest. It refuses two such tools under one name
+  too, and one under the name `toolkeeper`, which is toolkeeper's own file
+  there. Without a `version` a tool is copied from its image's tag
+  `latest`.
+- A release archive, as UPX comes in, is the one of the manifest's
+  `version`, which such a tool must give for an image, and of the
+  architecture the image is built for, `amd64` or `arm64`. The image build
+  fetches it and keeps the one executable.
 - `[image] base`, `node` and `name` are each written as given into a line
   of a generated file, so each holds letters, digits and `. _ - / : @`
   only, and begins with a letter or digit.
@@ -695,15 +1004,19 @@ project commits both and uses them the same way on a workstation and in CI.
   tools and the Rust toolchain are installed in, and the image of each
   copied tool. The digests are asked through docker, which pulls nothing;
   for an image of several platforms the digest names the list of them. A
-  project commits the file, and while it is there `image` and
-  `image --check` write each reference with its digest
+  release archive has a line for each architecture, with the SHA-256 of
+  the file its address serves now, which `image --lock` fetches with curl
+  to sum; the Dockerfile then adds the archive with that checksum, and the
+  image build stops at an archive that has come to differ. A project
+  commits the file, and while it is there `image` and `image --check`
+  write each reference with its digest
   (`ubuntu:24.04@sha256:...`) and need neither docker nor a network, so a
   build starts from the same images whatever a tag has come to name since.
   `image --lock` asks for every digest again, which is how a base image's
   updates are taken.
-- The lock file holds exactly the images the Dockerfile names. When a
-  change to the manifest or to toolkeeper names another image (a copied
-  tool's version, `base`, `node`) or drops one, both `image` and
+- The lock file holds exactly the images and archives the Dockerfile
+  names. When a change to the manifest or to toolkeeper names another (a
+  copied tool's version, `base`, `node`) or drops one, both `image` and
   `image --check` stop with exit 2 and name the image until
   `image --lock` is run again: no reference is written without its
   digest. A base the manifest writes with a digest of its own, as in
@@ -712,9 +1025,11 @@ project commits both and uses them the same way on a workstation and in CI.
 - The image's tag is a 64-bit hash of the Dockerfile's text. Changing a
   tool, a version or a digest in the lock file changes it; changing a
   tier, an argument or an exclude does not.
-- The image holds the check and provided tools, not compilers: a tool that
-  needs the project's build, such as clang-tidy with its compile database,
-  is not served by it. A project command that needs only a shell runs there.
+- The image holds the checks and the build's tools, not compilers: a tool
+  that needs the project's build, such as clang-tidy with its compile
+  database, is not served by it, and runs in the image that builds the
+  project, which takes [the share](#the-share). A project command that
+  needs only a shell runs there.
 - Two such tools run there once the manifest brings the rest. clippy
   compiles the project's dependencies, and a build script or a procedural
   macro among them is linked, which takes
@@ -779,6 +1094,35 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
        && docker compose -f docker-compose.toolkeeper.yml push toolkeeper; }
 ```
 
+#### The share
+
+An image that builds the project takes what its build calls, and none of
+the checks, from the Dockerfile's stage `build`:
+
+```bash
+docker build --target build -t myproject-toolkeeper-build -f toolkeeper.Dockerfile .
+```
+
+```dockerfile
+ARG SHARE=myproject-toolkeeper-build
+FROM ${SHARE} AS share
+FROM ubuntu:24.04
+COPY --from=share /opt/toolkeeper /opt/toolkeeper
+RUN sh /opt/toolkeeper/apt.sh
+ENV PATH="/opt/toolkeeper/bin:${PATH}"
+```
+
+- The stage is `/opt/toolkeeper` and nothing else, a few megabytes: `bin`
+  with toolkeeper and the [build tools](#build-tools) taken from release
+  archives, `lib` with the [CMake package](#cmake), and an `apt.sh` that
+  installs the build tools that are distribution packages, a tool's own
+  repository included. Building it installs none of the checks.
+- With `bin` on the path `find_package(Toolkeeper)` finds the package, and
+  each function finds its tool.
+- The copying image need not be on the tools image's base: the share holds
+  no Python environment. It needs apt, and glibc 2.31 or newer.
+- [examples/build_demo](examples/build_demo) is built in such an image.
+
 ### GitHub Actions
 
 This repository is also an action: a step that runs one tier in the
@@ -805,10 +1149,12 @@ The [examples](#examples) show a job.
 
 ### Limits
 
-- The lock file pins images and nothing else. A tool without a version, a
-  `with` package without one and every apt package are installed at
-  whatever their source serves on the day of the build, and no apt, pip
-  or node package is held to a checksum. The image tag therefore says
+- The lock file pins images and release archives and nothing else. A tool
+  without a version, a `with` package without one and every apt package
+  are installed at whatever their source serves on the day of the build,
+  and no apt, pip or node package is held to a checksum. The archive tool
+  the share's stage installs to read an archive packed with xz is such a
+  package. The image tag therefore says
   "same recipe", not "same bytes", and a `TOOLKEEPER` build argument
   gives a different image under the same tag.
 - A toolkeeper built from a commit after a release carries that release's
@@ -822,13 +1168,16 @@ The [examples](#examples) show a job.
 - `image --lock` needs docker with its buildx plugin and every image in a
   registry that answers. An image that is only on the build machine, or
   a registry that refuses the request as Docker Hub does past its rate
-  limit, stops it with docker's reason, and nothing is written.
+  limit, stops it with docker's reason, and nothing is written. For a
+  release archive it needs curl and sha256sum, and the archive's address
+  to answer.
+- A release archive is taken for `amd64` and `arm64`. An image built for
+  another architecture, with a tool that comes as one, does not build.
 - An apt recipe ignores a wanted version unless the package name carries
-  it; `doctor` reports the mismatch. A [provided tool](#provided-tools)'s
-  recipe asks apt for a package version that begins with the wanted one
-  (`upx-ucl=4.2*`): the version is the base release's to choose, and the
-  image build fails where it carries none. Debian 12 carries no `upx-ucl`
-  package.
+  it; `doctor` reports the mismatch. The recipe of doxygen and of ccache
+  asks apt for a package version that begins with the wanted one
+  (`doxygen=1.9*`): the version is the base release's to choose, and the
+  image build fails where it carries none.
 - The image's base is Debian or Ubuntu: its packages are installed with
   apt, whatever `base` names, and `image` does not check it.
 - A tool with an apt repository of its own, as clang-format and
@@ -840,10 +1189,11 @@ The [examples](#examples) show a job.
 - A hook gives no build directory. A tool in a hook's tier that names
   `{build_dir}` or needs the compile database is unusable there, and the
   hook refuses every commit or push: give such a tool a tier no hook runs.
-- A repository has one hook of each name, and one value of each
-  `TOOLKEEPER_<NAME>_EXECUTABLE`. With several manifests the last
-  `install-hooks`, and the last fragment included, replaces the one
-  before without a message. A manifest includes no other.
+- A repository has one hook of each name, and a build one value of each
+  `TOOLKEEPER_<NAME>_EXECUTABLE` and one set of tools its functions call.
+  With several manifests the last `install-hooks`, and the last fragment
+  included, replaces the one before without a message. A manifest includes
+  no other.
 - Git starts the `pre-commit` hook for `git commit` alone. A merge that
   git commits itself, `git rebase`, `git cherry-pick`, `git revert` and
   `git am` record their commits without it, and `git commit --amend`
@@ -869,9 +1219,10 @@ The [examples](#examples) show a job.
 - The tools directory serves another image on the tools image's base
   only: the Python environment holds packages for the `python3` it was
   built with.
-- The generated Dockerfile holds a here-document, which BuildKit reads.
-  With BuildKit switched off (`DOCKER_BUILDKIT=0`) the build stops at
-  that line.
+- The generated Dockerfile holds here-documents, a mount for each release
+  archive and, with a lock file, a checksum on each, all of which BuildKit
+  reads. With BuildKit switched off (`DOCKER_BUILDKIT=0`) the build stops
+  at the first.
 - A Rust tool's version is asked of the `rustc` beside it, run in the
   directory toolkeeper was started from. Under rustup that is the toolchain
   a `rust-toolchain.toml` there selects.
@@ -912,11 +1263,26 @@ The [examples](#examples) show a job.
   seen to refuse, now and then, a path through more than 20 links that it
   otherwise follows. The check is then unusable for that run, not a
   finding; run it again.
-- `toolkeeper_upx()` called with packing on from another directory than
-  the one that creates the target, or with an alias, is stopped by CMake.
-  With a multi-configuration generator every configuration is packed into
-  the one `OUTPUT` unless that holds `$<CONFIG>`. Turning the option off
-  leaves an earlier `OUTPUT` where it is.
+- The build functions are CMake's. A Makefile calls the
+  [build commands](#build-commands) for UPX, Doxygen and the coverage
+  report, and starts its compiler through ccache, beside clang-tidy, or
+  with sanitizer and coverage flags, by lines of its own.
+- `toolkeeper_upx()` and `toolkeeper_clang_tidy_cuda()` called from another
+  directory than the one that creates the target, or with an alias, are
+  stopped by CMake. With a multi-configuration generator every
+  configuration that packs writes the one `OUTPUT` unless that holds
+  `$<CONFIG>`. A configuration that does not pack leaves an earlier
+  `OUTPUT` where it is.
+- The functions have been built with the Unix Makefiles and Ninja
+  generators, and `toolkeeper_upx()` with Ninja Multi-Config as well.
+- `toolkeeper_clang_tidy_cuda()` gives Clang the target's include
+  directories, definitions and language standard, and not its other
+  compile options. It has been run with clang-tidy 21 against the CUDA
+  13.0 toolkit, and with stand-ins for both.
+- Coverage is Clang's source-based kind, read by the llvm-cov of the same
+  release as the compiler; gcov's is not served.
+- A `SET` of `toolkeeper_doxygen()` and an `ARGS` value cannot hold a
+  semicolon, which CMake reads as the end of an argument.
 - CMake cannot rewrite the run path of a packed executable at install: one
   that links a shared library of the build tree is installed still naming
   that tree, without a message, unless `CMAKE_BUILD_WITH_INSTALL_RPATH`
@@ -975,9 +1341,13 @@ jobs:
 ```
 
 Complete projects: [examples/cmake_demo](examples/cmake_demo) takes its
-targets from the CMake fragment and has a sanitizer build in a tier, and
-[examples/image_demo](examples/image_demo) takes its tools from an image;
-run `toolkeeper image` there first.
+targets from the CMake fragment and has a sanitizer build in a tier;
+[examples/image_demo](examples/image_demo) takes its tools from an image,
+after `toolkeeper image` there; and
+[examples/build_demo](examples/build_demo) is built in an image that
+copies the share, with its compiler cache, clang-tidy, UPX, coverage and
+documentation each called through a function. Its `run.sh` builds the two
+images and checks what each tool did.
 [examples/edge/check.sh](examples/edge/check.sh) runs the edge cases.
 
 ---

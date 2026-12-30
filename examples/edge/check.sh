@@ -41,10 +41,18 @@ expect() { # <label> <wanted rc> <actual rc> [<grep pattern> <text>]
 		printf 'FAIL  %s (rc %s, wanted %s)\n%s\n' "$1" "$3" "$2" "${5:-}"
 	fi
 }
+# The script that installs a generated Dockerfile's distribution packages:
+# the whole image's, and the one of the share a build image copies.
+whole_script() { sed -n '/^# Every tool of the manifest\.$/,$p' "$1" | sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}"; }
+share_script() { sed -n '/ AS build-tools$/,/^FROM scratch AS build$/p' "$1" | sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}"; }
 # The exit status of a command, as text.
 code() {
 	"$@" >/dev/null 2>&1
 	echo $?
+}
+# The number of lines a file holds, none where there is no file.
+lines_of() {
+	if [ -e "$1" ]; then wc -l <"$1"; else echo 0; fi
 }
 manifest() {
 	cat >"$1" <<'T'
@@ -508,7 +516,7 @@ fresh
 printf '\n[image]\nbase = "registry.example:5000/Team_a/base-img:1.2"\nnode = "22.1-bookworm-slim"\nname = "team/proj_tools.v2"\n[tool.prettier]\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 expect "a base with a registry and a port, a node tag and a name with a path are written as given" 0 $? "^3$" \
-	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e '^FROM registry.example:5000/Team_a/base-img:1.2$' -e '^FROM node:22.1-bookworm-slim AS node$' -e "^    image: \${TOOLKEEPER_IMAGE:-team/proj_tools.v2}:[0-9a-f]*\$")"
+	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e '^FROM registry.example:5000/Team_a/base-img:1.2 AS build-tools$' -e '^FROM node:22.1-bookworm-slim AS node$' -e "^    image: \${TOOLKEEPER_IMAGE:-team/proj_tools.v2}:[0-9a-f]*\$")"
 for bad in 'base = ubuntu AS toolkeeper' 'base = --platform=linux/arm64' "base = ubuntu:\${TOOLKEEPER}" 'base = ubuntu\nUSER root' \
 	'node = 22 AS toolkeeper' 'node = 22\nRUN id' 'name = tools}:x\n    privileged: true' 'name = tools #x' 'name = '; do
 	fresh
@@ -572,6 +580,8 @@ endforeach()
 T
 out=$(cmake -S scope -B scope/build 2>&1)
 expect "cmake: the fragment leaves none of its variables in the project that includes it" 0 $? "Build files have been written" "$out"
+# What a generator wrote there is not the project's to check below.
+rm -r scope
 # What a fragment cannot carry is refused, and no fragment written.
 uncarried() { # <generator> <what the name holds> <directory name>
 	mkdir "$3"
@@ -1113,7 +1123,7 @@ expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." 
 # A second value would replace the first: of two tiers the failing one would
 # not run, and the passing one would be the whole result.
 out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
-expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool may be$" "$out"
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool and --input may be$" "$out"
 for o in --manifest --root --build-dir --hook --jobs --report --summary; do
 	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
 	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
@@ -1373,7 +1383,7 @@ expect "a widened version and an extra in brackets reach pip as written, beside 
 	code cmp "$W/args" <(printf '%s\n' install --no-cache-dir 'black==24.*' 'black[d]')
 )"
 rm "$W/args"
-sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}" toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
+whole_script toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
 (cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/apt.sh")
 expect "and a package version that ends in a star reaches apt as written" 0 "$(
 	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends ca-certificates 'ccache=4.9*' git python3-venv)
@@ -1404,12 +1414,12 @@ printf '[tool.cppcheck]\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 placed=$(grep -c -e '^RUN python3 -m venv /opt/toolkeeper/python ' -e '^RUN npm install --global --prefix /opt/toolkeeper/node ' toolkeeper.Dockerfile)
 expect "the image keeps every tool that is not a distribution package under one directory" 0 $? \
-	"^2 0$" "$placed $(grep '^COPY --from' toolkeeper.Dockerfile | grep -c -v ' /opt/toolkeeper/[a-z/]*$')"
+	"^2 0$" "$placed $(grep '^COPY --from' toolkeeper.Dockerfile | grep -c -v ' /opt/toolkeeper[a-z/]*$')"
 # The toolchain ahead of the base image's entries, and the Python
 # environment and node, which hold a python3, a pip and a node, behind them.
 expect "and names its directories in one path line" 0 $? \
 	"^ENV PATH=\"/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:\${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin\"\$" "$(grep PATH= toolkeeper.Dockerfile)"
-sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile >"$W/apt.sh"
+whole_script toolkeeper.Dockerfile >"$W/apt.sh"
 expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
 	'^#!/bin/sh # Written by toolkeeper.* set -eu .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
@@ -1417,8 +1427,8 @@ expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /
 # there and ahead of the copied tools, so a new version of one of those
 # leaves that layer in the build cache.
 expect "and it installs the Python packages after the distribution's and ahead of every copied tool" 0 0 \
-	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=toolkeeper ENV USER $' \
-	"$(sed -n '/^FROM ubuntu:24.04$/,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
+	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=build COPY --from=build ENV USER $' \
+	"$(sed -n '/^# Every tool of the manifest\.$/,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
 expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
 # A repository the image names already is left as it is: apt refuses one
 # named twice under two keys. The script runs here on a directory in place
@@ -1434,8 +1444,8 @@ printf 'VERSION_CODENAME=noble\n' >"$W/os-release"
 sed -e "s|/etc/apt|$W/apt|g" -e "s|/etc/os-release|$W/os-release|" -e "s|/var/lib/apt/lists|$W/lists|" "$W/apt.sh" >"$W/apt-here.sh"
 PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
 expect "the script adds a tool's repository to an image that does not name it" 0 $? \
-	'^deb .signed-by=.*/keyrings/toolkeeper-0.asc. https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main$' "$(cat "$W/apt/sources.list.d/toolkeeper-0.list")"
-rm "$W/apt/sources.list.d/toolkeeper-0.list"
+	'^deb .signed-by=.*/keyrings/toolkeeper-[0-9a-f]\{16\}.asc. https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main$' "$(cat "$W/apt/sources.list.d"/toolkeeper-*.list)"
+rm "$W/apt/sources.list.d"/toolkeeper-*.list
 printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' >"$W/apt/sources.list.d/llvm.list"
 PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
 expect "and leaves one the image names already, under another key and scheme, as it is" 0 $? \
@@ -1541,14 +1551,14 @@ out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
 expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tools are selected$' "$out"
 out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
 expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
-	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() message(STATUS \"toolkeeper: ccache is not usable here; check-doctor says why\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() message(STATUS \"toolkeeper: doxygen is not usable here; check-doctor says why\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE)$" "$(printf '%s' "$out" | tr '\n' ' ')"
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_CCACHE_UNUSABLE \".ccache. is not installed, or not executable\") message(STATUS \"toolkeeper: ccache is not usable here: .ccache. is not installed, or not executable\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_DOXYGEN_UNUSABLE \"installed 1.10.0, wanted 1.9\") message(STATUS \"toolkeeper: doxygen is not usable here: installed 1.10.0, wanted 1.9\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE) set_property(GLOBAL PROPERTY TOOLKEEPER_UPX_COMMAND \"$PWD/pbin/upx\")$" "$(printf '%s' "$out" | tr '\n' ' ')"
 PATH="$PWD/p;bin" "$TK" cmake >out 2>err
 expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
 out=$("$TK" make 2>&1)
 expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix check-doctor check-g check-quick$' "$out"
 "$TK" image >/dev/null 2>&1
-expect "the image installs each provided tool, asking apt for the wanted version" 0 $? \
-	" ca-certificates ccache 'doxygen=1.9\*' git 'upx-ucl=4.2\*' " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+expect "the image installs each provided tool that is a package, asking apt for the wanted version" 0 $? \
+	" ca-certificates ccache 'doxygen=1.9\*' git rm " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
 printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
 out=$("$TK" cmake --manifest bad.toml 2>&1)
@@ -1587,6 +1597,60 @@ expect "and the image holds the tool under its own name, not the shell's its com
 	'^COPY --from=tamasfe/taplo:latest /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 rm -r bad.toml pbin shbin 'p;bin' out err r.json
+
+# --- the share of the image, which a build image copies ----------------------------------
+# The Dockerfile's stage `build` holds what a build calls and no check:
+# toolkeeper with its CMake package, the tools taken out of release
+# archives, and the script that installs the distribution packages among
+# them. It is one directory, put together in a stage on the base image.
+fresh
+printf '[tool.%s]\nversion = "%s"\n' upx 5.1.0 clang-tidy 21 prettier 3.1.0 shfmt 3.12.0 >toolkeeper.toml
+printf '[tool.ccache]\n[tool.cppcheck]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
+share_script toolkeeper.Dockerfile >"$W/share.sh"
+whole_script toolkeeper.Dockerfile >"$W/whole.sh"
+expect "share: its script installs the packages of the tools a build calls, a tool's repository included, and no check's" 0 "$(code sh -n "$W/share.sh")" \
+	'^#!/bin/sh # Written by toolkeeper: installs the distribution packages of the tools # a build calls\. .* --no-install-recommends ca-certificates curl \. .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* --no-install-recommends ccache clang-tidy-21 rm ' \
+	"$(tr -s '\n\\ ' ' ' <"$W/share.sh")"
+expect "share: the whole image's script installs those and the rest" 0 "$(code sh -n "$W/whole.sh")" \
+	' --no-install-recommends ca-certificates curl git libatomic1 \. .* --no-install-recommends ccache clang-tidy-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/whole.sh")"
+expect "share: both name a repository's files by its line, so an image that runs the two has the repository once" 0 0 \
+	'^toolkeeper-\([0-9a-f]\{16\}\)\.asc toolkeeper-\1\.list $' "$(cat "$W/share.sh" "$W/whole.sh" | grep -o 'toolkeeper-[0-9a-f]\{16\}\.[a-z]*' | sort -u | tr '\n' ' ')"
+expect "share: a stage on the base image puts it together, the share is its one directory, and the whole image starts from the base again" 0 0 \
+	'^FROM ubuntu:24.04 AS build-tools FROM scratch AS build COPY --from=build-tools /opt/toolkeeper /opt/toolkeeper FROM ubuntu:24.04 $' \
+	"$(sed -n '/ AS build-tools$/,$p' toolkeeper.Dockerfile | grep -e '^FROM' -e '^COPY --from=build-tools' | tr '\n' ' ')"
+expect "share: it holds toolkeeper, and the CMake package toolkeeper writes there" 0 0 \
+	'^COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper RUN /opt/toolkeeper/bin/toolkeeper cmake --package /opt/toolkeeper/lib/cmake/Toolkeeper $' \
+	"$(sed -n '/ AS build-tools$/,/^FROM scratch AS build$/p' toolkeeper.Dockerfile | grep -e '^COPY --from=toolkeeper' -e '^RUN /opt' | tr '\n' ' ')"
+expect "share: a tool from a release archive has a stage for each architecture, and the build takes its own" 0 0 \
+	"^FROM scratch AS amd64-upx ADD https://github.com/upx/upx/releases/download/v5.1.0/upx-5.1.0-amd64_linux.tar.xz /archive FROM scratch AS arm64-upx ADD https://github.com/upx/upx/releases/download/v5.1.0/upx-5.1.0-arm64_linux.tar.xz /archive FROM \${TARGETARCH}-upx AS upx-archive \$" \
+	"$(grep -B4 -m1 ' AS upx-archive$' toolkeeper.Dockerfile | tr '\n' ' ')"
+expect "share: the build mounts the archive and gives a script its architecture, having installed xz for an archive packed with it" 0 0 \
+	"^1 ARG TARGETARCH RUN --mount=type=bind,from=upx-archive,source=/archive,target=/tmp/upx sh /tmp/unpack.sh \"\${TARGETARCH}\" \$" \
+	"$(grep -c '^DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xz-utils$' toolkeeper.Dockerfile) $(grep -A2 '^ARG TARGETARCH$' toolkeeper.Dockerfile | tr -s '\n\\ ' ' ')"
+# That script, run here on an archive made for the case: a directory in
+# place of the image's, and a stand-in for apt-get.
+mkdir -p "$W/unpack/upx-5.1.0-arm64_linux" "$W/unpack/bin"
+printf 'the packer\n' >"$W/unpack/upx-5.1.0-arm64_linux/upx"
+tar -C "$W/unpack" -cf "$W/unpack/archive" upx-5.1.0-arm64_linux
+printf '#!/bin/sh\n' >"$W/unpack/bin/apt-get"
+chmod +x "$W/unpack/bin/apt-get"
+sed -n "/^COPY <<'EOF' \/tmp\/unpack.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile | sed -e "s|/tmp/upx|$W/unpack/archive|" -e "s|/opt/toolkeeper|$W/unpack/opt|g" >"$W/unpack/unpack.sh"
+PATH="$W/unpack/bin:$PATH" sh "$W/unpack/unpack.sh" arm64
+expect "share: the script takes the tool's executable out of the archive of that architecture" 0 $? '^the packer -rwxr-xr-x$' \
+	"$(cat "$W/unpack/opt/bin/upx") $(stat -c %A "$W/unpack/opt/bin/upx")"
+printf '[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+share_script toolkeeper.Dockerfile >"$W/share.sh"
+expect "share: where the build calls no package its script installs nothing, and where no tool is an archive there is none to unpack" 0 "$(code sh "$W/share.sh")" '^0 0$' \
+	"$(grep -c apt-get "$W/share.sh") $(grep -c unpack toolkeeper.Dockerfile)"
+rm -r toolkeeper.Dockerfile docker-compose.toolkeeper.yml "$W/share.sh" "$W/whole.sh" "$W/unpack"
+printf '[tool.upx]\n' >toolkeeper.toml
+out=$("$TK" image 2>&1)
+expect "share: a tool from a release archive needs the version that names the archive, and nothing is written without" 2 $? \
+	'^toolkeeper: tool .upx.: the image takes it from a release archive, which a version names; give the tool one$' "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
+out=$("$TK" list 2>&1)
+expect "share: where it is installed already it is listed and called without one" 0 $? '^upx  *any  *-  *provided$' "$out"
 
 # --- the lock file of image digests -------------------------------------------------
 # The registries are asked through docker. A stand-in records what it is asked
@@ -1627,7 +1691,7 @@ expect "the lock file holds a line per image, in the order of their names" 0 "$(
 )"
 expect "the Dockerfile names each image with its digest" 0 0 "^4$" "$(
 	grep -c -e "^FROM $builder@$(digest "$builder") AS toolkeeper-source$" -e "^FROM node:22-bookworm-slim@$(digest node:22-bookworm-slim) AS node$" \
-		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04)$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) /bin/shfmt " toolkeeper.Dockerfile
+		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04) AS build-tools$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) /bin/shfmt " toolkeeper.Dockerfile
 )"
 expect "and is otherwise the Dockerfile without a lock file" 0 "$(code cmp <(sed 's/@sha256:[0-9a-f]*//' toolkeeper.Dockerfile) "$W/tagged")"
 locked=$(tag)
@@ -1639,7 +1703,7 @@ sed -i "s|^\"ubuntu:24.04\" = .*|\"ubuntu:24.04\" = \"$(digest moved)\"|" toolke
 out=$("$TK" image --check 2>&1)
 expect "a digest that changes in the lock file makes the image files stale" 1 $? "toolkeeper.Dockerfile is missing or stale" "$out"
 "$TK" image >/dev/null
-expect "and gives the image another tag" 0 0 "^1 1$" "$(grep -c "^FROM ubuntu:24.04@$(digest moved)$" toolkeeper.Dockerfile) $(code test "$(tag)" = "$locked")"
+expect "and gives the image another tag" 0 0 "^1 1$" "$(grep -c "^FROM ubuntu:24.04@$(digest moved) AS build-tools$" toolkeeper.Dockerfile) $(code test "$(tag)" = "$locked")"
 cp toolkeeper.Dockerfile "$W/before"
 sed -i 's/3\.12\.0/3.11.0/' toolkeeper.toml
 for c in "" --check; do
@@ -1665,7 +1729,7 @@ printf '[image]\nbase = "debian:12@%s"\n' "$(digest given)" >toolkeeper.toml
 : >"$W/args"
 lock --lock >/dev/null
 expect "a base the manifest gives a digest is written as given, and is not in the lock file" 0 $? "^1 0 0$" \
-	"$(grep -c "^FROM debian:12@$(digest given)$" toolkeeper.Dockerfile) $(grep -c debian toolkeeper.lock) $(grep -c debian "$W/args")"
+	"$(grep -c "^FROM debian:12@$(digest given) AS build-tools$" toolkeeper.Dockerfile) $(grep -c debian toolkeeper.lock) $(grep -c debian "$W/args")"
 cp toolkeeper.lock "$W/before"
 printf '[image]\nbase = "nosuch:1"\n' >toolkeeper.toml
 out=$(lock --lock)
@@ -1681,6 +1745,33 @@ expect "a manifest of another name has a lock file of that name, and a tool with
 cp other.toml named.lock
 out=$("$TK" image --manifest named.lock 2>&1)
 expect "a manifest with its lock file's name is refused, and is left as it was" 2 $? "named.lock: a manifest may not have its lock file's name$" "$out$(cmp other.toml named.lock)"
+# An archive has no registry to ask: it is fetched, and the lock file holds
+# its checksum. A stand-in for curl answers an address with bytes made from
+# it, and with none while a file named refuse is beside it.
+cat >"$W/stub/curl" <<'S'
+#!/bin/sh
+printf 'curl %s\n' "$*" >>"$ARGS"
+for url; do :; done
+[ -e "$0.refuse" ] && exit 22
+printf 'archive at %s' "$url"
+S
+chmod +x "$W/stub/curl"
+urls=(https://github.com/upx/upx/releases/download/v5.1.0/upx-5.1.0-{amd64,arm64}_linux.tar.xz)
+printf '[tool.upx]\nversion = "5.1.0"\n' >toolkeeper.toml
+: >"$W/args"
+lock --lock >/dev/null
+expect "image --lock fetches each archive the Dockerfile names, once" 0 $? "^${urls[*]} $" "$(sed -n 's/^curl -fsSL --retry 5 -- //p' "$W/args" | tr '\n' ' ')"
+expect "the lock file holds each archive's checksum under its address" 0 "$(
+	code cmp <(grep '^"https://' toolkeeper.lock) <(for u in "${urls[@]}"; do printf '"%s" = "%s"\n' "$u" "$(digest "archive at $u")"; done)
+)"
+expect "and the Dockerfile adds each with its checksum, which the image build holds the archive to" 0 0 '^2$' "$(
+	grep -c -e "^ADD --checksum=$(digest "archive at ${urls[0]}") ${urls[0]} /archive$" -e "^ADD --checksum=$(digest "archive at ${urls[1]}") ${urls[1]} /archive$" toolkeeper.Dockerfile
+)"
+cp toolkeeper.lock "$W/before"
+touch "$W/stub/curl.refuse"
+out=$(lock --lock)
+expect "an archive that cannot be fetched stops --lock, and the lock file is left as it was" 2 $? \
+	"^toolkeeper: could not fetch .${urls[0]}.: curl or sha256sum failed$" "$out$(cmp toolkeeper.lock "$W/before")"
 rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
 
 # --- the catalogue's clippy, taplo and include-what-you-use ---------------------------
@@ -1958,12 +2049,85 @@ expect "init: called by a project inside another it does nothing, and says so" 0
 out=$(cmake --build inside --target check-echo 2>&1)
 expect "and the build's targets are the top-level project's, from its manifest" 0 $? "^args:0$" "$out"
 
+# --- the CMake package find_package(Toolkeeper) reads ----------------------------------
+# The package is written by the executable it then names: here a copy of
+# toolkeeper under a prefix of its own, as an image holds it. CMake searches
+# the prefix of each bin directory on PATH for a package.
+P="$W/package"
+rm -rf "$P"
+mkdir -p "$P/opt/bin" "$P/project"
+cd "$P" || {
+	echo "check.sh: could not enter $P" >&2
+	exit 2
+}
+cp "$TK" opt/bin/toolkeeper
+out=$(opt/bin/toolkeeper cmake --package opt/lib/cmake/Toolkeeper 2>&1)
+expect "package: cmake --package writes the package's three files, where no manifest is" 0 $? \
+	'^wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfig.cmake wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfigVersion.cmake wrote opt/lib/cmake/Toolkeeper/Toolkeeper.cmake$' "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "package: the module among them is the one of this source" 0 "$(code cmp opt/lib/cmake/Toolkeeper/Toolkeeper.cmake "$EXAMPLES/../cmake/Toolkeeper.cmake")"
+for more in "--prefix x-" "--manifest toolkeeper.toml" "--root ."; do
+	read -r -a words <<<"$more"
+	out=$(opt/bin/toolkeeper cmake --package out "${words[@]}" 2>&1)
+	expect "package: --package beside $more is refused, and nothing is written" 2 $? \
+		'^toolkeeper: --package reads no manifest and writes no fragment; give it alone$' "$out$(ls out 2>/dev/null)"
+done
+out=$(opt/bin/toolkeeper make --package out 2>&1)
+expect "package: the make fragment has none" 2 $? '^toolkeeper: --package does not apply to .make.$' "$out"
+printf '[tool.quick]\nrun = "true"\n' >project/toolkeeper.toml
+package_project() { # <what follows the package name in find_package()>
+	cat >project/CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p NONE)
+find_package(Toolkeeper $1)
+toolkeeper_init()
+T
+}
+# The text ends with the executable the build's cache names.
+package_configure() { # <cmake option>...: configure in a new build directory, the package's bin directory on PATH
+	local log rc
+	rm -rf build
+	log=$(PATH="$P/opt/bin:$PATH" cmake -S project -B build "$@" 2>&1)
+	rc=$?
+	printf '%s\nexecutable=%s\n' "$(printf '%s' "$log" | tr -s '\n ' ' ')" "$(sed -n 's/^TOOLKEEPER_EXECUTABLE:FILEPATH=//p' build/CMakeCache.txt 2>/dev/null)"
+	return $rc
+}
+{
+	printf 'cmake_minimum_required(VERSION 3.24)\nproject(p NONE)\n'
+	awk '/^find_package\(Toolkeeper REQUIRED\)$/ { on = 1 } on; on && /^toolkeeper_init\(\)$/ { exit }' "$README"
+} >project/CMakeLists.txt
+out=$(package_configure)
+expect "package: the README's lines find it by the bin directory on PATH, and the targets call the executable that wrote it" 0 $? "^executable=$P/opt/bin/toolkeeper$" "$out"
+out=$(cmake --build build --target check-quick 2>&1)
+expect "package: and a target of the manifest runs" 0 $? '^quick .* pass$' "$out"
+out=$(package_configure -DTOOLKEEPER_EXECUTABLE="$TK")
+expect "package: an executable the build names is kept" 0 $? "^executable=$TK$" "$out"
+package_project "0.1 REQUIRED"
+out=$(package_configure)
+expect "package: a project that asks for an earlier version is given this one" 0 $? "^executable=$P/opt/bin/toolkeeper$" "$out"
+package_project "$("$TK" --version | cut -d' ' -f2) EXACT REQUIRED"
+out=$(package_configure)
+expect "package: so is one that asks for exactly this version" 0 $? "^executable=$P/opt/bin/toolkeeper$" "$out"
+package_project "999 REQUIRED"
+out=$(package_configure)
+expect "package: one that asks for a later version is refused, in CMake's words" 1 $? 'ToolkeeperConfig.cmake, version: [0-9.]* ' "$out"
+# A toolchain file that looks for packages under its sysroot alone sees
+# none on the machine that builds: the package is asked for past it.
+printf 'set(CMAKE_FIND_ROOT_PATH "%s/sysroot")\nset(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\n' "$P" >cross.cmake
+package_project REQUIRED
+out=$(package_configure -DCMAKE_TOOLCHAIN_FILE="$P/cross.cmake")
+expect "setup: with a toolchain file that searches its sysroot only, the package is not found" 1 $? 'Could not find a package configuration file provided by "Toolkeeper"' "$out"
+package_project "REQUIRED NO_CMAKE_FIND_ROOT_PATH"
+out=$(package_configure -DCMAKE_TOOLCHAIN_FILE="$P/cross.cmake")
+expect "package: and with NO_CMAKE_FIND_ROOT_PATH it is" 0 $? "^executable=$P/opt/bin/toolkeeper$" "$out"
+
 # --- the CMake module's toolkeeper_upx(), with a stand-in for UPX ----------------------
-# A C project that includes the module is configured and built with the
-# default generator. The stand-in marks the file it is given, or with -o a
-# copy that must not be there yet, as UPX does, and records its arguments
-# beside itself: the text of a case ends with every call made so far and
-# whether the executable holds the mark.
+# A C project that includes the module and calls toolkeeper_init() is
+# configured and built with the default generator, and its manifest names
+# the stand-in as its UPX. The stand-in marks the file it is given, or with
+# -o a copy that must not be there yet, as UPX does, records its arguments
+# beside itself, and packs nothing while a file named refuse is beside it:
+# the text of a case ends with every call made so far and whether the
+# executable holds the mark.
 P="$W/upx"
 rm -rf "$P"
 mkdir "$P"
@@ -1973,7 +2137,8 @@ cd "$P" || {
 }
 cat >upx <<'S'
 #!/bin/sh
-echo "$@" >>"$0.calls"
+printf '%s\n' "$*" >>"$0.calls"
+[ -e "$0.refuse" ] && exit 1
 for file; do
 	[ "$last" = -o ] && out=$file
 	last=$file
@@ -1986,69 +2151,178 @@ printf '\npacked\n' >>"$file"
 S
 chmod +x upx
 printf 'int main(void) { return 0; }\n' >app.c
+printf '[tool.upx]\nbin = "%s/upx"\n' "$P" >toolkeeper.toml
 upx_project() { # <the call under test>
 	cat >CMakeLists.txt <<T
 cmake_minimum_required(VERSION 3.24)
 project(p C)
 include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init()
 add_executable(app app.c)
 add_executable(ext IMPORTED)
 add_library(lib STATIC app.c)
+add_library(shared SHARED app.c)
+add_library(plug MODULE app.c)
 $1
 T
 }
 upx_build() { # <cmake option>...: configure and build
 	local log rc
-	log=$(cmake -S . -B build "$@" 2>&1 && cmake --build build 2>&1)
+	log=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" "$@" 2>&1 && cmake --build build 2>&1)
 	rc=$?
-	printf '%s\ncalls=%s packed=%s\n' "$log" "$(tr '\n' ' ' 2>/dev/null <upx.calls)" "$(grep -a -c '^packed$' build/app)"
+	printf '%s\ncalls=%s packed=%s\n' "$log" "$(tr '\n' ' ' 2>/dev/null <upx.calls)" "$(grep -a -c '^packed$' build/app 2>/dev/null)"
 	return $rc
 }
 upx_project 'toolkeeper_upx(app)'
-out=$(upx_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/upx")
-expect "upx: off, the default, the executable is linked and not packed" 0 $? "^calls= packed=0$" "$out"
-out=$(upx_build -DTOOLKEEPER_UPX=ON)
-expect "upx: turned on, it is linked again and packed in place" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+out=$(upx_build)
+expect "upx: the executable is linked and packed in place, by the UPX the manifest names" 0 $? "^calls=$P/build/app  packed=1$" "$out"
 out=$(upx_build)
 expect "upx: a build with nothing to link does not pack again" 0 $? "^calls=$P/build/app  packed=1$" "$out"
+printf 'args = ["-q"]\n' >>toolkeeper.toml
 upx_project 'toolkeeper_upx(app ARGS --best --lzma)'
 rm upx.calls
 out=$(upx_build)
-expect "upx: ARGS go to UPX ahead of the file" 0 $? "^calls=--best --lzma $P/build/app  packed=1$" "$out"
-rm upx.calls
-out=$(upx_build -DTOOLKEEPER_UPX=OFF)
-expect "upx: turned off, it is linked again and left as linked" 0 $? "Linking C executable app .*calls= packed=0$" "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "upx: the manifest's args go to UPX, then ARGS, ahead of the file" 0 $? "^calls=-q --best --lzma $P/build/app  packed=1$" "$out"
 upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)'
 : >upx.calls
-out=$(upx_build -DTOOLKEEPER_UPX=ON)
+out=$(upx_build)
 expect "upx: OUTPUT takes the packed file, in a directory made for it, and the executable is left as linked" 0 $? \
-	"^calls=-o $P/build/packed/app.upx $P/build/app  packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+	"^calls=-q -o $P/build/packed/app.upx $P/build/app  packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
 printf 'int main(void) { return 1; }\n' >app.c
 out=$(upx_build)
 expect "upx: the next link replaces the packed file" 0 $? " packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
 out=$(cmake --build build --target clean 2>&1)
 expect "upx: the build's clean removes the packed file" 0 $? "^left=$" "$(printf '%s\nleft=%s' "$out" "$(ls build/packed 2>&1)")"
-upx_refused() { # <label> <reason pattern> <the call under test> [<cmake option>...]
-	local label=$1 reason=$2 out
+# A rule of the project's that reads the packed file, as one that bundles
+# it does, depends on it by its name: the build knows the pack makes it.
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)
+add_custom_command(OUTPUT bundle.txt DEPENDS packed/app.upx COMMAND cp packed/app.upx bundle.txt VERBATIM)
+add_custom_target(bundle DEPENDS bundle.txt)'
+rm -rf build
+out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build build --target bundle 2>&1)
+expect "upx: a rule that depends on the packed file is built after the pack, which the build knows makes it" 0 $? '^1$' \
+	"$(grep -a -c '^packed$' build/bundle.txt 2>/dev/null)"
+mkdir below
+printf 'add_executable(tool ../app.c)\ntoolkeeper_upx(tool OUTPUT packed/tool.upx)\n' >below/CMakeLists.txt
+upx_project 'add_subdirectory(below)'
+rm -rf build
+out=$(upx_build)
+expect "upx: OUTPUT in a directory below the project's is taken from that directory's own binary directory" 0 $? '^1$' \
+	"$(grep -a -c '^packed$' build/below/packed/tool.upx 2>/dev/null)"
+rm -r below
+# A project that keeps the packed file beside the linked one names it by
+# the target, which is known when the build files are written.
+upx_project 'toolkeeper_upx(app OUTPUT "$<TARGET_FILE_DIR:app>/upx/$<TARGET_FILE_NAME:app>.upx")'
+out=$(upx_build)
+expect "upx: OUTPUT written with generator expressions is the packed file's path" 0 $? '^1$' "$(grep -a -c '^packed$' build/upx/app.upx)"
+out=$(cmake --build build --target clean 2>&1)
+expect "upx: and the build's clean removes that file too" 0 $? "^left=$" "left=$(ls build/upx 2>&1)"
+upx_project 'toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)'
+rm -rf build upx.calls
+out=$(upx_build -DCMAKE_BUILD_TYPE=Debug)
+expect "upx: with CONFIGURATIONS a build of another configuration links and does not pack" 0 $? "^calls= packed=0$" "$out"
+out=$(upx_build -DCMAKE_BUILD_TYPE=MinSizeRel)
+expect "upx: and a build of one of those named packs" 0 $? "^calls=-q $P/build/app  packed=1$" "$out"
+upx_project 'toolkeeper_upx(app CONFIGURATIONS Release ARGS "--note=a>b")'
+rm -rf build upx.calls
+out=$(upx_build -DCMAKE_BUILD_TYPE=Release)
+expect "upx: with CONFIGURATIONS an argument that holds a > reaches UPX whole" 0 $? "^calls=-q --note=a>b $P/build/app  packed=1$" "$out"
+rm -rf build upx.calls
+out=$(upx_build -DCMAKE_BUILD_TYPE=Debug)
+expect "upx: and the build of another configuration has no step for it" 0 $? "^calls= packed=0$" "$out"
+upx_project 'toolkeeper_upx(shared)'
+rm -rf build upx.calls
+out=$(upx_build)
+expect "upx: a shared library is packed as an executable is" 0 $? "^calls=-q $P/build/libshared.so  packed=0$" "$out"
+upx_project 'toolkeeper_upx(plug)'
+rm -rf build upx.calls
+out=$(upx_build)
+expect "upx: and so is a module library, which a program loads as it runs" 0 $? "^calls=-q $P/build/libplug.so  packed=0$" "$out"
+# A file UPX does not pack: too small, packed already, or of a kind it does
+# not know.
+touch upx.refuse
+upx_project 'toolkeeper_upx(app)'
+rm -rf build
+out=$(upx_build)
+expect "upx: a file UPX does not pack fails the build" 1 "$(($? != 0))" "^toolkeeper: UPX did not pack $P/build/app$" "$out"
+upx_project 'toolkeeper_upx(app ALLOW_UNPACKED)'
+out=$(upx_build)
+expect "upx: with ALLOW_UNPACKED the build says so and goes on, and the file stays as it was" 0 $? \
+	"^toolkeeper: UPX did not pack $P/build/app: it stays as it was$" "$out"
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx ALLOW_UNPACKED)'
+out=$(upx_build)
+expect "upx: and OUTPUT becomes a copy of it, which is named as not packed" 0 "$(code cmp build/app build/packed/app.upx)" \
+	"^toolkeeper: UPX did not pack $P/build/app: $P/build/packed/app.upx is a copy that is not packed$" "$out"
+rm upx.refuse
+# The command the function's build step is, given by hand: what it refuses
+# before UPX is started, and what it exits with.
+out=$("$TK" upx 2>&1)
+expect "upx: the command packs one file, and says so when it is given none" 2 $? '^toolkeeper: upx packs one file: give one --input$' "$out"
+out=$("$TK" upx --input app.c --input upx 2>&1)
+expect "upx: or two" 2 $? '^toolkeeper: upx packs one file: give one --input$' "$out"
+out=$("$TK" upx --input nosuch 2>&1)
+expect "upx: an input that is no file is refused" 2 $? "^toolkeeper: --input $P/nosuch: not a file$" "$out"
+printf 'whole\n' >file
+ln -s file link
+: >upx.calls
+for same in file ./file build/../file link; do
+	out=$("$TK" upx --input file --output "$same" 2>&1)
+	expect "upx: the output $same is the input, which is refused and left whole" 2 $? \
+		'^toolkeeper: --output names the input; leave it out to pack in place whole$' "$(printf '%s' "$out" | tr '\n' ' ') $(cat file)"
+done
+expect "upx: and UPX was started for none of them" 0 0 '^0$' "$(wc -c <upx.calls)"
+touch upx.refuse
+"$TK" upx --input file >/dev/null 2>&1
+expect "upx: a file UPX does not pack is exit status 1, a finding and no error of the call" 1 $?
+"$TK" upx --input file --allow-unpacked >/dev/null 2>&1
+expect "upx: and 0 with --allow-unpacked" 0 $?
+rm upx.refuse file link
+mkdir old
+stand_in old/upx "upx 4.2.2" "exit 0"
+printf '[tool.upx]\nbin = "%s/old/upx"\nversion = "5"\n' "$P" >old.toml
+out=$("$TK" upx --manifest old.toml --input app.c 2>&1)
+expect "upx: a UPX at another version than the manifest wants packs nothing" 2 $? '^toolkeeper: upx: installed 4.2.2, wanted 5$' "$out"
+printf '[tool.quick]\nrun = "true"\n' >old.toml
+out=$("$TK" upx --manifest old.toml --input app.c 2>&1)
+expect "upx: and a manifest that names no UPX has none to pack with" 2 $? '^toolkeeper: the manifest has no .tool.upx.$' "$out"
+rm -r old old.toml
+upx_refused() { # <label> <reason pattern> <the call under test>
+	local out
 	upx_project "$3"
-	shift 3
-	out=$(cmake -S . -B build "$@" 2>&1)
-	expect "upx: $label" 1 $? "$reason" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "upx: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
 }
-upx_refused "a static library is refused, with packing off too" "toolkeeper: lib is not an executable this project builds" 'toolkeeper_upx(lib)'
-upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable this project builds" 'toolkeeper_upx(ext)'
-upx_refused "a word that is neither the target nor after a keyword is refused" "UPX's arguments after ARGS: --best" 'toolkeeper_upx(app --best)'
-upx_refused "OUTPUT without a file is refused, not taken as packing in place" "takes one file after OUTPUT" 'toolkeeper_upx(app OUTPUT ARGS --best)'
-upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "takes one file after OUTPUT.*: OUTPUT has none" 'toolkeeper_upx(app OUTPUT "")' -DTOOLKEEPER_UPX=ON -DTOOLKEEPER_UPX_EXECUTABLE=/bin/true
-upx_refused "turned on with no TOOLKEEPER_UPX_EXECUTABLE, configuring fails: a upx this machine has is not looked for" \
-	"TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty" 'toolkeeper_upx(app)' -DTOOLKEEPER_UPX=ON -UTOOLKEEPER_UPX_EXECUTABLE
+upx_refused "a static library is refused" "toolkeeper: lib is not an executable or a shared or module library this project builds" 'toolkeeper_upx(lib)'
+upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable or a shared or module library this project builds" 'toolkeeper_upx(ext)'
+upx_refused "a name that is no target is refused" "toolkeeper: toolkeeper_upx(nosuch) names no target" 'toolkeeper_upx(nosuch)'
+upx_refused "a word that is neither the target nor after a keyword is refused" "toolkeeper_upx(app) takes .*: --best" 'toolkeeper_upx(app --best)'
+upx_refused "OUTPUT without a file is refused, not taken as packing in place" "toolkeeper_upx(app) takes .*: OUTPUT has no value" 'toolkeeper_upx(app OUTPUT ARGS --best)'
+upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "toolkeeper_upx(app) takes .*: OUTPUT has no value" 'toolkeeper_upx(app OUTPUT "")'
+out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "upx: and the refusal is the function's alone: CMake has no warning of its own for the project's developer" 1 $? '^0$' "$(printf '%s\n' "$out" | grep -c 'CMake Warning')"
+# A UPX the build cannot call: the calls do nothing, and the configure step
+# says why once, however many there are.
+printf '[tool.quick]\nrun = "true"\n' >toolkeeper.toml
+upx_project 'toolkeeper_upx(app)
+toolkeeper_upx(shared)'
+rm -rf build upx.calls
+out=$(upx_build)
+expect "upx: where the manifest names no UPX nothing is packed, and the configure step says so once" 0 $? '^1 calls= packed=0$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no target is packed: upx is not usable here: the manifest has no \[tool.upx\]$') $(printf '%s\n' "$out" | tail -n 1)"
+upx_refused "with REQUIRED the configure step stops there instead" "toolkeeper: upx is REQUIRED and not usable here: the manifest has no .tool.upx." 'toolkeeper_upx(app REQUIRED)'
+upx_project 'toolkeeper_upx(app)'
+sed -i '/^toolkeeper_init()$/d' CMakeLists.txt
+out=$(cmake -S . -B uncalled 2>&1)
+expect "upx: in a project that has not called toolkeeper_init() the reason is that" 0 $? \
+	"^-- toolkeeper: no target is packed: upx is not usable here: toolkeeper_init() has not run in the top-level project$" "$out"
 
 # --- an ordinary variable that would hide a provided tool ---------------------------
-# A build reads a provided tool from its cache entry. A set() of the same
+# A project reads a provided tool from its cache entry. A set() of the same
 # name hides that entry from its own scope and from each scope below, so the
-# configure step stops there. The manifest's upx marks what it packs "good",
-# and the one a variable or -D names marks it "other": the text of a case
-# ends with the marks the built executable holds.
+# configure step stops there. The module's functions read what the manifest
+# chose and nothing else. The manifest's upx marks what it packs "good", and
+# the one a variable or -D names marks it "other": the text of a case ends
+# with the marks the built executable holds.
 P="$W/hidden"
 rm -rf "$P"
 mkdir "$P" "$P/good" "$P/other" "$P/sub"
@@ -2079,7 +2353,7 @@ T
 hidden_build() { # <cmake option>...: configure and build in a new directory
 	local log rc
 	rm -rf build
-	log=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" -DTOOLKEEPER_UPX=ON "$@" 2>&1 && cmake --build build 2>&1)
+	log=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" "$@" 2>&1 && cmake --build build 2>&1)
 	rc=$?
 	printf '%s marks=%s\n' "$(printf '%s' "$log" | tr -s '\n ' ' ')" "$(grep -a -e '^good$' -e '^other$' build/app 2>/dev/null | tr '\n' ' ')"
 	return $rc
@@ -2106,12 +2380,11 @@ out=$(hidden_build)
 expect "hidden: and one inherited by the directory that makes it" 1 $? "which hides the cache entry of the upx the manifest names.* marks=$" "$out"
 hidden_project 'toolkeeper_init()' "$HIDES"
 out=$(hidden_build)
-expect "hidden: one set after the call is refused by toolkeeper_upx()" 1 $? \
-	"TOOLKEEPER_UPX_EXECUTABLE is set as an ordinary variable, $P/other/upx, which hides the cache entry toolkeeper_upx() packs with.* marks=$" "$out"
+expect "hidden: one set after the call is the project's own, and toolkeeper_upx() packs with the manifest's upx all the same" 0 $? " marks=good $" "$out"
 hidden_project 'toolkeeper_init(MANIFEST refused.toml)'
 out=$(hidden_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/other/upx")
-expect "hidden: a upx at another version than the manifest wants is not used, and neither is one -D names in its place" 1 $? \
-	"toolkeeper: upx is not usable here.*TOOLKEEPER_UPX is on and TOOLKEEPER_UPX_EXECUTABLE is empty.* marks=$" "$out"
+expect "hidden: a upx at another version than the manifest wants is not used, and neither is one -D names in its place" 0 $? \
+	"toolkeeper: no target is packed: upx is not usable here: installed 4.2.2, wanted 5 .* marks=$" "$out"
 hidden_project "$HIDES"$'\n''toolkeeper_init(MANIFEST refused.toml)'
 out=$(hidden_build)
 expect "hidden: nor one a variable names: the configure step stops at the variable" 1 $? \
@@ -2128,14 +2401,648 @@ expect "hidden: and refuses the variable that would hide it" 1 $? "which hides t
 hidden_project "$HIDES"$'\n'"include(\"$P/refused.cmake\")"
 out=$(hidden_build)
 expect "hidden: for a upx it found unusable as well" 1 $? "and the manifest's upx is not usable here.* marks=$" "$out"
-# A manifest that does not name upx leaves the entry to the caller.
+# A manifest that does not name upx leaves the entry to the caller, and
+# gives toolkeeper_upx() nothing to pack with.
 hidden_project 'toolkeeper_init(MANIFEST without.toml)'
 out=$(hidden_build -DTOOLKEEPER_UPX_EXECUTABLE="$P/other/upx")
-expect "hidden: where the manifest names no upx, the one -D names packs" 0 $? " marks=other $" "$out"
-hidden_project "$HIDES"$'\n''toolkeeper_init(MANIFEST without.toml)'
-out=$(hidden_build)
-expect "hidden: and a variable in place of -D is refused by toolkeeper_upx(), which reads the cache entry" 1 $? \
-	"which hides the cache entry toolkeeper_upx() packs with: remove that set(), or pass -DTOOLKEEPER_UPX_EXECUTABLE=<path>.* marks=$" "$out"
+expect "hidden: where the manifest names no upx, one -D names is the project's to read and packs nothing" 0 $? \
+	"upx is not usable here: the manifest has no .tool.upx. .* marks=$" "$out"
+
+# --- the doxygen command and toolkeeper_doxygen(), with a stand-in for Doxygen ----------
+# The stand-in records where it was started, its arguments and what it
+# read from standard input, beside itself, writes a page into the output
+# directory that names, and fails while a file named refuse is beside it.
+P="$W/doxygen"
+rm -rf "$P"
+mkdir -p "$P/docs" "$P/other" "$P/src"
+cd "$P" || {
+	echo "check.sh: could not enter $P" >&2
+	exit 2
+}
+cat >doxygen <<'S'
+#!/bin/sh
+echo "started in $PWD with $*" >>"$0.calls"
+while IFS= read -r line; do
+	printf '%s\n' "$line" >>"$0.calls"
+	case $line in
+	'OUTPUT_DIRECTORY = "'*)
+		dir=${line#*\"}
+		echo page >"${dir%\"}/index.html"
+		;;
+	esac
+done
+[ ! -e "$0.refuse" ]
+S
+chmod +x doxygen
+printf 'PROJECT_NAME = demo\n' >docs/Doxyfile
+cp docs/Doxyfile other/Doxyfile
+printf '/** @file */\n' >src/a.h
+printf '[tool.doxygen]\nbin = "%s/doxygen"\nconfig = "docs/Doxyfile"\nargs = ["-q"]\n' "$P" >toolkeeper.toml
+runs() { grep -c '^started in ' doxygen.calls 2>/dev/null; }
+out=$("$TK" doxygen --output out --input src --input src/a.h -- GENERATE_LATEX=NO 'PROJECT_BRIEF="two words"' TAGFILES+=a.tag=../a SQLITE3_OUTPUT=db 2>&1)
+expect "doxygen: Doxygen is started in the Doxyfile's directory, with the manifest's args, to read standard input" 0 $? "^started in $P/docs with -q -$" "$(head -n 1 doxygen.calls)"
+expect "doxygen: which holds the manifest's Doxyfile, and laid over it the inputs, the output directory and each setting" 0 "$(
+	code cmp <(tail -n +2 doxygen.calls) <(printf '%s\n' "@INCLUDE = \"$P/docs/Doxyfile\"" "INPUT = \"$P/src\" \"$P/src/a.h\"" "OUTPUT_DIRECTORY = \"$P/out\"" \
+		'GENERATE_LATEX = NO' 'PROJECT_BRIEF = "two words"' 'TAGFILES += a.tag=../a' 'SQLITE3_OUTPUT = db')
+)"
+expect "doxygen: the output directory is made" 0 "$(code test -d out)"
+: >doxygen.calls
+out=$("$TK" doxygen --output out --config other/Doxyfile 2>&1)
+expect "doxygen: --config names another Doxyfile than the manifest's, and with no input the Doxyfile's own stand" 0 $? \
+	"^started in $P/other with -q - @INCLUDE = \"$P/other/Doxyfile\" OUTPUT_DIRECTORY = \"$P/out\" $" "$(tr '\n' ' ' <doxygen.calls)"
+: >doxygen.calls
+printf '[tool.doxygen]\nbin = "%s/doxygen"\n' "$P" >bare.toml
+out=$(cd src && "$TK" doxygen --manifest ../bare.toml --output ../out --input a.h 2>&1)
+expect "doxygen: without a Doxyfile it is started where toolkeeper was, with Doxygen's own settings under what is laid over" 0 $? \
+	"^started in $P/src with - INPUT = \"$P/src/a.h\" OUTPUT_DIRECTORY = \"$P/src/../out\" $" "$(tr '\n' ' ' <doxygen.calls)"
+: >doxygen.calls
+out=$("$TK" doxygen --input src 2>&1)
+expect "doxygen: no output directory is refused" 2 $? '^toolkeeper: doxygen needs --output$' "$out"
+out=$("$TK" doxygen --output out --input src --input nosuch 2>&1)
+expect "doxygen: an input that is not there is refused, where Doxygen would warn and document the rest" 2 $? "^toolkeeper: --input $P/nosuch: nothing is there$" "$out"
+out=$("$TK" doxygen --output out --config nosuch 2>&1)
+expect "doxygen: a Doxyfile that is no file is refused" 2 $? "^toolkeeper: $P/nosuch: not a file$" "$out"
+out=$("$TK" doxygen --output 'o"ut' 2>&1)
+expect "doxygen: a path with a quote, which would end its value in the configuration, is refused" 2 $? \
+	'holds a quote, backslash or line break, which a Doxygen configuration cannot carry$' "$out"
+for bad in 'lower=1' 'NOSIGN' '=1' '3D=1' 'KEY =1' "KEY=carried on\\" $'KEY=two\nLINES=1'; do
+	out=$("$TK" doxygen --output out -- "$bad" 2>&1)
+	expect "doxygen: the setting \`${bad//$'\n'/\\n}\` is refused" 2 $? ' is not a Doxygen setting: KEY=value or KEY+=value, on one line$' "$out"
+done
+expect "doxygen: and Doxygen was started for none of those" 0 0 '^0$' "$(runs)"
+touch doxygen.refuse
+"$TK" doxygen --output out >/dev/null 2>&1
+expect "doxygen: a Doxygen that fails is exit status 1" 1 $?
+rm doxygen.refuse
+printf '[tool.quick]\nrun = "true"\n' >none.toml
+out=$("$TK" doxygen --manifest none.toml --output out 2>&1)
+expect "doxygen: a manifest that names no Doxygen has none to run" 2 $? '^toolkeeper: the manifest has no .tool.doxygen.$' "$out"
+rm -r out bare.toml none.toml
+# The function: a target that runs each time it is built, or with DEPENDS
+# when one of them is newer than its last run.
+doxygen_project() { # <the calls under test>
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p NONE)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init()
+$1
+T
+}
+# The text ends with the number of times Doxygen has been started.
+doxygen_build() { # <target>...: configure, and build each target
+	local log rc=0 target
+	log=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1) || rc=$?
+	for target; do
+		[ $rc = 0 ] || break
+		log=$log$'\n'$(cmake --build build --target "$target" 2>&1) || rc=$?
+	done
+	printf '%s\nruns=%s\n' "$log" "$(runs)"
+	return $rc
+}
+: >doxygen.calls
+doxygen_project 'toolkeeper_doxygen(docs INPUT src)'
+out=$(doxygen_build docs)
+expect "doxygen: the target generates into its name under the binary directory, from the manifest's Doxyfile and the INPUT given" 0 $? \
+	"^started in $P/docs with -q - @INCLUDE = \"$P/docs/Doxyfile\" INPUT = \"$P/src\" OUTPUT_DIRECTORY = \"$P/build/docs\" $" "$(tr '\n' ' ' <doxygen.calls)"
+out=$(doxygen_build docs)
+expect "doxygen: and again each time it is built" 0 $? '^runs=2$' "$out"
+expect "doxygen: what it generates is under that directory" 0 "$(code test -f build/docs/index.html)"
+out=$(cmake --build build --target clean 2>&1)
+expect "doxygen: and the build's clean removes it" 0 $? '^left=$' "left=$(ls build/docs 2>/dev/null)"
+: >doxygen.calls
+doxygen_project 'toolkeeper_doxygen(api DOXYFILE other/Doxyfile INPUT src/a.h OUTPUT site/api SET GENERATE_LATEX=NO "PROJECT_BRIEF=\"two words\"" DEPENDS src/a.h)'
+out=$(doxygen_build api)
+expect "doxygen: DOXYFILE, OUTPUT and each SET reach Doxygen" 0 $? \
+	"^started in $P/other with -q - @INCLUDE = \"$P/other/Doxyfile\" INPUT = \"$P/src/a.h\" OUTPUT_DIRECTORY = \"$P/build/site/api\" GENERATE_LATEX = NO PROJECT_BRIEF = \"two words\" $" "$(tr '\n' ' ' <doxygen.calls)"
+out=$(doxygen_build api)
+expect "doxygen: with DEPENDS a build with nothing newer generates nothing" 0 $? '^runs=1$' "$out"
+sleep 1
+touch src/a.h
+out=$(doxygen_build api)
+expect "doxygen: one of them that is newer generates again" 0 $? '^runs=2$' "$out"
+sleep 1
+touch other/Doxyfile
+out=$(doxygen_build api)
+expect "doxygen: and so does a newer Doxyfile" 0 $? '^runs=3$' "$out"
+# Two sets of documentation, the second linking into the first: it is
+# generated after the first, and again whenever the first was.
+: >doxygen.calls
+doxygen_project 'toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)
+toolkeeper_doxygen(second INPUT src DEPENDS first)'
+rm -rf build
+out=$(doxygen_build second)
+expect "doxygen: a target that DEPENDS on another is generated after it" 0 $? "^$P/build/first $P/build/second \$" \
+	"$(sed -n 's/^OUTPUT_DIRECTORY = "\(.*\)"$/\1/p' doxygen.calls | tr '\n' ' ')"
+out=$(doxygen_build second)
+expect "doxygen: with nothing newer neither runs" 0 $? '^runs=2$' "$out"
+sleep 1
+touch src/a.h
+out=$(doxygen_build second)
+expect "doxygen: and when the first is generated again, so is the second" 0 $? '^runs=4$' "$out"
+touch doxygen.refuse
+sleep 1
+touch src/a.h
+out=$(doxygen_build first)
+expect "doxygen: a Doxygen that fails fails the build" 1 "$(($? != 0))" '^runs=5$' "$out"
+rm doxygen.refuse
+out=$(doxygen_build first)
+expect "doxygen: and the next build generates again, having no finished run to count" 0 $? '^runs=6$' "$out"
+sleep 1
+touch docs/Doxyfile
+out=$(doxygen_build first)
+expect "doxygen: the manifest's Doxyfile counts as one the call names does, and newer it generates again" 0 $? '^runs=7$' "$out"
+# The first in another directory of the project than the second.
+mkdir below
+printf 'toolkeeper_doxygen(second INPUT ../src DEPENDS first)\n' >below/CMakeLists.txt
+doxygen_project 'toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)
+add_subdirectory(below)'
+rm -rf build
+: >doxygen.calls
+out=$(doxygen_build second)
+expect "doxygen: one made in another directory is generated after it as well" 0 $? "^$P/build/first $P/build/below/second \$" \
+	"$(sed -n 's/^OUTPUT_DIRECTORY = "\(.*\)"$/\1/p' doxygen.calls | tr '\n' ' ')"
+sleep 1
+touch src/a.h
+out=$(doxygen_build second)
+expect "doxygen: and again when the first was" 0 $? '^runs=4$' "$out"
+rm -r below
+doxygen_refused() { # <label> <reason pattern> <the call under test>
+	local out
+	doxygen_project "$3"
+	out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "doxygen: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
+# A fragment the project wrote itself, for a manifest outside its root:
+# the functions give toolkeeper the root the fragment was written for.
+mkdir cfg
+cp toolkeeper.toml cfg/toolkeeper.toml
+"$TK" cmake --manifest cfg/toolkeeper.toml --root . >rooted.cmake
+cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p NONE)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+include("$P/rooted.cmake")
+toolkeeper_doxygen(docs INPUT src)
+T
+: >doxygen.calls
+rm -rf build
+out=$(doxygen_build docs)
+expect "doxygen: under a fragment written with --root, the manifest's Doxyfile is the one under that root" 0 $? \
+	"^started in $P/docs with -q - @INCLUDE = \"$P/docs/Doxyfile\" " "$(tr '\n' ' ' <doxygen.calls)"
+rm -r cfg rooted.cmake
+# The fragment names the manifest's Doxyfile, as one word of a list.
+printf '[tool.doxygen]\nbin = "%s/doxygen"\nconfig = "do;cs/Doxyfile"\n' "$P" >odd.toml
+"$TK" cmake --manifest odd.toml >out 2>err
+expect "doxygen: a manifest's Doxyfile whose path would be two words of the fragment is refused, and no fragment is written" 2 $? \
+	'^0 toolkeeper: tool .doxygen.: .* fragment cannot carry$' "$(wc -c <out) $(cat err)"
+rm out err odd.toml
+doxygen_refused "OUTPUT without a directory is refused" 'toolkeeper_doxygen(docs) takes .*: OUTPUT has no value' 'toolkeeper_doxygen(docs OUTPUT)'
+doxygen_refused "a word no keyword takes is refused" 'toolkeeper_doxygen(docs) takes .*: src' 'toolkeeper_doxygen(docs src)'
+mkdir old
+stand_in old/doxygen "1.9.8" "exit 0"
+printf '[tool.doxygen]\nbin = "%s/old/doxygen"\nversion = "1.14"\n' "$P" >toolkeeper.toml
+doxygen_project 'toolkeeper_doxygen(docs INPUT src)
+toolkeeper_doxygen(more INPUT src)
+if(TARGET docs OR TARGET more)
+  message(FATAL_ERROR "a target was made")
+endif()'
+rm -rf build
+out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "doxygen: a Doxygen at another version than the manifest wants makes no target, and the configure step says so once" 0 $? '^1$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no documentation target is made: doxygen is not usable here: installed 1.9.8, wanted 1.14$')"
+doxygen_refused "with REQUIRED the configure step stops there instead" 'toolkeeper: doxygen is REQUIRED and not usable here: installed 1.9.8, wanted 1.14' 'toolkeeper_doxygen(docs INPUT src REQUIRED)'
+
+# --- the coverage command and the coverage functions, with stand-ins for LLVM's tools ---
+# The two stand-ins record their arguments in one file, in the order they
+# were started. llvm-profdata writes the merged profile it is asked for,
+# and llvm-cov the page or the figures; each fails while a file named
+# refuse- and its kind is beside it, and llvm-cov warns while one named
+# warn is.
+P="$W/coverage"
+rm -rf "$P"
+mkdir -p "$P/llvm" "$P/run/deep" "$P/elsewhere"
+cd "$P" || {
+	echo "check.sh: could not enter $P" >&2
+	exit 2
+}
+cat >llvm/llvm-cov-21 <<'S'
+#!/bin/sh
+[ "$1" = --version ] && echo "LLVM version 21.1.0" && exit
+printf 'llvm-cov %s\n' "$*" >>"${0%/*}/calls"
+[ -e "${0%/*}/warn" ] && echo "warning: 1 functions have mismatched data" >&2
+[ -e "${0%/*}/refuse-cov" ] && exit 1
+for a; do
+	case $a in
+	-output-dir=*) mkdir -p "${a#*=}" && echo page >"${a#*=}/index.html" ;;
+	esac
+done
+[ "$1" = export ] && echo "figures of $2"
+exit 0
+S
+cat >llvm/llvm-profdata-21 <<'S'
+#!/bin/sh
+printf 'llvm-profdata %s\n' "$*" >>"${0%/*}/calls"
+[ -e "${0%/*}/refuse-profdata" ] && exit 1
+for a; do last=$a; done
+echo merged >"$last"
+S
+chmod +x llvm/llvm-cov-21 llvm/llvm-profdata-21
+printf '[tool.llvm-cov]\nbin = "%s/llvm/llvm-cov-21"\nversion = "21"\n' "$P" >toolkeeper.toml
+: >app
+: >lib.so
+: >run/b.profraw
+: >run/deep/a.profraw
+: >run/notes.txt
+: >elsewhere/c.profraw
+ln -s ../elsewhere run/linked
+out=$("$TK" coverage 2>&1)
+expect "coverage: the command needs the directory of profiles and the one it writes into" 2 $? '^toolkeeper: coverage needs --profiles and --output$' "$out"
+out=$("$TK" coverage --profiles elsewhere --output out 2>&1)
+expect "coverage: no executable or library after -- is refused" 2 $? \
+	'^toolkeeper: coverage reads the instrumented executables and libraries after .--.: none is given$' "$out"
+out=$("$TK" coverage --profiles llvm --output out -- app 2>&1)
+expect "coverage: a directory without a profile is refused: the programs have not run" 2 $? \
+	"^toolkeeper: no .profraw file under $P/llvm: run the instrumented programs first$" "$out"
+expect "coverage: and neither tool was started, nor the output directory made" 1 "$(code test -e out)" '^0$' "$(lines_of llvm/calls)"
+out=$("$TK" coverage --profiles run --output out -- app lib.so gone 2>&1)
+expect "coverage: an object that is not there is left out, by name, and the report is of the rest" 0 $? \
+	"^toolkeeper: gone is not there, and is left out coverage of 2 profile(s): $P/out/html/index.html, lcov.info, summary.json$" "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "coverage: the profiles are every .profraw file under the directory, through no linked one, named in a file" 0 "$(
+	code cmp out/profiles.txt <(printf '%s\n' "$P/run/b.profraw" "$P/run/deep/a.profraw")
+)"
+merged="-instr-profile=$P/out/merged.profdata"
+expect "coverage: llvm-profdata, found beside llvm-cov under its suffix, merges them; llvm-cov writes the pages, the LCOV figures and the summary" 0 "$(
+	code cmp llvm/calls <(printf '%s\n' "llvm-profdata merge -sparse -f $P/out/profiles.txt -o $P/out/merged.profdata" \
+		"llvm-cov show app -object=lib.so $merged -format=html -output-dir=$P/out/html" \
+		"llvm-cov export app -object=lib.so $merged -format=lcov" \
+		"llvm-cov export app -object=lib.so $merged -summary-only -format=text")
+)"
+expect "coverage: what llvm-cov prints of the figures and the summary is in their files" 0 0 '^page figures of app figures of app $' \
+	"$(cat out/html/index.html out/lcov.info out/summary.json | tr '\n' ' ')"
+: >llvm/calls
+printf 'args = ["-num-threads=1"]\n' >>toolkeeper.toml
+out=$("$TK" coverage --profiles run --output out --ignore '/usr/.*' --mcdc -- app 2>&1)
+expect "coverage: --ignore and the manifest's args go to each llvm-cov call, and --mcdc to the pages" 0 "$(
+	code cmp <(grep '^llvm-cov ' llvm/calls) <(printf '%s\n' "llvm-cov show app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=html -output-dir=$P/out/html -show-mcdc" \
+		"llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=lcov" \
+		"llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -summary-only -format=text")
+)"
+out=$("$TK" coverage --profiles run --output out -- gone also-gone 2>&1)
+expect "coverage: with none of the objects there it stops: they are not built" 2 $? \
+	'toolkeeper: none of the instrumented executables and libraries is there: build them, and run them, first$' "$out"
+touch llvm/refuse-profdata
+: >llvm/calls
+out=$("$TK" coverage --profiles run --output out -- app 2>&1)
+expect "coverage: an llvm-profdata that fails is exit status 1, and llvm-cov is not started on what it left" 1 $? '^1 0$' \
+	"$(wc -l <llvm/calls) $(printf '%s' "$out" | grep -c '^coverage of ')"
+rm llvm/refuse-profdata
+touch llvm/refuse-cov
+out=$("$TK" coverage --profiles run --output out -- app 2>&1)
+expect "coverage: an llvm-cov that fails is exit status 1, and no report is announced" 1 $? '^0$' "$(printf '%s' "$out" | grep -c '^coverage of ')"
+touch llvm/warn
+out=$("$TK" coverage --profiles run --output out --quiet -- app 2>&1)
+expect "coverage: with --quiet an llvm-cov that fails still shows what it wrote" 1 $? '^warning: 1 functions have mismatched data$' "$out"
+rm llvm/refuse-cov
+out=$("$TK" coverage --profiles run --output out -- app 2>&1)
+expect "coverage: what llvm-cov warns of is shown, once for each of its three calls" 0 $? '^3 1$' \
+	"$(printf '%s\n' "$out" | grep -c '^warning: 1 functions have mismatched data$') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
+out=$("$TK" coverage --profiles run --output out --quiet -- app 2>&1)
+expect "coverage: and with --quiet none of it is, where the report is written" 0 $? '^0 1$' \
+	"$(printf '%s\n' "$out" | grep -c '^warning: ') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
+rm llvm/warn
+mv llvm/llvm-profdata-21 llvm/llvm-profdata
+out=$("$TK" coverage --profiles run --output out -- app 2>&1)
+expect "coverage: an llvm-cov with no llvm-profdata of its suffix beside it is refused" 2 $? "^toolkeeper: $P/llvm/llvm-profdata-21 is not there, beside llvm-cov$" "$out"
+mv llvm/llvm-cov-21 llvm/llvm-cov
+sed -i 's|llvm-cov-21"|llvm-cov"|' toolkeeper.toml
+: >llvm/calls
+"$TK" coverage --profiles run --output out -- app >/dev/null 2>&1
+expect "coverage: one without a suffix has the llvm-profdata without one" 0 $? '^llvm-profdata merge ' "$(head -n 1 llvm/calls)"
+rm -r out
+# The functions. The compiler's name is the project's to read once its
+# language is enabled, so the cases set it to say which compiler builds.
+printf 'int main(void) { return 0; }\n' >app.c
+coverage_project() { # <the compiler's name> <the calls under test>
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init()
+set(CMAKE_C_COMPILER_ID $1)
+add_executable(app app.c)
+add_executable(other app.c)
+add_library(flags INTERFACE)
+$2
+foreach(_target app other)
+  get_target_property(_compile \${_target} COMPILE_OPTIONS)
+  get_target_property(_link \${_target} LINK_OPTIONS)
+  message(STATUS "\${_target}: \${_compile} / \${_link}")
+endforeach()
+get_target_property(_compile flags INTERFACE_COMPILE_OPTIONS)
+get_target_property(_link flags INTERFACE_LINK_OPTIONS)
+message(STATUS "flags: \${_compile} / \${_link}")
+get_directory_property(_compile COMPILE_OPTIONS)
+get_directory_property(_link LINK_OPTIONS)
+message(STATUS "directory: \${_compile} / \${_link}")
+T
+}
+coverage_configure() { cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1; }
+compile='$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate;-fcoverage-mapping>'
+link='$<$<LINK_LANGUAGE:C,CXX>:-fprofile-instr-generate>'
+coverage_project Clang 'toolkeeper_coverage(app flags)'
+out=$(coverage_configure)
+expect "coverage: a target named is compiled and linked with the instrumentation, for C and C++ alone, and no other is" 0 $? \
+	"^-- app: $compile / $link -- other: _compile-NOTFOUND / _link-NOTFOUND -- flags: \$<BUILD_INTERFACE:$compile> / \$<BUILD_INTERFACE:$link> -- directory: / \$" \
+	"$(printf '%s\n' "$out" | grep -e '^-- app: ' -e '^-- other: ' -e '^-- flags: ' -e '^-- directory: ' | tr -s '\n ' ' ')"
+coverage_project Clang 'toolkeeper_coverage(app MCDC)'
+out=$(coverage_configure)
+expect "coverage: MCDC adds its record to the compile" 0 $? "^-- app: ${compile%>};-fcoverage-mcdc> / $link\$" "$out"
+coverage_project Clang 'toolkeeper_coverage()'
+out=$(coverage_configure)
+expect "coverage: without a target the directory's targets are instrumented" 0 $? "^-- directory: $compile / $link\$" "$out"
+coverage_project GNU 'toolkeeper_coverage(app)
+toolkeeper_coverage()'
+out=$(coverage_configure)
+expect "coverage: with a compiler that is not Clang nothing is instrumented, and the configure step says so" 0 $? '^2 -- app: _compile-NOTFOUND / _link-NOTFOUND -- directory: / $' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: nothing is instrumented for coverage: the C compiler is GNU, and the instrumentation is Clang.s$') $(printf '%s\n' "$out" | grep -e '^-- app: ' -e '^-- directory: ' | tr -s '\n ' ' ')"
+coverage_refused() { # <label> <reason pattern> <the compiler's name> <the call under test>
+	local out
+	coverage_project "$3" "$4"
+	out=$(coverage_configure)
+	expect "coverage: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
+coverage_refused "with REQUIRED it stops there instead" 'toolkeeper: coverage is REQUIRED and the C compiler is GNU: the instrumentation is Clang.s' GNU 'toolkeeper_coverage(app REQUIRED)'
+coverage_refused "a name that is no target is refused" 'toolkeeper: toolkeeper_coverage(nosuch) names no target' Clang 'toolkeeper_coverage(nosuch)'
+# The report target. It builds nothing: the programs are the ones that
+# wrote the profiles.
+: >llvm/calls
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app extra/lib.so IGNORE "/usr/.*" MCDC)'
+rm -rf build
+coverage_configure >/dev/null
+mkdir build/tests
+: >build/tests/unit.profraw
+out=$(cmake --build build --target report 2>&1)
+expect "coverage: the report target does not build what it reports on, and with nothing built it stops" 1 "$(($? != 0))" \
+	"toolkeeper: $P/build/app is not there, and is left out toolkeeper: $P/build/extra/lib.so is not there, and is left out toolkeeper: none of the instrumented executables and libraries is there" \
+	"$(printf '%s' "$out" | tr '\n' ' ')"
+cmake --build build >/dev/null 2>&1
+out=$(cmake --build build --target report 2>&1)
+expect "coverage: built, it reads the profiles under the build directory and writes into its name under the binary directory" 0 $? \
+	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -ignore-filename-regex=/usr/.\* -num-threads=1 -format=html -output-dir=$P/build/report/html -show-mcdc\$" "$(grep '^llvm-cov show ' llvm/calls)"
+expect "coverage: the profiles being those of the build directory" 0 "$(code cmp build/report/profiles.txt <(printf '%s\n' "$P/build/tests/unit.profraw"))"
+out=$(cmake --build build --target clean 2>&1)
+expect "coverage: the build's clean removes the report" 0 $? '^left=$' "left=$(ls build/report 2>/dev/null)"
+: >llvm/calls
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app PROFILES tests OUTPUT site/coverage)'
+out=$(coverage_configure >/dev/null && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+expect "coverage: PROFILES and OUTPUT are taken from the binary directory" 0 $? \
+	"^llvm-profdata merge -sparse -f $P/build/site/coverage/profiles.txt -o $P/build/site/coverage/merged.profdata\$" "$(head -n 1 llvm/calls)"
+: >llvm/calls
+touch llvm/warn
+coverage_project Clang 'add_library(parts OBJECT app.c)
+toolkeeper_coverage_report(report OBJECTS flags app parts QUIET)'
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+expect "coverage: an interface or object library among OBJECTS has no file and is left out, its code being in what uses it" 0 $? \
+	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -num-threads=1 -format=html -output-dir=$P/build/report/html\$" "$(grep '^llvm-cov show ' llvm/calls)"
+expect "coverage: QUIET keeps what llvm-cov warns of out of the build" 0 0 '^0 1$' \
+	"$(printf '%s\n' "$out" | grep -c '^warning: ') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
+rm llvm/warn
+coverage_refused "a report of no objects is refused" 'toolkeeper: toolkeeper_coverage_report(report) takes the instrumented targets after OBJECTS' Clang 'toolkeeper_coverage_report(report)'
+coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report) takes .*: OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
+printf '[tool.quick]\nrun = "true"\n' >toolkeeper.toml
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app)
+if(TARGET report)
+  message(FATAL_ERROR "a target was made")
+endif()'
+out=$(coverage_configure)
+expect "coverage: where the manifest names no llvm-cov no report target is made, and the configure step says so" 0 $? \
+	'^-- toolkeeper: no coverage report target is made: llvm-cov is not usable here: the manifest has no .tool.llvm-cov.$' "$out"
+coverage_refused "with REQUIRED the configure step stops there instead" 'toolkeeper: llvm-cov is REQUIRED and not usable here: the manifest has no .tool.llvm-cov.' Clang 'toolkeeper_coverage_report(report OBJECTS app REQUIRED)'
+
+# --- toolkeeper_ccache() and the clang-tidy functions, with stand-ins --------------------
+# The stand-in for ccache records the command it is given and runs it, so
+# the compiler compiles. The one for clang-tidy records its arguments and
+# fails while a file named refuse is beside it. A copy of each stands for
+# a program the build names itself.
+P="$W/beside"
+rm -rf "$P"
+mkdir -p "$P/inc" "$P/cuda/include"
+cd "$P" || {
+	echo "check.sh: could not enter $P" >&2
+	exit 2
+}
+cat >ccache <<'S'
+#!/bin/sh
+printf '%s\n' "$*" >>"$0.calls"
+exec "$@"
+S
+cp ccache own
+cat >clang-tidy <<'S'
+#!/bin/sh
+printf '%s\n' "$*" >>"$0.calls"
+echo "a finding of ${0##*/}"
+[ ! -e "$0.refuse" ]
+S
+cp clang-tidy own-tidy
+chmod +x ccache own clang-tidy own-tidy
+printf 'int main(void) { return 0; }\n' >app.c
+: >k.cu
+printf 'Checks: "-*,bugprone-*"\n' >tidy.yaml
+printf '[tool.ccache]\nbin = "%s/ccache"\n[tool.clang-tidy]\nbin = "%s/clang-tidy"\nconfig = "tidy.yaml"\nargs = ["--quiet"]\n' "$P" "$P" >toolkeeper.toml
+beside_project() { # <the calls ahead of the target> [<those after it>]
+	cat >CMakeLists.txt <<T
+cmake_minimum_required(VERSION 3.24)
+project(p C)
+include("$EXAMPLES/../cmake/Toolkeeper.cmake")
+toolkeeper_init()
+option(CACHED "Start the compiler through ccache" ON)
+$1
+add_executable(app app.c)
+${2:-}
+T
+}
+# The text ends with the number of commands each stand-in was given.
+beside_build() { # <cmake option>...: configure and build
+	local log rc
+	log=$(cmake -S . -B build -Wno-dev -DTOOLKEEPER_EXECUTABLE="$TK" "$@" 2>&1 && cmake --build build 2>&1)
+	rc=$?
+	printf '%s\nccache=%s own=%s clang-tidy=%s\n' "$log" "$(lines_of ccache.calls)" "$(lines_of own.calls)" "$(lines_of clang-tidy.calls)"
+	return $rc
+}
+beside_refused() { # <label> <reason pattern> <the calls ahead of the target> [<those after it>]
+	local out
+	beside_project "$3" "${4:-}"
+	out=$(cmake -S . -B build -Wno-dev -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "$1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
+beside_project 'if(CACHED)
+  toolkeeper_ccache()
+endif()'
+out=$(beside_build)
+expect "ccache: the compiler is started through the manifest's ccache, and the program is built" 0 "$(code build/app)" \
+	" -o CMakeFiles/app.dir/app.c.o -c $P/app.c ccache=1 own=0 clang-tidy=0$" "$(cat ccache.calls) $(printf '%s\n' "$out" | tail -n 1)"
+expect "ccache: the configure step names the languages and the program" 0 0 "^-- toolkeeper: ccache for C CXX OBJC OBJCXX CUDA: $P/ccache$" "$out"
+printf 'int main() { return 0; }\n' >plus.cpp
+beside_project 'toolkeeper_ccache()' 'enable_language(CXX)
+add_executable(plus plus.cpp)'
+rm -rf build ccache.calls
+out=$(beside_build)
+expect "ccache: a C++ compile is started through it as a C one is" 0 $? "^1 1 ccache=2 own=0 clang-tidy=0\$" \
+	"$(grep -c -- " -c $P/app.c\$" ccache.calls) $(grep -c -- " -c $P/plus.cpp\$" ccache.calls) $(printf '%s\n' "$out" | tail -n 1)"
+beside_project 'if(CACHED)
+  toolkeeper_ccache()
+endif()'
+rm -rf build ccache.calls
+out=$(beside_build)
+printf 'int main(void) { return 1; }\n' >app.c
+out=$(beside_build -DCACHED=OFF)
+expect "ccache: a build directory that had it, configured without the call, compiles without it" 1 "$(code build/app)" '^ccache=1 own=0 clang-tidy=0$' "$out"
+rm -rf build ccache.calls
+out=$(beside_build -DCMAKE_C_COMPILER_LAUNCHER="$P/own")
+expect "ccache: a launcher the build names already is kept, and the configure step says so" 0 $? \
+	"^-- toolkeeper: CMAKE_C_COMPILER_LAUNCHER is $P/own, which is kept ccache=0 own=1 clang-tidy=0$" \
+	"$(printf '%s\n' "$out" | grep -e 'which is kept$' -e '^ccache=' | tr '\n' ' ' | sed 's/ $//')"
+rm -rf build own.calls
+beside_project 'toolkeeper_ccache(LANGUAGES CXX)'
+out=$(beside_build)
+expect "ccache: LANGUAGES names the compilers it starts, and no other is" 0 $? "^-- toolkeeper: ccache for CXX: $P/ccache ccache=0 own=0 clang-tidy=0$" \
+	"$(printf '%s\n' "$out" | grep -e '^-- toolkeeper: ccache ' -e '^ccache=' | tr '\n' ' ' | sed 's/ $//')"
+rm -rf build
+beside_project 'toolkeeper_ccache(LANGUAGES C)'
+out=$(beside_build -DCMAKE_C_COMPILER_LAUNCHER="$P/own")
+expect "ccache: where each language named has a launcher already, none is said to be given ccache" 0 $? '^0$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: ccache for')"
+rm -rf build own.calls
+beside_project 'toolkeeper_ccache()
+toolkeeper_ccache()'
+out=$(beside_build)
+expect "ccache: called again where it is in effect, it has no launcher to keep and says nothing more" 0 $? '^1 0$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: ccache for') $(printf '%s\n' "$out" | grep -c 'which is kept$')"
+rm -rf build ccache.calls
+beside_refused "ccache: LANGUAGES without a language is refused" 'toolkeeper_ccache() takes .LANGUAGES <language>...] .REQUIRED]: LANGUAGES has no value' 'toolkeeper_ccache(LANGUAGES)'
+beside_refused "ccache: a word no keyword takes is refused" 'toolkeeper_ccache() takes .*: fast' 'toolkeeper_ccache(fast)'
+rm -rf build
+beside_project 'toolkeeper_clang_tidy()'
+out=$(beside_build)
+expect "clang-tidy: it runs beside the compile with the manifest's config and args, then the source and the compiler's command" 0 $? \
+	"^--config-file=$P/tidy.yaml --quiet .*$P/app.c -- .* -c $P/app.c ccache=0 own=0 clang-tidy=1$" "$(cat clang-tidy.calls) $(printf '%s\n' "$out" | tail -n 1)"
+expect "clang-tidy: the configure step names the languages and the program" 0 0 "^-- toolkeeper: clang-tidy for C CXX OBJC OBJCXX: $P/clang-tidy$" "$out"
+touch clang-tidy.refuse
+printf 'int main(void) { return 0; }\n' >app.c
+out=$(beside_build)
+expect "clang-tidy: one that fails, as on a warning it treats as an error, fails the compile, and what it printed is shown" 1 "$(($? != 0))" '^a finding of clang-tidy$' "$out"
+rm clang-tidy.refuse
+rm -rf build clang-tidy.calls
+beside_project 'toolkeeper_ccache()
+toolkeeper_clang_tidy()'
+out=$(beside_build)
+expect "clang-tidy: with ccache also asked for, each is given the compile" 0 $? '^ccache=1 own=0 clang-tidy=1$' "$out"
+rm -rf build ccache.calls clang-tidy.calls
+out=$(beside_build -DCMAKE_C_CLANG_TIDY="$P/own-tidy")
+expect "clang-tidy: a clang-tidy the build names already is kept" 0 $? "^-- toolkeeper: CMAKE_C_CLANG_TIDY is $P/own-tidy, which is kept ccache=1 own=0 clang-tidy=0 1$" \
+	"$(printf '%s\n' "$out" | grep -e 'which is kept$' -e '^ccache=' | tr '\n' ' ')$(wc -l <own-tidy.calls)"
+rm -rf build ccache.calls own-tidy.calls
+beside_project 'toolkeeper_clang_tidy(LANGUAGES CXX)'
+out=$(beside_build)
+expect "clang-tidy: LANGUAGES names the languages it checks" 0 $? '^ccache=0 own=0 clang-tidy=0$' "$out"
+# The CUDA sources of a target. The toolkit is where the project's CUDA
+# language found it, which the cases say themselves: no CUDA compiler is
+# needed to read what clang-tidy is given.
+toolkit="set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT \"$P/cuda\")
+set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES \"$P/cuda/include\")"
+rm -rf build
+beside_project "$toolkit" 'target_include_directories(app PRIVATE inc)
+target_compile_definitions(app PRIVATE ONE=1 TWO)
+set_target_properties(app PROPERTIES CUDA_STANDARD 17 CXX_STANDARD 20 CUDA_ARCHITECTURES "89-real;90")
+toolkeeper_clang_tidy_cuda(app FILES k.cu ARGS --header-filter=.*)'
+out=$(beside_build)
+expect "clang-tidy: a CUDA source is checked when its target is linked, with Clang's own command for it, written from the target and the toolkit" 0 $? \
+	"^--config-file=$P/tidy.yaml --quiet --header-filter=.\* $P/k.cu -- -x cuda -Wno-unknown-cuda-version -std=c++17 --cuda-path=$P/cuda --cuda-gpu-arch=sm_89 -isystem $P/build/toolkeeper/cuda -isystem $P/cuda/include -I$P/inc -DONE=1 -DTWO$" \
+	"$(cat clang-tidy.calls)"
+expect "clang-tidy: a header Clang's CUDA headers include and the toolkit lacks is there, empty of code" 0 "$(code test -f build/toolkeeper/cuda/texture_fetch_functions.h)" \
+	'^0$' "$(grep -c -v '^//' build/toolkeeper/cuda/texture_fetch_functions.h)"
+out=$(beside_build)
+expect "clang-tidy: a build with nothing to link does not check it again" 0 $? '^ccache=0 own=0 clang-tidy=1$' "$out"
+: >cuda/include/texture_fetch_functions.h
+rm -rf build clang-tidy.calls
+beside_project "$toolkit" 'set_target_properties(app PROPERTIES CXX_STANDARD 20)
+toolkeeper_clang_tidy_cuda(app FILES k.cu)'
+out=$(beside_build)
+expect "clang-tidy: a toolkit that holds the header is given no stand-in; the C++ standard serves where no CUDA one is set; a target without include directories, definitions or architectures adds none" 0 $? \
+	"^--config-file=$P/tidy.yaml --quiet $P/k.cu -- -x cuda -Wno-unknown-cuda-version -std=c++20 --cuda-path=$P/cuda -isystem $P/cuda/include 1$" "$(cat clang-tidy.calls) $(code test -e build/toolkeeper)"
+touch clang-tidy.refuse
+printf 'int main(void) { return 1; }\n' >app.c
+out=$(beside_build)
+expect "clang-tidy: a finding in a CUDA source fails the build" 1 "$(($? != 0))" '^a finding of clang-tidy$' "$out"
+beside_project "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu REPORT)'
+out=$(beside_build)
+expect "clang-tidy: with REPORT it is printed and the build goes on" 0 $? '^a finding of clang-tidy$' "$out"
+rm clang-tidy.refuse
+beside_refused "clang-tidy: without the CUDA toolkit the CUDA sources are refused" \
+	'toolkeeper: toolkeeper_clang_tidy_cuda(app) needs the CUDA toolkit, which the project.s CUDA language finds: enable that language first' \
+	'' 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
+beside_refused "clang-tidy: so is a call that names no CUDA source" 'toolkeeper: toolkeeper_clang_tidy_cuda(app) takes the CUDA sources after FILES' "$toolkit" 'toolkeeper_clang_tidy_cuda(app)'
+beside_refused "clang-tidy: and one whose name is no target" 'toolkeeper: toolkeeper_clang_tidy_cuda(nosuch) names no target' "$toolkit" 'toolkeeper_clang_tidy_cuda(nosuch FILES k.cu)'
+# A build for another machine reads that machine's headers under the
+# sysroot its toolchain file names, and so must Clang.
+printf 'set(CMAKE_SYSROOT /)\n' >cross.cmake
+rm -rf build clang-tidy.calls
+beside_project "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
+out=$(beside_build -DCMAKE_TOOLCHAIN_FILE="$P/cross.cmake")
+expect "clang-tidy: under a toolchain file that names a sysroot, Clang is given it" 0 $? " --cuda-path=$P/cuda --sysroot=/ -isystem $P/cuda/include\$" "$(cat clang-tidy.calls)"
+rm cross.cmake
+# An argument of the manifest's is one element of the command CMake holds
+# as a list, which is divided at each semicolon that as many [ as ] stand
+# ahead of and no backslash stands before.
+printf '[tool.clang-tidy]\nbin = "%s/clang-tidy"\nargs = ["--header-filter=inc/[^/]*[.]h", "--line-filter=a\\\\b"]\n' "$P" >toolkeeper.toml
+rm -rf build clang-tidy.calls
+beside_project 'toolkeeper_clang_tidy()'
+out=$(beside_build)
+expect "clang-tidy: arguments of the manifest's with as many [ as ], as a pattern has, and with a backslash inside reach it whole" 0 $? \
+	'^--header-filter=inc/\[^/\]\*\[.\]h --line-filter=a\\b --extra-arg-before=' "$(cat clang-tidy.calls)"
+# A quote would end the word the fragment writes, and a dollar sign with
+# braces would be read as a variable of the project's.
+cat >toolkeeper.toml <<T
+[tool.clang-tidy]
+bin = "$P/clang-tidy"
+args = ['--checks="-*"', '--header-filter=\${CMAKE_SOURCE_DIR}\$']
+T
+rm -rf build clang-tidy.calls
+out=$(beside_build)
+expect "clang-tidy: and so do a quote and a dollar sign, which is no variable of the build's" 0 $? \
+	"^--checks=\"-\\*\" --header-filter=\\\${CMAKE_SOURCE_DIR}\\\$ --extra-arg-before=" "$(cat clang-tidy.calls)"
+for bad in '--checks=[' 'a]b[c]' 'one;two' "ends\\\\"; do
+	printf '[tool.clang-tidy]\nbin = "%s/clang-tidy"\nargs = ["%s", "next"]\n' "$P" "$bad" >toolkeeper.toml
+	"$TK" cmake >out 2>err
+	expect "clang-tidy: the argument \`$bad\`, which would join the command's words or divide one, is refused, and no fragment is written" 2 $? \
+		'^0 toolkeeper: tool .clang-tidy.: .* fragment cannot carry$' "$(wc -c <out) $(cat err)"
+done
+rm out err
+# What the catalogue places ahead of a configuration is the build's too
+# where the manifest runs the tool with a command of its own.
+printf '[tiers]\nt = ""\n[tool.clang-tidy]\nbin = "%s/clang-tidy"\nconfig = "tidy.yaml"\nrun = ["sh", "-c", "exit 0"]\ntiers = ["t"]\n' "$P" >toolkeeper.toml
+rm -rf build clang-tidy.calls
+out=$(beside_build)
+expect "clang-tidy: under a manifest that runs it with a command of its own, the build's call still begins with the manifest's config" 0 $? \
+	"^--config-file=$P/tidy.yaml --extra-arg-before=" "$(cat clang-tidy.calls)"
+# Tools a build cannot call: a ccache that is not installed, and a
+# clang-tidy at another version than the manifest wants.
+mkdir old
+stand_in old/clang-tidy "LLVM version 18.1.3" "exit 1"
+printf '[tool.ccache]\nbin = "%s/old/ccache"\n[tool.clang-tidy]\nbin = "%s/old/clang-tidy"\nversion = "21"\n' "$P" "$P" >toolkeeper.toml
+rm -rf build ccache.calls clang-tidy.calls
+beside_project "$toolkit"'
+toolkeeper_ccache()
+toolkeeper_clang_tidy()' 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
+out=$(beside_build)
+expect "ccache: one that is not installed starts no compiler, the build goes on, and the configure step says so" 0 $? '^1 ccache=0 own=0 clang-tidy=0$' \
+	"$(printf '%s\n' "$out" | grep -c "^-- toolkeeper: the compiler is not cached: ccache is not usable here: .$P/old/ccache. is not installed, or not executable\$") $(printf '%s\n' "$out" | tail -n 1)"
+expect "clang-tidy: one at another version checks nothing, and the configure step says so once for both functions" 0 0 '^1$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no source is checked beside its compile: clang-tidy is not usable here: installed 18.1.3, wanted 21$')"
+beside_refused "ccache: with REQUIRED the configure step stops there instead" "toolkeeper: ccache is REQUIRED and not usable here: .$P/old/ccache. is not installed, or not executable" 'toolkeeper_ccache(REQUIRED)'
+beside_refused "clang-tidy: and so for clang-tidy beside the compile" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' 'toolkeeper_clang_tidy(REQUIRED)'
+beside_refused "clang-tidy: and on the CUDA sources" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu REQUIRED)'
 
 # --- sanitizer builds from the CMake module ----------------------------------------
 # A C program with a signed overflow, compiled through
@@ -2145,7 +3052,9 @@ cat >CMakeLists.txt <<T
 cmake_minimum_required(VERSION 3.24)
 project(edge LANGUAGES C)
 include("$EXAMPLES/../cmake/Toolkeeper.cmake")
-toolkeeper_sanitizers()
+# A variable of the project's own, which no name of a sanitizer is read through.
+set(_undefined nosuch)
+toolkeeper_sanitizers(\${NAMED})
 add_executable(overflow overflow.c)
 T
 cat >overflow.c <<'T'
@@ -2157,17 +3066,20 @@ int main(int argc, char **argv) {
 	return big == 0;
 }
 T
-built() { # <name> <value of TOOLKEEPER_SANITIZER>: a tool that configures, builds and runs the program
+built() { # <name> <cmake options>: a tool that configures, builds and runs the program
 	cat <<T
 [tool.$1]
-run = ["sh", "-c", "cmake -S . -B build/$1 -DTOOLKEEPER_SANITIZER='$2' >/dev/null && cmake --build build/$1 && build/$1/overflow"]
+run = ["sh", "-c", "cmake -S . -B build/$1 $2 >/dev/null && cmake --build build/$1 && build/$1/overflow"]
 T
 }
 {
-	built plain ""
-	built commas "undefined,float-divide-by-zero"
-	built semicolons "float-divide-by-zero;undefined"
-	built nosuch nosuch
+	built plain "-DTOOLKEEPER_SANITIZER="
+	built commas "-DTOOLKEEPER_SANITIZER=undefined,float-divide-by-zero"
+	built semicolons "'-DTOOLKEEPER_SANITIZER=float-divide-by-zero;undefined'"
+	built nosuch "-DTOOLKEEPER_SANITIZER=nosuch"
+	built short "-DTOOLKEEPER_SANITIZER=ubsan"
+	built mixed "-DTOOLKEEPER_SANITIZER=float-divide-by-zero,ubsan"
+	built named "-DNAMED=ubsan -DTOOLKEEPER_SANITIZER=nosuch"
 } >san.toml
 out=$("$TK" run --manifest san.toml --tool plain 2>&1)
 expect "sanitizers: none named, the program with the overflow exits 0" 0 $? "^plain .* pass$" "$out"
@@ -2177,6 +3089,15 @@ for form in commas semicolons; do
 done
 out=$("$TK" run --manifest san.toml --tool nosuch 2>&1)
 expect "sanitizers: a name the compiler does not know fails the build, in the compiler's words" 1 $? "error: .*nosuch" "$out"
+out=$("$TK" run --manifest san.toml --tool short 2>&1)
+expect "sanitizers: a short name is the sanitizer so called" 1 $? "runtime error: signed integer overflow" "$out"
+out=$("$TK" run --manifest san.toml --tool mixed 2>&1)
+expect "sanitizers: and so it is between commas, after a name of the compiler's" 1 $? "runtime error: signed integer overflow" "$out"
+out=$(cmake -S . -B build/flags -DTOOLKEEPER_SANITIZER=ubsan 2>&1 && cmake --build build/flags --verbose 2>&1)
+expect "sanitizers: the compile and the link are each given the sanitizers, no recovery and frame pointers" 0 $? '^2$' \
+	"$(printf '%s\n' "$out" | grep -c -e ' -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ')"
+out=$("$TK" run --manifest san.toml --tool named 2>&1)
+expect "sanitizers: named in the call, they are the ones built with, and the cache entry is not read" 1 $? "runtime error: signed integer overflow" "$out"
 
 # --- a run's exit status, output order and batches -------------------------------
 # A run's exit status, the order of its output and its batches.
@@ -2572,7 +3493,7 @@ version = "1.9"
 T
 {
 	printf 'cmake_minimum_required(VERSION 3.24)\nproject(p LANGUAGES NONE)\n'
-	awk '/^include\(FetchContent\)$/ { on = 1 } on; /^toolkeeper_init\(\)$/ { exit }' "$README"
+	awk '/^include\(FetchContent\)$/ { on = 1 } on; on && /^toolkeeper_init\(\)$/ { exit }' "$README"
 } >CMakeLists.txt
 mkdir pbin
 printf '#!/bin/sh\necho "upx 4.2.2"\n' >pbin/upx
@@ -2640,7 +3561,7 @@ shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellchec
 hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
 gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
 T
-expect "two tools from one repository at one version add it once" 0 0 '^1$' "$(grep -c 'sources.list.d/toolkeeper-' toolkeeper.Dockerfile)"
+expect "two tools from one repository at one version add it once" 0 0 '^1$' "$(whole_script toolkeeper.Dockerfile | grep -c 'sources.list.d/toolkeeper-')"
 expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$' \
 	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(grep -o python3-venv recipe | wc -l)"
 expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"

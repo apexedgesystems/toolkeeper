@@ -35,12 +35,13 @@ contribution follows.
 
 - Rust, at the version [rust-toolchain.toml](rust-toolchain.toml) pins.
   rustup installs it on the first `cargo` command.
-- git, Bash, Python 3, GNU make, and CMake 3.24 or newer with a C compiler,
-  for the edge cases in the `build` tier, run as an ordinary user and not
-  as root. The compiler needs its UndefinedBehaviorSanitizer runtime: the
-  cases build through the sanitizer helper.
-- Docker with the compose plugin, only for the format tier and for work on
-  image generation.
+- git, Bash, Python 3, GNU make, Ninja, and CMake 3.24 or newer with a C
+  and a C++ compiler, for the edge cases in the `build` tier, run as an
+  ordinary user and not as root. The C compiler needs its
+  UndefinedBehaviorSanitizer runtime: the cases build through the sanitizer
+  helper.
+- Docker with the compose plugin, only for the format tier, the share tier
+  and work on image generation.
 
 ---
 
@@ -83,19 +84,30 @@ on its own; its last line counts the rows that passed and failed, and it
 exits 1 when any failed. A row is one call of `expect`. Most assert what
 toolkeeper does. A row whose label begins `setup:` checks the conditions
 a case rests on, such as that the system refuses a chain of links, and
-nothing toolkeeper does; it fails the run as any other row does.
+nothing toolkeeper does; it fails the run as any other row does. The tier
+starts the script a second time with `CMAKE_GENERATOR=Ninja`, so the CMake
+projects among the cases are built by each of the two generators.
+
+The `share` tier builds [examples/build_demo](examples/build_demo) the way
+a project is built: it generates that example's Dockerfile, builds the
+share from it, builds the example's own image, which copies the share, and
+there configures, builds and tests the example and checks what each tool
+its build called did. It needs docker, the network, and the image
+`toolkeeper:dev` of the first command above. A change to a CMake function,
+to a command it runs or to the share is run through it.
 
 ---
 
 ## 4. Quality Gates
 
-Every pull request runs three jobs. Each has a local command.
+Every pull request runs four jobs. Each has a local command.
 
-| CI job                             | Runs                                                              | Locally                                                                                 |
-| ---------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Clippy, tests, docs and edge cases | The `build` tier                                                  | `target/release/toolkeeper run --tier build`                                            |
-| Format and lint (tools image)      | `image --check`, then the `format` tier in image, with no network | `target/release/toolkeeper image --check`; the compose commands of section 3            |
-| Dependency advisories              | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit`, then `target/release/toolkeeper run --tier audit` |
+| CI job                                      | Runs                                                              | Locally                                                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Clippy, tests, docs and edge cases          | The `build` tier                                                  | `target/release/toolkeeper run --tier build`                                                             |
+| Format and lint (tools image)               | `image --check`, then the `format` tier in image, with no network | `target/release/toolkeeper image --check`; the compose commands of section 3                             |
+| Dependency advisories                       | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit`, then `target/release/toolkeeper run --tier audit`                  |
+| Build example (image that copies the share) | The `share` tier: the build example, built in its own image       | `docker build -f dist.Dockerfile -t toolkeeper:dev .`, then `target/release/toolkeeper run --tier share` |
 
 ---
 
@@ -118,13 +130,16 @@ using a release depends on:
 - the names of the generated files, the lock file among them, of the
   targets in the CMake and make fragments, and of the variables those
   fragments read;
-- the `toolkeeper_init()`, `toolkeeper_upx()` and `toolkeeper_sanitizers()`
-  CMake functions and the cache variables they and the fragment read or
-  set: `TOOLKEEPER_EXECUTABLE`, `TOOLKEEPER_UPX`, `TOOLKEEPER_SANITIZER` and
+- the functions of the CMake module, which the README's CMake section
+  lists, the package `find_package(Toolkeeper)` reads, and the cache
+  variables the functions and the fragment read or set:
+  `TOOLKEEPER_EXECUTABLE`, `TOOLKEEPER_SANITIZER` and
   `TOOLKEEPER_<NAME>_EXECUTABLE`;
 - the generated image's tools directory `/opt/toolkeeper`, with its
-  `apt.sh` and the four directories its path line names, which another
-  image copies, runs and names;
+  `apt.sh`, its CMake package under `lib/cmake/Toolkeeper` and the four
+  directories its path line names, which another image copies, runs and
+  names, and the generated Dockerfile's stage `build`, which holds the
+  part of that directory a build calls;
 - the generated compose file's service `toolkeeper`, its `/work` mount, and
   the variables it and the Dockerfile read: `TOOLKEEPER_IMAGE`,
   `TOOLKEEPER_UID`, `TOOLKEEPER_GID` and the build argument `TOOLKEEPER`;

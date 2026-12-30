@@ -11,6 +11,62 @@ entry that begins with **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
+  `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
+  through the manifest's ccache and run its clang-tidy beside each compile
+  and on a target's CUDA sources.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_coverage()` and `toolkeeper_coverage_report()`, CMake
+  functions that build with Clang's coverage instrumentation and define a
+  target that writes the report; `llvm-cov` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_doxygen()`, a CMake function that defines a documentation
+  target from one Doxyfile and the inputs, output and settings of the call.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper upx`, `toolkeeper doxygen` and `toolkeeper coverage`, the
+  commands those functions run, for a build without CMake.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper cmake --package <dir>`, which writes the package
+  `find_package(Toolkeeper)` reads; the image holds it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A stage `build` in the generated Dockerfile, the share: toolkeeper, its
+  CMake package, the build's tools and an `apt.sh` for them, which an image
+  that builds the project copies in place of the whole tools image.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_upx()` packs shared and module libraries, and takes
+  `CONFIGURATIONS`, `ALLOW_UNPACKED`, `REQUIRED` and an `OUTPUT` with
+  generator expressions.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_sanitizers()` takes the sanitizers as arguments, and the
+  short names `asan`, `tsan`, `ubsan`, `msan`, `lsan` and `rtsan`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper image --lock` records the SHA-256 of each release archive the
+  Dockerfile names, and the image build holds the archive to it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+### Changed
+
+- **Breaking:** `toolkeeper_upx()` packs with the manifest's UPX and no
+  other, in every build: the `TOOLKEEPER_UPX` option and the
+  `-DTOOLKEEPER_UPX_EXECUTABLE=<path>` override are gone. Name UPX in the
+  manifest, and give `CONFIGURATIONS` to pack in some builds only.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** Where the manifest's UPX is not usable `toolkeeper_upx()`
+  packs nothing and says so, where the configure step stopped. Give
+  `REQUIRED` to stop it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The image takes UPX from its release archive, not from the
+  distribution's `upx-ucl` package, and `image` refuses a `[tool.upx]`
+  without a `version`. Give the version of a UPX release, such as `5.1.0`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `toolkeeper cmake` refuses a manifest whose `args` or
+  `config` path for clang-tidy, ccache, doxygen, llvm-cov or upx would not
+  each stay one word of a CMake list: a semicolon or line break, more of
+  one square bracket than of the other, or a backslash at the end.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

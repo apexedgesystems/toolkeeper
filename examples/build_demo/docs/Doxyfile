@@ -1,0 +1,8 @@
+# The settings every set of this project's documentation shares. The build
+# lays the inputs and the output directory over them.
+PROJECT_NAME          = build_demo
+OPTIMIZE_OUTPUT_FOR_C = YES
+GENERATE_LATEX        = NO
+HAVE_DOT              = NO
+QUIET                 = YES
+WARN_AS_ERROR         = YES

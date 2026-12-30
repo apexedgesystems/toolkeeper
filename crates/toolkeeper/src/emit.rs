@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::manifest::{OnFinding, Project, Recipe, Tool};
-use crate::run::{usable, version_ok, which};
+use crate::run::{installed, version_ok, which};
 
 /* ----------------------------- Constants ----------------------------- */
 
@@ -31,6 +31,14 @@ const PREFIX: &str = "/opt/toolkeeper";
 
 /// The node image that node tools are installed with, when none is named.
 const NODE: &str = "22-bookworm-slim";
+
+/// The architectures a release archive is fetched for, under docker's names
+/// for them. An image for another has no stage to take the archive from.
+const ARCHS: [&str; 2] = ["amd64", "arm64"];
+
+/// The CMake module: the functions a project calls. The package holds this
+/// file, and a project that fetches the repository reads it there.
+const MODULE: &str = include_str!("../../../cmake/Toolkeeper.cmake");
 
 /* ----------------------------- Helpers ----------------------------- */
 
@@ -165,16 +173,22 @@ fn lines(mut items: Vec<String>) -> String {
     items.join(" \\\n      ")
 }
 
-/// The script that installs the image's distribution packages: git, what
-/// the other kinds of tool load, `[image] packages`, and each apt tool, from
-/// its own repository when it has one. The image keeps it, so an image that
-/// copies `PREFIX` installs the same packages by running it.
-fn apt_script(project: &Project) -> Result<String, String> {
-    let mut first = vec!["ca-certificates".to_owned(), "git".to_owned()];
+/// The script that installs distribution packages: each apt tool, from its
+/// own repository when it has one, and for the whole image git, what the
+/// other kinds of tool load and `[image] packages`. With `share` it is the
+/// part a build calls and nothing else. The image keeps the script, so an
+/// image that copies `PREFIX` installs the same packages by running it.
+fn apt_script(project: &Project, share: bool) -> Result<String, String> {
+    let mut first = Vec::new();
+    if !share {
+        first.extend(["ca-certificates".to_owned(), "git".to_owned()]);
+        first.extend(extra_packages(project)?);
+    }
     let (mut apt, mut repos) = (Vec::new(), Vec::new());
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
+            _ if share && t.build.is_none() => {}
             Recipe::Apt {
                 package: name,
                 repo,
@@ -194,29 +208,40 @@ fn apt_script(project: &Project) -> Result<String, String> {
     }
     repos.sort_unstable();
     repos.dedup();
-    first.extend(extra_packages(project)?);
     if repos.is_empty() {
         // Without a repository to add first, one command installs everything.
         first.append(&mut apt);
     } else {
-        first.push("curl".to_owned());
+        first.extend(["ca-certificates".to_owned(), "curl".to_owned()]);
     }
     let install = "apt-get update\n\
          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
+    let whose = if share {
+        " tools\n# a build calls."
+    } else {
+        "\n# manifest's tools."
+    };
     let mut out = format!(
         "#!/bin/sh\n\
-         # Written by toolkeeper: installs the distribution packages of the\n\
-         # manifest's tools. Run as root, in the image the tools are copied to.\n\
-         set -eu\n{install}{}\n",
-        lines(first)
+         # Written by toolkeeper: installs the distribution packages of the{whose} \
+         Run as root, in the image the tools are copied to.\n\
+         set -eu\n"
     );
+    // A share whose tools are no distribution packages installs nothing.
+    if first.is_empty() {
+        return Ok(out);
+    }
+    let _ = writeln!(out, "{install}{}", lines(first));
     if !repos.is_empty() {
         // `{codename}` in a source line is the base image's release name.
         out.push_str(". /etc/os-release\n");
         // A repository the image has already, as one that copies the tools
         // directory may, is left as it is: apt refuses a source named twice
-        // with two keys. It is known by its line without the scheme.
-        for (i, (key, source)) in repos.iter().enumerate() {
+        // with two keys. It is known by its line without the scheme. Its
+        // files are named by that line, so the script of another manifest
+        // writes over none of them.
+        for (key, source) in &repos {
+            let i = format!("{:016x}", fnv1a(source));
             let source = source.replace("{codename}", "${VERSION_CODENAME}");
             let known = source.split_once("://").map_or(&*source, |(_, rest)| rest);
             let _ = write!(
@@ -234,14 +259,24 @@ fn apt_script(project: &Project) -> Result<String, String> {
     Ok(out + "rm -rf /var/lib/apt/lists/*\n")
 }
 
-/// Copied tools and toolkeeper go into one directory of the image, where a
-/// second file of a name replaces the first: each name there has one owner,
-/// and a manifest that gives one two is refused before an image is asked
-/// its digest.
+/// Copied tools, those unpacked from an archive and toolkeeper go into one
+/// directory of the image, where a second file of a name replaces the
+/// first: each name there has one owner, and a manifest that gives one two
+/// is refused before an image is asked its digest.
 fn one_owner(project: &Project) -> Result<(), String> {
     let mut owners = BTreeMap::from([("toolkeeper", "toolkeeper itself".to_owned())]);
     for t in &project.tools {
-        if let Recipe::Copy { bin, .. } = &t.recipe {
+        if let Recipe::Copy { bin, .. } | Recipe::Archive { bin, .. } = &t.recipe {
+            // The executable's name ends a path under `PREFIX`: a file
+            // name, with nothing that leaves that directory or that a
+            // Dockerfile reads as more.
+            if !crate::manifest::target_name(bin) || bin.starts_with('.') {
+                return Err(format!(
+                    "tool `{}`: the image copies it under its executable's name, which must \
+                     be a file name of letters, digits and . _ + -",
+                    t.name
+                ));
+            }
             let owner = format!("tool `{}`", t.name);
             if let Some(first) = owners.insert(bin.as_str(), owner) {
                 return Err(format!(
@@ -255,33 +290,156 @@ fn one_owner(project: &Project) -> Result<(), String> {
     Ok(())
 }
 
+/// `reference` as a Dockerfile names it: with the digest `digest` gives it,
+/// when it gives one.
+fn pinned(
+    reference: &str,
+    digest: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    Ok(match digest(reference)? {
+        Some(digest) => format!("{reference}@{digest}"),
+        None => reference.to_owned(),
+    })
+}
+
+/// What takes the tools that come as release archives out of them: the
+/// stages that hold the archives, the mounts of the step that unpacks, the
+/// lines of its script, and whether an archive is packed with xz.
+#[derive(Default)]
+struct Archives {
+    stages: String,
+    mounts: String,
+    unpacked: String,
+    xz: bool,
+}
+
+impl Archives {
+    /// Add the tool `t`, whose archive is at `url` and holds the executable
+    /// at `path`, which the image installs as `bin`. One stage holds the
+    /// archive for each architecture, and the build takes the one of the
+    /// image it makes: a checksum is of one file. tar writes the executable
+    /// out of the archive, which is mounted and so in no layer. The script
+    /// is given the architecture as its first argument.
+    fn add(
+        &mut self,
+        t: &Tool,
+        (url, path, bin): (&str, &str, &str),
+        digest: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let name = &t.name;
+        // An archive is one file of one release: there is none to take
+        // without a version, as a package or a tag can be.
+        let Some(version) = t.version.as_deref() else {
+            return Err(format!(
+                "tool `{name}`: the image takes it from a release archive, which a version \
+                 names; give the tool one"
+            ));
+        };
+        let fill =
+            |text: &str, arch: &str| text.replace("{version}", version).replace("{arch}", arch);
+        for arch in ARCHS {
+            let url = fill(url, arch);
+            let sum = digest(&url)?.map(|sum| format!("--checksum={sum} "));
+            let _ = writeln!(
+                self.stages,
+                "FROM scratch AS {arch}-{name}\nADD {}{url} /archive",
+                sum.unwrap_or_default()
+            );
+        }
+        let _ = writeln!(self.stages, "FROM ${{TARGETARCH}}-{name} AS {name}-archive");
+        let _ = write!(
+            self.mounts,
+            " --mount=type=bind,from={name}-archive,source=/archive,target=/tmp/{name} \\\n   "
+        );
+        let _ = writeln!(
+            self.unpacked,
+            "tar -xOf /tmp/{name} \"{}\" >{PREFIX}/bin/{bin}\nchmod 755 {PREFIX}/bin/{bin}",
+            fill(path, "$1")
+        );
+        let packed = Path::new(url).extension();
+        self.xz |= packed.is_some_and(|x| x.eq_ignore_ascii_case("xz"));
+        Ok(())
+    }
+
+    /// The lines of a stage that take the tools out: the script, and the
+    /// step that runs it with the archives mounted. None without a tool.
+    fn unpack(&self) -> String {
+        if self.unpacked.is_empty() {
+            return String::new();
+        }
+        // tar calls xz for an archive packed with it, and the base images
+        // do not hold it.
+        let install = if self.xz {
+            "apt-get update\n\
+             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xz-utils\n"
+        } else {
+            ""
+        };
+        format!(
+            "COPY <<'EOF' /tmp/unpack.sh\n\
+             #!/bin/sh\n\
+             # Written by toolkeeper: takes each tool that comes as a release archive\n\
+             # out of its archive, which the build mounts. $1 is the architecture the\n\
+             # image is built for.\n\
+             set -eu\n\
+             {install}\
+             mkdir -p {PREFIX}/bin\n\
+             {}EOF\n\n\
+             ARG TARGETARCH\n\
+             RUN{} sh /tmp/unpack.sh \"${{TARGETARCH}}\"\n",
+            self.unpacked, self.mounts
+        )
+    }
+}
+
+/// The stages that hold what a build calls. One on the base image `base`
+/// puts it together: the script that installs the distribution packages
+/// among it, the tools taken out of their archives, toolkeeper, and the
+/// CMake package toolkeeper writes. The stage `build` is the share, that
+/// one directory and nothing else, which an image that builds the project
+/// copies.
+///
+/// The empty line ends the script for hadolint, which reads no instruction
+/// straight after one.
+fn share_stages(project: &Project, base: &str, archives: &Archives) -> Result<String, String> {
+    Ok(format!(
+        "{}\
+         # What a build calls. The stage `build` is the share, {PREFIX} and\n\
+         # nothing else: an image that builds the project copies it and runs\n\
+         # the apt.sh there.\n\
+         FROM {base} AS build-tools\n\
+         COPY <<'EOF' {PREFIX}/apt.sh\n\
+         {}EOF\n\n\
+         {}\
+         COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
+         RUN {PREFIX}/bin/toolkeeper cmake --package {PREFIX}/lib/cmake/Toolkeeper\n\
+         FROM scratch AS build\n\
+         COPY --from=build-tools {PREFIX} {PREFIX}\n",
+        archives.stages,
+        apt_script(project, true)?,
+        archives.unpack()
+    ))
+}
+
 /// A Dockerfile that installs the manifest's tools from their catalogue
 /// recipes, all but the distribution packages under `PREFIX`, and builds
-/// toolkeeper. Each image it names is written as `pinned` returns it.
+/// toolkeeper. `digest` is asked for each image and each archive it names,
+/// and what it answers is written beside the name.
 fn dockerfile(
     project: &Project,
-    mut pinned: impl FnMut(&str) -> Result<String, String>,
+    mut digest: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
     let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
-    let mut layers = String::new();
+    let (mut layers, mut archives) = (String::new(), Archives::default());
     one_owner(project)?;
     for t in &project.tools {
         let version = t.version.as_deref();
         match &t.recipe {
             Recipe::Copy { image, path, bin } => {
-                // The executable's name ends the line's last word, a path
-                // under `PREFIX`: a file name, with nothing that leaves that
-                // directory or that a Dockerfile reads as more.
-                if !crate::manifest::target_name(bin) || bin.starts_with('.') {
-                    return Err(format!(
-                        "tool `{}`: the image copies it under its executable's name, which must \
-                         be a file name of letters, digits and . _ + -",
-                        t.name
-                    ));
-                }
-                let from = pinned(&image_ref(image, version))?;
+                let from = pinned(&image_ref(image, version), &mut digest)?;
                 let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
             }
+            Recipe::Archive { url, path, bin } => archives.add(t, (url, path, bin), &mut digest)?,
             Recipe::Pip(name) => {
                 pip.push(package(name, version));
                 pip.extend(t.with.iter().cloned());
@@ -304,7 +462,7 @@ fn dockerfile(
     }
     let mut out = format!(
         "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n{}",
-        source_stage(project, &pinned(BUILDER)?)?
+        source_stage(project, &pinned(BUILDER, &mut digest)?)?
     );
     if !pip.is_empty() {
         // Ahead of the copied tools, so a new version of one of those
@@ -325,7 +483,7 @@ fn dockerfile(
              RUN npm install --global --prefix {PREFIX}/node \\\n      \
                    {} \\\n \
               && cp /usr/local/bin/node {PREFIX}/node/bin/\n",
-            pinned(&node)?,
+            pinned(&node, &mut digest)?,
             lines(npm)
         );
         let _ = writeln!(layers, "COPY --from=node {PREFIX}/node {PREFIX}/node");
@@ -337,7 +495,10 @@ fn dockerfile(
             "FROM {} AS rust\n\
              RUN rustup component add {} \\\n \
               && mv \"$(rustc --print sysroot)\" /opt/rust\n",
-            pinned(&format!("rust:{}slim", tag.unwrap_or_default()))?,
+            pinned(
+                &format!("rust:{}slim", tag.unwrap_or_default()),
+                &mut digest
+            )?,
             lines(rust)
         );
         // The toolchain alone, with no rustup: called directly its tools
@@ -346,29 +507,38 @@ fn dockerfile(
         // of whoever runs it.
         let _ = writeln!(layers, "COPY --from=rust /opt/rust {PREFIX}/rust");
     }
-    // The empty line ends the script for hadolint, which reads no
-    // instruction straight after one. The path is the same whatever the
-    // manifest holds. The toolchain is ahead of the base image's entries:
-    // toolkeeper looks cargo and rustfmt up by those names only, so the ones
-    // it runs, and the rustc beside them that gives the version, are these
-    // and not any the base image holds. The Python environment and node are
-    // behind them, so the base image's python3, pip and node stay its own.
-    // The image runs as an ordinary user by number, which needs no account
-    // on any base; the compose service names the caller's in its place.
+    let base = pinned(
+        project.image.base.as_deref().unwrap_or("ubuntu:24.04"),
+        &mut digest,
+    )?;
+    out.push_str(&share_stages(project, &base, &archives)?);
+    // What a build calls comes first, in the stages above, and the whole
+    // image takes its executables and the package from the share last, so
+    // a new toolkeeper leaves every layer of tools in the build cache.
+    //
+    // The path is the same whatever the manifest holds. The toolchain is
+    // ahead of the base image's entries: toolkeeper looks cargo and rustfmt
+    // up by those names only, so the ones it runs, and the rustc beside
+    // them that gives the version, are these and not any the base image
+    // holds. The Python environment and node are behind them, so the base
+    // image's python3, pip and node stay its own. The image runs as an
+    // ordinary user by number, which needs no account on any base; the
+    // compose service names the caller's in its place.
     let _ = write!(
         out,
-        "FROM {}\n\
+        "# Every tool of the manifest.\n\
+         FROM {base}\n\
          COPY <<'EOF' {PREFIX}/apt.sh\n\
          {}EOF\n\n\
          RUN sh {PREFIX}/apt.sh \\\n \
           && git config --system --add safe.directory '*'\n\
          {layers}\
-         COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
+         COPY --from=build {PREFIX}/bin {PREFIX}/bin\n\
+         COPY --from=build {PREFIX}/lib {PREFIX}/lib\n\
          ENV PATH=\"{PREFIX}/bin:{PREFIX}/rust/bin:${{PATH}}:\
          {PREFIX}/python/bin:{PREFIX}/node/bin\"\n\
          USER 1000:1000\n",
-        pinned(project.image.base.as_deref().unwrap_or("ubuntu:24.04"))?,
-        apt_script(project)?
+        apt_script(project, false)?
     );
     Ok(out)
 }
@@ -416,31 +586,68 @@ fn fits(path: &Path) -> Result<(), String> {
     )
 }
 
-/// The lines of a CMake fragment for one provided tool, which has no
-/// target. Its path goes into a cache variable, which every directory and
-/// function of the build reads, when the tool is one a run would call
-/// usable: installed, at the wanted version. Otherwise the configure step
-/// says so and names the target that says why.
+/// `text` as one quoted argument of a CMake command, which is then one
+/// element of a list. A list is divided at each semicolon that as many `[`
+/// as `]` stand ahead of and no backslash stands before. So a semicolon in
+/// an element would make it two, and an element with more of one bracket
+/// than of the other, or with a backslash at its end, would take in those
+/// after it. A pattern such as `[^/]*` has as many of each.
+fn cmake_word(text: &str) -> Result<String, String> {
+    let one = !text.contains([';', '\n', '\r'])
+        && !text.ends_with('\\')
+        && text.matches('[').count() == text.matches(']').count();
+    if !one {
+        return Err(format!(
+            "{text:?} holds a semicolon or line break, more of one square bracket than of the \
+             other, or a backslash at its end, which a CMake fragment cannot carry"
+        ));
+    }
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$");
+    Ok(format!("\"{escaped}\""))
+}
+
+/// The lines of a CMake fragment for one tool a build calls, when the tool
+/// is installed, at the wanted version when one is wanted: its path in a
+/// cache variable, which is the project's to read, and its command in a
+/// global property, which is what the module's functions call. The command
+/// is the path, what the catalogue places ahead of a `config`, and the
+/// manifest's `args`; a `config` is a property of its own as well. Otherwise
+/// the property says why the tool is not usable, and the configure step says
+/// so too.
 ///
-/// An ordinary variable of the same name hides a cache entry from the
-/// scope that set it and from every scope below, and nothing written here
-/// can remove it from a caller's scope. With the cache entry taken away
-/// first, the name is defined only where such a variable is, under every
-/// policy setting, so one that would hide what the manifest chose stops
-/// the configure step.
-fn provided_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
-    let var = format!(
-        "TOOLKEEPER_{}_EXECUTABLE",
-        t.name.to_uppercase().replace('-', "_")
-    );
+/// An ordinary variable of the cache variable's name hides the entry from
+/// the scope that set it and from every scope below, and nothing written
+/// here can remove it from a caller's scope. With the cache entry taken
+/// away first, the name is defined only where such a variable is, under
+/// every policy setting, so one that would hide what the manifest chose
+/// stops the configure step. A property has one value for the whole build
+/// and is set anew by each configure step, so the functions read that.
+fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
+    let key = format!("TOOLKEEPER_{}", t.name.to_uppercase().replace('-', "_"));
+    let var = format!("{key}_EXECUTABLE");
     let hidden = format!(
         "toolkeeper: {var} is set as an ordinary variable, ${{{var}}}, which hides the cache entry"
     );
     let mut out = String::new();
-    let _ = match usable(t, root, None) {
+    let _ = match installed(t, root) {
         Ok(path) => {
             fits(&path)?;
             let path = path.display();
+            let word = |text: &str| cmake_word(text).map_err(|e| format!("tool `{}`: {e}", t.name));
+            let mut command = String::new();
+            for arg in t.build_args(root) {
+                let _ = write!(command, " {}", word(&arg)?);
+            }
+            // The manifest's `config` is a file the tool reads: a target
+            // that is made again when its inputs are newer counts it.
+            let mut config = String::new();
+            if let Some(file) = &t.config {
+                let file = word(&root.join(file).to_string_lossy())?;
+                config = format!("\nset_property(GLOBAL PROPERTY {key}_CONFIG {file})");
+            }
             writeln!(
                 out,
                 "unset({var} CACHE)\n\
@@ -448,20 +655,28 @@ fn provided_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String>
                    message(FATAL_ERROR \"{hidden} of the {} the manifest names, {path}: \
                    remove that set()\")\n\
                  endif()\n\
-                 set({var} \"{path}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)",
+                 set({var} \"{path}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)\n\
+                 set_property(GLOBAL PROPERTY {key}_COMMAND \"{path}\"{command}){config}",
                 t.name
             )
         }
-        Err(_) => writeln!(
-            out,
-            "unset({var} CACHE)\n\
-             if(DEFINED {var})\n  \
-               message(FATAL_ERROR \"{hidden}, and the manifest's {} is not usable here: \
-               remove that set(); {prefix}doctor says why\")\n\
-             endif()\n\
-             message(STATUS \"toolkeeper: {} is not usable here; {prefix}doctor says why\")",
-            t.name, t.name
-        ),
+        Err(why) => {
+            // The reason holds the names the manifest gave, written here
+            // as text a message shows.
+            let plain = |c: char| !";[]\"\\$".contains(c) && !c.is_control();
+            let why: String = why.chars().filter(|c| plain(*c)).collect();
+            writeln!(
+                out,
+                "unset({var} CACHE)\n\
+                 if(DEFINED {var})\n  \
+                   message(FATAL_ERROR \"{hidden}, and the manifest's {} is not usable here: \
+                   remove that set(); {prefix}doctor says why\")\n\
+                 endif()\n\
+                 set_property(GLOBAL PROPERTY {key}_UNUSABLE \"{why}\")\n\
+                 message(STATUS \"toolkeeper: {} is not usable here: {why}\")",
+                t.name, t.name
+            )
+        }
     };
     Ok(out)
 }
@@ -545,9 +760,9 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
     (out, healthy)
 }
 
-/// A CMake fragment that defines one target per tool and per tier, each
-/// calling back into this executable, and hands the build the path of each
-/// provided tool. The consumer includes it.
+/// A CMake fragment that defines one target per tool that has a check and
+/// per tier, each calling back into this executable, and hands the build
+/// the path of each tool it calls. The consumer includes it.
 ///
 /// The paths go into the fragment as quoted arguments and into a comment
 /// line, which cannot carry every character.
@@ -561,15 +776,18 @@ pub fn cmake(
     for path in [exe, manifest, root] {
         fits(path)?;
     }
-    let (provided, tools): (Vec<&Tool>, Vec<&Tool>) =
-        project.tools.iter().partition(|t| t.check.is_none());
-    let tools: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let checks = project.tools.iter().filter(|t| t.check.is_some());
+    let tools: Vec<&str> = checks.map(|t| t.name.as_str()).collect();
     let tiers: Vec<&str> = project.tiers.keys().map(String::as_str).collect();
+    // The module's functions call toolkeeper as the targets do: its path
+    // and the options that name the project are theirs to read.
     let mut out = format!(
         "# Generated by toolkeeper from {m}. Do not edit.\n\
          set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS \"{m}\")\n\
          set(_tk \"{e}\")\n\
-         set(_tk_opts --manifest \"{m}\" --root \"{r}\" --build-dir \"${{CMAKE_BINARY_DIR}}\")\n",
+         set(_tk_opts --manifest \"{m}\" --root \"{r}\" --build-dir \"${{CMAKE_BINARY_DIR}}\")\n\
+         set_property(GLOBAL PROPERTY TOOLKEEPER_COMMAND \"{e}\")\n\
+         set_property(GLOBAL PROPERTY TOOLKEEPER_OPTIONS --manifest \"{m}\" --root \"{r}\")\n",
         m = manifest.display(),
         e = exe.display(),
         r = root.display()
@@ -602,8 +820,8 @@ pub fn cmake(
     // its variables out again. A project whose policies predate CMake 3.21
     // is left the loop variable too.
     out.push_str("unset(_t)\nunset(_tk)\nunset(_tk_opts)\n");
-    for t in provided {
-        out.push_str(&provided_entry(t, root, prefix)?);
+    for t in project.tools.iter().filter(|t| t.build.is_some()) {
+        out.push_str(&build_entry(t, root, prefix)?);
     }
     let needy: Vec<&str> = project
         .tools
@@ -622,6 +840,42 @@ pub fn cmake(
         );
     }
     Ok(out)
+}
+
+/// The files of the CMake package that `find_package(Toolkeeper)` reads, as
+/// name and content: the module, the configuration file that includes it and
+/// names `exe` as the executable its targets call, and the version that
+/// configuration answers for, which is any at or below this one.
+pub fn cmake_package(exe: &Path) -> Result<[(&'static str, String); 3], String> {
+    fits(exe)?;
+    let config = format!(
+        "# Written by toolkeeper {VERSION}. Do not edit.\n\
+         # The executable that wrote this package is the one its targets call,\n\
+         # unless the build names another.\n\
+         if(\"$CACHE{{TOOLKEEPER_EXECUTABLE}}\" STREQUAL \"\")\n  \
+           set(TOOLKEEPER_EXECUTABLE \"{}\" CACHE FILEPATH\n      \
+               \"The toolkeeper executable the targets call\" FORCE)\n\
+         endif()\n\
+         include(\"${{CMAKE_CURRENT_LIST_DIR}}/Toolkeeper.cmake\")\n",
+        exe.display()
+    );
+    let version = format!(
+        "# Written by toolkeeper {VERSION}. Do not edit.\n\
+         set(PACKAGE_VERSION \"{VERSION}\")\n\
+         if(PACKAGE_FIND_VERSION VERSION_GREATER PACKAGE_VERSION)\n  \
+           set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
+         else()\n  \
+           set(PACKAGE_VERSION_COMPATIBLE TRUE)\n  \
+           if(PACKAGE_FIND_VERSION VERSION_EQUAL PACKAGE_VERSION)\n    \
+             set(PACKAGE_VERSION_EXACT TRUE)\n  \
+           endif()\n\
+         endif()\n"
+    );
+    Ok([
+        ("ToolkeeperConfig.cmake", config),
+        ("ToolkeeperConfigVersion.cmake", version),
+        ("Toolkeeper.cmake", MODULE.to_owned()),
+    ])
 }
 
 /// A make fragment that defines one target per tool and per tier. It names
@@ -695,11 +949,12 @@ pub fn image_dir(project: &Project) -> Result<&Path, String> {
     Ok(dir)
 }
 
-/// The generated image files, as name and content. `pinned` is given each image
-/// the Dockerfile names and returns the reference written there.
+/// The generated image files, as name and content. `digest` is given each
+/// image and each archive the Dockerfile names, and returns the digest
+/// written beside it there, or none to have the name alone.
 pub fn image(
     project: &Project,
-    pinned: impl FnMut(&str) -> Result<String, String>,
+    digest: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<[(&'static str, String); 2], String> {
     // Each is part of an image reference, written as it is into a line of
     // the Dockerfile or of the compose file: letters, digits and the marks
@@ -724,7 +979,7 @@ pub fn image(
         0 => ".".to_owned(),
         depth => vec![".."; depth].join("/"),
     };
-    let dockerfile = dockerfile(project, pinned)?;
+    let dockerfile = dockerfile(project, digest)?;
     let compose = compose(project, &dockerfile, &mount);
     Ok([(DOCKERFILE, dockerfile), (COMPOSE, compose)])
 }

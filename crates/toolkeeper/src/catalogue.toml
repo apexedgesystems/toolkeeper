@@ -3,12 +3,16 @@
 #
 # bin           the executable, when it is not the entry's name.
 # version_args  arguments that print the version; `--version` when omitted.
+#               Empty where the executable prints none: the installed
+#               version is then read from the metadata of the Python package
+#               the tool came in.
 # check / fix   arguments after the binary. `{files}` expands to the matched
 #               files, `{root}`, `{build_dir}` and `{config}` to the values in
 #               use.
 #               Without `check` the tool is provided to the build and not
-#               run: the image installs it, `doctor` reports it and the
-#               CMake fragment names its path.
+#               run: the image installs it, `doctor` reports it, the CMake
+#               fragment names its path, and a function of the CMake module
+#               or a command of toolkeeper's is what a project calls.
 #               The manifest's `args` go ahead of `{files}`, which an entry
 #               without `files` may hold to place them, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
@@ -21,8 +25,9 @@
 # serial        true: one invocation is given every file, for a tool that
 #               reads them as one program.
 # builtin       true: the check is part of toolkeeper; nothing is installed.
-# probe_pip     true: the executable reports no version, so the installed
-#               one is read from the Python package's metadata.
+# build         true: a build calls the tool as well as a run does, so the
+#               CMake fragment names its path, as it does for a tool
+#               without `check`.
 # apt / pip / npm
 #               package for the generated image. `{major}` and `{version}`
 #               expand from the manifest's version, a partial one widened
@@ -39,6 +44,11 @@
 #               executable, at `image_path`. The generated image copies it.
 #               `{version}` is the manifest's version as written; with none,
 #               the tag is `latest`.
+# archive       the address of a release archive that holds the tool as one
+#               executable, at `archive_path` in it. `{version}` is the
+#               manifest's version as written, which such a tool must have,
+#               and `{arch}` the architecture the image is built for, as
+#               docker names it: amd64, arm64.
 
 [clang-format]
 files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]
@@ -54,6 +64,7 @@ files = ["*.cc", "*.cpp", "*.cxx"]
 check = ["-p", "{build_dir}", "--quiet", "--warnings-as-errors=*", "{files}"]
 config_args = ["--config-file={config}"]
 needs = "compile-db"
+build = true
 apt   = "clang-tidy-{major}"
 apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
@@ -230,31 +241,31 @@ rustup = "clippy"
 [check-json]
 files = ["*.json"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-toml]
 files = ["*.toml", "**/Cargo.lock", "**/poetry.lock", "**/uv.lock"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-xml]
 files = ["*.xml"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-yaml]
 files = ["*.yaml", "*.yml", "**/.clang-format", "**/.clang-tidy"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-docstring-first]
 files = ["*.py"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 # --- Built in: text files only, a file with a NUL byte is left alone ------
@@ -300,11 +311,21 @@ check = ["builtin", "forbid-new-submodules"]
 # apt takes `=<version>*` as a package version that begins so, and fails
 # the image build where the base's release carries no such version.
 
+# The distributions carry UPX years behind its releases, so it is taken
+# from the release itself.
 [upx]
-apt   = "upx-ucl={given}*"
+archive      = "https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz"
+archive_path = "upx-{version}-{arch}_linux/upx"
 
 [doxygen]
 apt   = "doxygen={given}*"
 
 [ccache]
 apt   = "ccache={given}*"
+
+# The package holds llvm-profdata beside llvm-cov, and both are the
+# version of the Clang that wrote the profiles they read.
+[llvm-cov]
+apt   = "llvm-{major}"
+apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"

@@ -15,6 +15,22 @@ FROM rust:1.89-slim AS rust
 RUN rustup component add clippy \
       rustfmt \
  && mv "$(rustc --print sysroot)" /opt/rust
+# What a build calls. The stage `build` is the share, /opt/toolkeeper and
+# nothing else: an image that builds the project copies it and runs
+# the apt.sh there.
+FROM ubuntu:24.04 AS build-tools
+COPY <<'EOF' /opt/toolkeeper/apt.sh
+#!/bin/sh
+# Written by toolkeeper: installs the distribution packages of the tools
+# a build calls. Run as root, in the image the tools are copied to.
+set -eu
+EOF
+
+COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
+RUN /opt/toolkeeper/bin/toolkeeper cmake --package /opt/toolkeeper/lib/cmake/Toolkeeper
+FROM scratch AS build
+COPY --from=build-tools /opt/toolkeeper /opt/toolkeeper
+# Every tool of the manifest.
 FROM ubuntu:24.04
 COPY <<'EOF' /opt/toolkeeper/apt.sh
 #!/bin/sh
@@ -36,6 +52,7 @@ COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shel
 COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt
 COPY --from=node /opt/toolkeeper/node /opt/toolkeeper/node
 COPY --from=rust /opt/rust /opt/toolkeeper/rust
-COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
+COPY --from=build /opt/toolkeeper/bin /opt/toolkeeper/bin
+COPY --from=build /opt/toolkeeper/lib /opt/toolkeeper/lib
 ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
 USER 1000:1000

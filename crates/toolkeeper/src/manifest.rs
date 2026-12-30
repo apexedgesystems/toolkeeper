@@ -121,7 +121,7 @@ struct ToolDef {
     needs: Option<String>,
     serial: bool,
     builtin: bool,
-    probe_pip: bool,
+    build: bool,
     apt: Option<String>,
     apt_key: Option<String>,
     apt_repo: Option<String>,
@@ -130,6 +130,8 @@ struct ToolDef {
     rustup: Option<String>,
     image: Option<String>,
     image_path: Option<String>,
+    archive: Option<String>,
+    archive_path: Option<String>,
 }
 
 /// How a catalogue tool gets into the generated image.
@@ -155,10 +157,48 @@ pub enum Recipe {
         path: String,
         bin: String,
     },
+    /// One executable taken from a release archive: the archive's address,
+    /// the executable's path in it, and the name `bin` it is installed
+    /// under. `{arch}` in the first two is the architecture the image is
+    /// built for, as docker names it.
+    Archive {
+        url: String,
+        path: String,
+        bin: String,
+    },
     /// Part of toolkeeper itself.
     Builtin,
     /// The project's own command: not in the catalogue, nothing to install.
     Project,
+}
+
+impl ToolDef {
+    /// How the image installs the tool, whose executable is `bin`: the
+    /// entry's recipe, taken out of it.
+    fn recipe(&mut self, bin: &str) -> Option<Recipe> {
+        if self.builtin {
+            return Some(Recipe::Builtin);
+        }
+        let bin = || bin.to_owned();
+        let copied = self.image.take().zip(self.image_path.take());
+        let archive = self.archive.take().zip(self.archive_path.take());
+        let repo = self.apt_key.take().zip(self.apt_repo.take());
+        copied
+            .map(|(image, path)| Recipe::Copy {
+                image,
+                path,
+                bin: bin(),
+            })
+            .or(archive.map(|(url, path)| Recipe::Archive {
+                url,
+                path,
+                bin: bin(),
+            }))
+            .or(self.apt.take().map(|package| Recipe::Apt { package, repo }))
+            .or(self.pip.take().map(Recipe::Pip))
+            .or(self.npm.take().map(Recipe::Npm))
+            .or(self.rustup.take().map(Recipe::Rustup))
+    }
 }
 
 /// A tool ready to run: the manifest entry laid over its catalogue entry.
@@ -170,6 +210,9 @@ pub struct Tool {
     /// the tool: it is started, and `bin` is only asked the version.
     pub wrapper: Option<String>,
     pub version: Option<String>,
+    /// The arguments that print the version. None: the executable prints no
+    /// version, and the installed one is read from the metadata of the
+    /// Python package the tool came in.
     pub version_args: Vec<String>,
     /// The executable beside the tool that reports the version, for a tool
     /// versioned with the toolchain it belongs to.
@@ -186,15 +229,29 @@ pub struct Tool {
     pub check: Option<Vec<String>>,
     pub fix: Option<Vec<String>>,
     pub config: Option<String>,
+    /// What a build's call of the tool begins with, placeholders
+    /// unexpanded: what the catalogue places first when the manifest sets
+    /// `config`, then the manifest's `args`. `None`: no build calls the
+    /// tool. One does where the catalogue says so or gives the tool no
+    /// check, whatever the manifest runs under the name.
+    pub build: Option<Vec<String>>,
     pub needs_compile_db: bool,
     /// Run once over all its files: the tool reads them as one program.
     pub serial: bool,
-    /// The installed version comes from the Python package metadata, for a
-    /// tool whose executable does not report one.
-    pub probe_pip: bool,
     pub recipe: Recipe,
     /// Packages installed beside the tool, by the same installer.
     pub with: Vec<String>,
+}
+
+impl Tool {
+    /// What a build's call of the tool begins with, `{config}` being the
+    /// manifest's `config` under `root`. Nothing where no build calls it.
+    pub fn build_args(&self, root: &Path) -> Vec<String> {
+        let config = self.config.as_deref().map(|c| root.join(c));
+        let config = config.as_deref().map(Path::to_string_lossy);
+        let filled = |arg: &String| arg.replace("{config}", config.as_deref().unwrap_or_default());
+        self.build.iter().flatten().map(filled).collect()
+    }
 }
 
 /// The loaded project: tiers, file scope, image settings and tools.
@@ -249,6 +306,10 @@ fn resolve(
     let def = catalogue.remove(&name);
     let custom = def.is_none();
     let mut def = def.unwrap_or_default();
+    let build = (!custom && (def.build || def.check.is_none())).then(|| {
+        let lead = entry.config.iter().flat_map(|_| &def.config_args);
+        lead.chain(&entry.args).cloned().collect()
+    });
     // The manifest's own command runs as written. A catalogue entry of its
     // name says how the image installs the tool and how its version is
     // asked, and nothing of how it is run.
@@ -265,7 +326,7 @@ fn resolve(
                 env!("CARGO_PKG_VERSION")
             ));
         }
-        None => (None, def.check),
+        None => (None, def.check.take()),
     };
     // The tool's executable: what is asked the version, and the name the
     // image installs a copied tool under. The manifest's `bin` names it, and
@@ -276,6 +337,16 @@ fn resolve(
     let own = first.clone().filter(|_| custom).or(def.bin.take());
     let bin = entry.bin.clone().or(own).unwrap_or_else(|| name.clone());
     let wrapper = first.filter(|first| entry.bin.is_none() && *first != bin);
+    let recipe = match def.recipe(&bin) {
+        _ if custom => Recipe::Project,
+        Some(recipe) => recipe,
+        None => return Err(format!("catalogue `{name}` has no install recipe")),
+    };
+    if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
+        return Err(format!(
+            "tool `{name}`: `with` adds packages beside a pip or node tool only"
+        ));
+    }
     // A catalogue entry without `check` is provided to the build. No run
     // calls it, so a tier that named it would check nothing.
     if check.is_none() && !entry.tiers.is_empty() {
@@ -308,31 +379,6 @@ fn resolve(
         Some(other) => return Err(format!("tool `{name}`: unknown `needs = \"{other}\"`")),
     }
 
-    let recipe = if custom {
-        Recipe::Project
-    } else if def.builtin {
-        Recipe::Builtin
-    } else {
-        let copied = def.image.zip(def.image_path);
-        let repo = def.apt_key.zip(def.apt_repo);
-        copied
-            .map(|(image, path)| Recipe::Copy {
-                image,
-                path,
-                bin: bin.clone(),
-            })
-            .or(def.apt.map(|package| Recipe::Apt { package, repo }))
-            .or(def.pip.map(Recipe::Pip))
-            .or(def.npm.map(Recipe::Npm))
-            .or(def.rustup.map(Recipe::Rustup))
-            .ok_or_else(|| format!("catalogue `{name}` has no install recipe"))?
-    };
-    if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
-        return Err(format!(
-            "tool `{name}`: `with` adds packages beside a pip or node tool only"
-        ));
-    }
-
     // A pattern that is no glob is the manifest's error, whichever command
     // reads it.
     let globs = |patterns| globs(patterns).map_err(|e| format!("tool `{name}`: {e}"));
@@ -353,9 +399,9 @@ fn resolve(
         check,
         fix,
         config: entry.config,
+        build,
         needs_compile_db: needs.is_some(),
         serial: def.serial,
-        probe_pip: def.probe_pip,
         recipe,
         with: entry.with,
         name,
@@ -484,16 +530,91 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOGUE, Project, ToolDef};
+    use super::{CATALOGUE, Project, Recipe, ToolDef};
     use std::collections::BTreeMap;
+
+    /// Every catalogue entry as a tool of one manifest.
+    fn catalogue_project() -> (BTreeMap<String, ToolDef>, Project) {
+        let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
+        let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
+        let project = Project::parse(&tables.join("\n")).unwrap();
+        (catalogue, project)
+    }
 
     /// @test Every catalogue entry becomes a tool when a manifest names it.
     #[test]
     fn every_catalogue_entry_resolves() {
-        let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
-        let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
-        let project = Project::parse(&tables.join("\n")).unwrap();
+        let (catalogue, project) = catalogue_project();
         assert_eq!(project.tools.len(), catalogue.len());
+    }
+
+    /// @test A tool a build calls is a distribution package or comes from a
+    /// release archive: the share of the image carries those two kinds.
+    #[test]
+    fn a_build_tool_is_a_package_or_an_archive() {
+        let (_, project) = catalogue_project();
+        let build: Vec<_> = project.tools.iter().filter(|t| t.build.is_some()).collect();
+        assert!(!build.is_empty());
+        for tool in build {
+            assert!(
+                matches!(tool.recipe, Recipe::Apt { .. } | Recipe::Archive { .. }),
+                "{}",
+                tool.name
+            );
+        }
+    }
+
+    /// @test The README's catalogue table has a row for each catalogue
+    /// entry and no other. A row says a run checks, or fixes, with the tool
+    /// exactly when the catalogue gives it the command, and every tool has
+    /// something a project calls: a tool without a check names a function
+    /// of the CMake module. Each function of that module has a row in the
+    /// README that gives its call as the module's comment does.
+    #[test]
+    fn the_readme_says_what_a_project_calls_for_each_tool() {
+        let readme = include_str!("../../../README.md");
+        let module = include_str!("../../../cmake/Toolkeeper.cmake");
+        let (catalogue, _) = catalogue_project();
+        let section = readme.split("### Catalogue\n").nth(1).unwrap();
+        let section = section.split("\n### ").next().unwrap();
+        // The first table of the section: its rows begin with a tool's name.
+        let table = section.split("\n\n").find(|part| part.starts_with('|'));
+        let mut rows = BTreeMap::new();
+        for line in table.unwrap().lines().skip(2) {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            rows.insert(cells[1].trim_matches('`'), cells[2]);
+        }
+        let named: Vec<&str> = catalogue.keys().map(String::as_str).collect();
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), named);
+        for (name, def) in &catalogue {
+            let calls: Vec<&str> = rows[name.as_str()].split(", ").collect();
+            assert_eq!(calls.contains(&"check"), def.check.is_some(), "{name}");
+            assert_eq!(calls.contains(&"fix"), def.fix.is_some(), "{name}");
+            let functions: Vec<&str> = calls
+                .iter()
+                .filter_map(|call| call.trim_matches('`').strip_suffix("()"))
+                .collect();
+            assert!(def.check.is_some() || !functions.is_empty(), "{name}");
+            for function in functions {
+                assert!(
+                    module.contains(&format!("\nfunction({function}")),
+                    "{function}"
+                );
+            }
+        }
+        // The module's comments as one line, whatever their line breaks.
+        let comments = module.replace("\n#", " ");
+        let comments = comments.split_whitespace().collect::<Vec<_>>().join(" ");
+        let functions = module
+            .lines()
+            .filter_map(|l| l.strip_prefix("function(toolkeeper_"));
+        for function in functions {
+            let name = function.split([' ', ')']).next().unwrap();
+            let row = format!("| `toolkeeper_{name}(");
+            let row = readme.lines().find(|l| l.starts_with(&row));
+            let call = row.and_then(|l| l.split('`').nth(1));
+            assert!(call.is_some_and(|call| comments.contains(call)), "{name}");
+        }
     }
 
     /// @test A version is numbers between dots, and a `with` package a name.

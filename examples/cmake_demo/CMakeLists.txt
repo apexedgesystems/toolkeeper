@@ -3,7 +3,7 @@
 #
 # A program and its test with the check targets of the toolkeeper.toml beside
 # this file, the sanitizers TOOLKEEPER_SANITIZER names and the compiler cache
-# the manifest provides.
+# the manifest names.
 # ==============================================================================
 cmake_minimum_required(VERSION 3.24)
 project(toolkeeper_demo LANGUAGES CXX)
@@ -33,10 +33,9 @@ include(${CMAKE_BINARY_DIR}/toolkeeper.cmake)
 # Compiler launcher
 # ------------------------------------------------------------------------------
 
-# The fragment also names where each tool the build calls is installed.
-if(TOOLKEEPER_CCACHE_EXECUTABLE)
-  set(CMAKE_CXX_COMPILER_LAUNCHER "${TOOLKEEPER_CCACHE_EXECUTABLE}")
-endif()
+# The fragment also says where each tool the build calls is installed, and
+# the module's function starts the compiler through the manifest's ccache.
+toolkeeper_ccache()
 
 # ------------------------------------------------------------------------------
 # Program and test

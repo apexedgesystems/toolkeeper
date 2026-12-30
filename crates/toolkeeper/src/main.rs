@@ -1,5 +1,7 @@
-//! toolkeeper: one manifest for a project's check tools.
+//! toolkeeper: one manifest for a project's tools, those that check it and
+//! those its build calls.
 
+mod build;
 mod builtin;
 mod emit;
 mod git;
@@ -34,6 +36,12 @@ Commands:
   image          write a Dockerfile and a compose file for an image of the tools
   install-hooks  write the git hooks [hooks] names; each runs its tier
   remove-hooks   remove the git hooks toolkeeper wrote
+  upx            pack a linked file with the manifest's UPX; exit 1 when UPX
+                 does not pack it
+  doxygen        generate documentation with the manifest's Doxygen; exit 1
+                 when Doxygen fails
+  coverage       write a coverage report with the manifest's llvm-cov; exit 1
+                 when one of LLVM's tools fails
 
 Options:
   --help, -h          print this text, with a command or without one
@@ -53,16 +61,34 @@ Options:
   --summary <file>    run: append the results as Markdown (a CI job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - or . (default: check-)
+  --package <dir>     cmake: write the package find_package(Toolkeeper) reads into
+                      <dir> and no fragment; it reads no manifest, so it is
+                      given alone
   --check             image: write nothing; exit 1 when a file is missing or stale
   --lock              image: ask the registries, through docker, for the digest of
-                      each image the Dockerfile names, and write the lock file
+                      each image the Dockerfile names, fetch each release archive
+                      for its checksum, and write the lock file
   --image             install-hooks: the hooks run their tier in the tools image
-  -- <args>           run: arguments added to the one tool --tool selects
+  --input <path>      upx: the file to pack; doxygen: a file or directory it
+                      reads, repeatable
+  --output <path>     upx: the packed file, in place of packing the input where
+                      it is; doxygen, coverage: the directory written into
+  --allow-unpacked    upx: a file UPX does not pack is no error: it stays as it
+                      was, and --output becomes a copy of it
+  --config <file>     doxygen: the Doxyfile the inputs, the output and the
+                      settings are laid over (default: the manifest's `config`)
+  --profiles <dir>    coverage: the directory searched for .profraw files
+  --ignore <regex>    coverage: leave out the source files whose path matches
+  --mcdc              coverage: show MC/DC in the annotated sources
+  --quiet             coverage: show what llvm-cov warns of only when it fails
+  -- <args>           run: arguments added to the one tool --tool selects;
+                      upx: arguments for UPX; doxygen: settings, each KEY=value;
+                      coverage: the instrumented executables and libraries
 ";
 
 /// The commands `USAGE` lists. A first word that is none of them is refused
 /// before the manifest is looked for.
-const COMMANDS: [&str; 9] = [
+const COMMANDS: [&str; 12] = [
     "run",
     "list",
     "files",
@@ -72,6 +98,9 @@ const COMMANDS: [&str; 9] = [
     "image",
     "install-hooks",
     "remove-hooks",
+    "upx",
+    "doxygen",
+    "coverage",
 ];
 
 /* ----------------------------- Types ----------------------------- */
@@ -85,7 +114,7 @@ struct Opts {
     tier: Option<String>,
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`, `--check`,
-    /// `--lock`, `--image`.
+    /// `--lock`, `--image`, `--allow-unpacked`, `--mcdc`, `--quiet`.
     switches: Vec<String>,
     hook: Option<String>,
     extra: Vec<String>,
@@ -93,6 +122,14 @@ struct Opts {
     summary: Option<PathBuf>,
     jobs: Option<usize>,
     prefix: String,
+    /// The directory `cmake` writes the CMake package into.
+    package: Option<PathBuf>,
+    /// What a build's operation reads and writes.
+    inputs: Vec<PathBuf>,
+    output: Option<PathBuf>,
+    config: Option<PathBuf>,
+    profiles: Option<PathBuf>,
+    ignore: Option<String>,
 }
 
 impl Opts {
@@ -111,11 +148,18 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--" => &["run"],
+        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" => &["run"],
+        "--" => &["run", "upx", "doxygen", "coverage"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
+        "--package" => &["cmake"],
         "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
+        "--input" => &["upx", "doxygen"],
+        "--output" => &["upx", "doxygen", "coverage"],
+        "--allow-unpacked" => &["upx"],
+        "--config" => &["doxygen"],
+        "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
         _ => &[],
     }
 }
@@ -133,8 +177,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     if !COMMANDS.contains(&o.command.as_str()) {
         return Err(format!("unknown command `{}`", o.command));
     }
-    // Every option but `--tool` is given once. A second value would replace
-    // the first without a word, and a run asked for two tiers would check one.
+    // Every option but `--tool` and `--input` is given once. A second value
+    // would replace the first without a word, and a run asked for two tiers
+    // would check one.
     let mut given = Vec::new();
     while let Some(flag) = args.next() {
         let commands = commands_of(&flag);
@@ -145,9 +190,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             o.extra = args.collect();
             break;
         }
-        if flag != "--tool" {
+        if flag != "--tool" && flag != "--input" {
             if given.contains(&flag) {
-                return Err(format!("{flag} is given twice; only --tool may be"));
+                return Err(format!(
+                    "{flag} is given twice; only --tool and --input may be"
+                ));
             }
             given.push(flag.clone());
         }
@@ -161,12 +208,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--tier" => o.tier = Some(value()?),
             "--tool" => o.tools.push(value()?),
             "--prefix" => o.prefix = value()?,
+            "--package" => o.package = Some(value()?.into()),
             "--jobs" => {
                 let n: usize = value()?.parse().map_err(|_| "--jobs needs a number")?;
                 o.jobs = Some(n.max(1));
             }
             "--hook" => o.hook = Some(value()?),
-            "--fix" | "--staged" | "--check" | "--lock" | "--image" => o.switches.push(flag),
+            "--input" => o.inputs.push(value()?.into()),
+            "--output" => o.output = Some(value()?.into()),
+            "--config" => o.config = Some(value()?.into()),
+            "--profiles" => o.profiles = Some(value()?.into()),
+            "--ignore" => o.ignore = Some(value()?),
+            "--fix" | "--staged" | "--check" | "--lock" | "--image" | "--allow-unpacked"
+            | "--mcdc" | "--quiet" => o.switches.push(flag),
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -177,6 +231,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     }
     if o.on("--check") && o.on("--lock") {
         return Err("--check writes nothing and --lock a file; give one".to_owned());
+    }
+    // The package is the same for every project: an option beside it would
+    // name a manifest, a root or a prefix that nothing reads.
+    if o.package.is_some() && given.len() > 1 {
+        return Err("--package reads no manifest and writes no fragment; give it alone".to_owned());
     }
     // The prefix begins every target's name, so it is held to what a name
     // may be, and to a first character the build tools do not read as an
@@ -252,14 +311,43 @@ fn registry_digest(reference: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The SHA-256 of the archive at `url` now, as a digest. curl fetches it
+/// and sha256sum reads it as it arrives, so nothing is kept.
+fn archive_digest(url: &str) -> Result<String, String> {
+    use std::process::Stdio;
+    let failed = |why: &dyn std::fmt::Display| format!("could not fetch `{url}`: {why}");
+    let mut curl = Command::new("curl")
+        .args(["-fsSL", "--retry", "5", "--", url])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(&format_args!("curl: {e}")))?;
+    let sum = Command::new("sha256sum")
+        .stdin(curl.stdout.take().expect("the output was piped"))
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| failed(&format_args!("sha256sum: {e}")));
+    // An archive that did not arrive whole has a checksum all the same.
+    let fetched = curl.wait().map_err(|e| failed(&e))?;
+    let sum = sum?;
+    if !fetched.success() || !sum.status.success() {
+        return Err(failed(&"curl or sha256sum failed"));
+    }
+    let hex = String::from_utf8_lossy(&sum.stdout);
+    Ok(format!(
+        "sha256:{}",
+        hex.split(' ').next().unwrap_or_default()
+    ))
+}
+
 /// The image files for `project`. The lock file, named as the manifest with
-/// the extension `lock`, gives each image the Dockerfile names its digest,
-/// and the reference is written with it; without a lock file the references
-/// are written as they are. With `renew` the digests are asked of the
-/// registries and the lock file is written.
+/// the extension `lock`, gives each image and each archive the Dockerfile
+/// names its digest, which is written beside it; without a lock file the
+/// names are written alone. With `renew` the digests are asked of the
+/// registries, the archives are fetched, and the lock file is written.
 ///
-/// A lock file that does not hold exactly the Dockerfile's images is an
-/// error: a reference left as a tag would build from bytes nobody recorded.
+/// A lock file that does not hold exactly what the Dockerfile names is an
+/// error: a name left without a digest would build from bytes nobody
+/// recorded.
 fn image_files(
     project: &Project,
     manifest: &Path,
@@ -280,7 +368,7 @@ fn image_files(
     let files = emit::image(project, |reference| {
         // A reference the manifest gives a digest is pinned there.
         if reference.contains('@') || !(renew || old.is_some()) {
-            return Ok(reference.to_owned());
+            return Ok(None);
         }
         if !new.contains_key(reference) {
             let digest = match &old {
@@ -289,6 +377,7 @@ fn image_files(
                         "no digest for `{reference}`; run `toolkeeper image --lock`"
                     ))
                 })?,
+                None if reference.starts_with("https://") => archive_digest(reference)?,
                 None => registry_digest(reference)?,
             };
             // The digest becomes part of a Dockerfile line and of the lock.
@@ -298,7 +387,7 @@ fn image_files(
             }
             new.insert(reference.to_owned(), digest);
         }
-        Ok(format!("{reference}@{}", new[reference]))
+        Ok(Some(new[reference].clone()))
     })?;
     if renew {
         let mut text = "# Written by `toolkeeper image --lock`. Do not edit.\n".to_owned();
@@ -494,10 +583,49 @@ fn run_tools(
     ran.and(written).map(|()| report.code)
 }
 
+/// One of the commands a build calls, `upx`, `doxygen` or `coverage`, with
+/// what the command line gave it.
+fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
+    match o.command.as_str() {
+        "upx" => {
+            let [input] = o.inputs.as_slice() else {
+                return Err("upx packs one file: give one --input".to_owned());
+            };
+            let allow = o.on("--allow-unpacked");
+            build::upx(project, root, input, o.output.as_deref(), allow, &o.extra)
+        }
+        "doxygen" => {
+            let output = o.output.as_deref().ok_or("doxygen needs --output")?;
+            let config = o.config.as_deref();
+            build::doxygen(project, root, config, &o.inputs, output, &o.extra)
+        }
+        _ => {
+            let (Some(profiles), Some(output)) = (&o.profiles, &o.output) else {
+                return Err("coverage needs --profiles and --output".to_owned());
+            };
+            let how = build::Cover {
+                ignore: o.ignore.as_deref(),
+                mcdc: o.on("--mcdc"),
+                quiet: o.on("--quiet"),
+            };
+            build::coverage(project, root, profiles, output, &how, &o.extra)
+        }
+    }
+}
+
 /// Paths on the command line are taken from the directory toolkeeper is
 /// started in, once, here; the commands then use them as given. Paths in the
 /// manifest are taken from the project root.
 fn dispatch(mut o: Opts) -> Result<u8, String> {
+    if let Some(dir) = &o.package {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        for (name, text) in emit::cmake_package(&exe)? {
+            let path = dir.join(name);
+            write_file(&path, &text, false)?;
+            show(&format!("wrote {}\n", path.display()));
+        }
+        return Ok(0);
+    }
     let canonical = |p: &PathBuf| {
         p.canonicalize()
             .map_err(|e| format!("{}: {e}", p.display()))
@@ -569,6 +697,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             hook::install(&project, &manifest, &root, o.on("--image"))?,
             0,
         ),
+        "upx" | "doxygen" | "coverage" => return build_command(&o, &project, &root),
         "remove-hooks" => (hook::remove(&root)?, 0),
         other => return Err(format!("unknown command `{other}`")),
     };
@@ -617,4 +746,52 @@ fn main() -> ExitCode {
         }
         None => code,
     })
+}
+
+/* ----------------------------- Tests ----------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::{USAGE, commands_of};
+
+    /// @test The README's two tables of options hold the options the usage
+    /// text lists and no other, and name for each the commands that take
+    /// it: `run` alone for an option of its table. The synopsis of each
+    /// other command shows the option.
+    #[test]
+    fn the_readme_names_the_commands_of_each_option() {
+        let readme = include_str!("../../../README.md");
+        let first_word = |text: &'static str| text.split([' ', ',', '`']).next().unwrap();
+        let mut listed = Vec::new();
+        for row in readme.lines().filter(|l| l.starts_with("| `--")) {
+            let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+            let option = first_word(cells[1].trim_start_matches('`'));
+            let commands: Vec<&str> = match cells.as_slice() {
+                [_, _, _, _] => vec!["run"],
+                [_, _, every, _, _] if every.starts_with("every command") => Vec::new(),
+                [_, _, named, _, _] => named.split(", ").map(|c| c.trim_matches('`')).collect(),
+                _ => panic!("{row}"),
+            };
+            assert_eq!(commands_of(option), commands, "{option}");
+            for command in commands.iter().filter(|c| **c != "run") {
+                let synopsis = format!("| `toolkeeper {command} ");
+                let shown = [format!("{option} "), format!("{option}]")];
+                let mut rows = readme.lines().filter(|l| l.contains(&synopsis));
+                assert!(
+                    rows.any(|row| shown.iter().any(|form| row.contains(form))),
+                    "{command} {option}"
+                );
+            }
+            listed.push(option);
+        }
+        let mut usage: Vec<&str> = USAGE
+            .lines()
+            .filter_map(|l| l.strip_prefix("  --"))
+            .map(|l| &l[..first_word(l).len()])
+            .collect();
+        usage.sort_unstable();
+        listed.sort_unstable();
+        let listed: Vec<&str> = listed.iter().map(|o| &o[2..]).collect();
+        assert_eq!(listed, usage);
+    }
 }
