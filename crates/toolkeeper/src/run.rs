@@ -74,6 +74,8 @@ pub struct Ctx {
     /// Keep what tools without a file list print, for a report. They still
     /// print as they go.
     pub capture: bool,
+    /// Show what a tool that is given files prints when it passes as well.
+    pub verbose: bool,
     pub jobs: usize,
 }
 
@@ -87,6 +89,13 @@ pub enum Outcome {
     Unusable(String),
     /// Nothing for the tool to do, such as no matching file.
     Skipped(&'static str),
+}
+
+/// One entry of a compile database, as far as it is read here.
+#[derive(serde::Deserialize)]
+struct Compiled {
+    directory: PathBuf,
+    file: PathBuf,
 }
 
 /// Bounds how many tool processes run at once, across every tool.
@@ -343,12 +352,12 @@ fn run_batches(
                         .stdin(Stdio::null()),
                 )
             });
-            // A passing batch's output is dropped here: only a failing
-            // one is shown.
+            // A passing batch's output is dropped here unless the run
+            // asked for it: only a failing one is shown.
             let cell = out
                 .map_err(|e| format!("{}: {e}", bin.display()))
                 .and_then(|o| {
-                    if o.status.success() {
+                    if o.status.success() && !ctx.verbose {
                         return Ok((Outcome::Pass, Vec::new()));
                     }
                     let mut said = o.stdout;
@@ -476,6 +485,20 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
         Ok(bin) => bin,
         Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
     };
+    // A tool that reads the compile database is given the files it holds.
+    let matched = match ctx.build_dir.as_deref() {
+        Some(dir) if tool.needs_compile_db && batched(tool, ctx.fix) => {
+            match compiled(&ctx.root, dir, matched) {
+                Ok(held) if held.is_empty() => {
+                    let why = "the compile database holds none of its files";
+                    return done(Outcome::Skipped(why), 0, Vec::new());
+                }
+                Ok(held) => held,
+                Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
+            }
+        }
+        _ => matched,
+    };
     // With no build directory `{build_dir}` would expand to nothing, and
     // `{build_dir}/x` to `/x`.
     if ctx.build_dir.is_none() && template.iter().any(|a| a.contains("{build_dir}")) {
@@ -542,6 +565,31 @@ fn scope(
 fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
     let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
     scope.iter().filter(given).cloned().collect()
+}
+
+/// Of `files`, those the compile database in `build_dir` holds. For any
+/// other a tool that reads the database makes up a command from a
+/// neighbour's, and reports on a compile the build does not make. An entry
+/// is taken as the system resolves it, since a build may have been
+/// configured through a link; `root` and the files under it already are.
+/// An error when the database cannot be read, or holds no file of this
+/// project: it is then another tree's, and leaving every file out would
+/// read as a pass.
+fn compiled(root: &Path, build_dir: &Path, files: Vec<String>) -> Result<Vec<String>, String> {
+    let db = build_dir.join("compile_commands.json");
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", db.display());
+    let text = std::fs::read(&db).map_err(|e| failed(&e))?;
+    let entries: Vec<Compiled> = serde_json::from_slice(&text).map_err(|e| failed(&e))?;
+    let held: HashSet<PathBuf> = entries
+        .iter()
+        .filter_map(|e| e.directory.join(&e.file).canonicalize().ok())
+        .filter(|path| path.starts_with(root))
+        .collect();
+    if held.is_empty() {
+        return Err(format!("{} holds no file of this project", db.display()));
+    }
+    let given = |f: &String| held.contains(&root.join(f));
+    Ok(files.into_iter().filter(given).collect())
 }
 
 /// Whether `tool` is given its files, in batches, when it checks or when it
@@ -938,6 +986,7 @@ mod tests {
             staged: Some(names),
             extra: Vec::new(),
             capture: false,
+            verbose: false,
             jobs: 4,
         };
         let tools: Vec<_> = project.tools.iter().collect();

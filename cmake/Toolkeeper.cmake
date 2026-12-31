@@ -568,9 +568,9 @@ endfunction()
 #
 # With DEPENDS the documentation is generated again when one of them, or the
 # Doxyfile, the manifest's as much as DOXYFILE, is newer than the last run,
-# and a target among them is built first; another target of this function
-# counts by its own last run. Without DEPENDS it is generated each time
-# <name> is built.
+# and a target among them is built first; another target of this function,
+# made before this call or after it, counts by its own last run. Without
+# DEPENDS it is generated each time <name> is built.
 function(toolkeeper_doxygen _name)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "REQUIRED" "DOXYFILE;OUTPUT" "INPUT;SET;DEPENDS")
   _toolkeeper_arguments(
@@ -607,17 +607,17 @@ function(toolkeeper_doxygen _name)
       COMMENT "toolkeeper: doxygen ${_name}" VERBATIM)
   else()
     # A custom target among them orders the build and no more, so one this
-    # function made is also named by the file its last run touched.
+    # function made is also named by the file its last run touched. That is
+    # read when the build is generated: the other may be declared after this
+    # one. A path is no target's name and is left as it is.
     foreach(_item IN LISTS _arg_DEPENDS)
       list(APPEND _newer "${_item}")
-      if(TARGET "${_item}")
-        get_target_property(_stamp "${_item}" TOOLKEEPER_DOXYGEN_STAMP)
-        if(_stamp)
-          list(APPEND _newer "${_stamp}")
-        endif()
+      if("${_item}" MATCHES "^[A-Za-z0-9_.+-]+$")
+        list(APPEND _newer "$<$<TARGET_EXISTS:${_item}>:$<TARGET_PROPERTY:${_item},TOOLKEEPER_DOXYGEN_STAMP>>")
       endif()
     endforeach()
-    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_name}.stamp")
+    # Kept with the build's own files, so the binary directory gains none.
+    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${_name}.stamp")
     add_custom_command(
       OUTPUT "${_stamp}"
       COMMAND ${_command}

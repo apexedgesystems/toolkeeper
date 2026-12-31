@@ -57,6 +57,8 @@ Options:
                       pre-commit implies --staged
   --jobs <n>          run: tool processes at once, version queries included
                       (default: all cores)
+  --verbose           run: print what a tool given files prints when it passes
+                      too, not only when it fails
   --report <file>     run: write the results as JSON
   --summary <file>    run: append the results as Markdown (a CI job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
@@ -113,8 +115,9 @@ struct Opts {
     build_dir: Option<PathBuf>,
     tier: Option<String>,
     tools: Vec<String>,
-    /// The options given that take no value: `--fix`, `--staged`, `--check`,
-    /// `--lock`, `--image`, `--allow-unpacked`, `--mcdc`, `--quiet`.
+    /// The options given that take no value: `--fix`, `--staged`,
+    /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
+    /// `--mcdc`, `--quiet`.
     switches: Vec<String>,
     hook: Option<String>,
     extra: Vec<String>,
@@ -148,7 +151,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" => &["run"],
+        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--verbose" => &["run"],
         "--" => &["run", "upx", "doxygen", "coverage"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
@@ -219,8 +222,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--config" => o.config = Some(value()?.into()),
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
-            "--fix" | "--staged" | "--check" | "--lock" | "--image" | "--allow-unpacked"
-            | "--mcdc" | "--quiet" => o.switches.push(flag),
+            "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
+            | "--allow-unpacked" | "--mcdc" | "--quiet" => o.switches.push(flag),
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -519,6 +522,7 @@ fn run_tools(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let mut ctx = run::Ctx {
         root,
+        verbose: o.on("--verbose"),
         build_dir: o.build_dir,
         fix,
         staged: None,

@@ -16,6 +16,7 @@ repository   = "https://github.com/apexedgesystems/toolkeeper"
 globset = { version = "0.4", default-features = false }
 rustix  = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 serde   = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 toml    = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace.lints.rust]

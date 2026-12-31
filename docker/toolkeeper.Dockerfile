@@ -15,33 +15,64 @@ FROM rust:1.89-slim AS rust
 RUN rustup component add clippy \
       rustfmt \
  && mv "$(rustc --print sysroot)" /opt/rust
-# What a build calls. The stage `build` is the share, /opt/toolkeeper and
-# nothing else: an image that builds the project copies it and runs
-# the apt.sh there.
+# What needs the project's build: the tools a build calls and the checks
+# that read its compile database. The stage `build` is the share,
+# /opt/toolkeeper and nothing else: an image that builds the project
+# copies it and runs the apt.sh there.
 FROM ubuntu:24.04 AS build-tools
 COPY <<'EOF' /opt/toolkeeper/apt.sh
 #!/bin/sh
 # Written by toolkeeper: installs the distribution packages of the tools
-# a build calls. Run as root, in the image the tools are copied to.
+# that need the project's build, or of those among them its arguments
+# name. Run as root, in the image the tools are copied to.
 set -eu
+packages=
+repos=
+if [ $# -eq 0 ]; then
+  packages=""
+  set --
+fi
+for tool in "$@"; do
+  case $tool in
+  *)
+    echo "apt.sh: $tool is not a tool this script installs" >&2
+    exit 2
+    ;;
+  esac
+done
 EOF
 
 COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
 RUN /opt/toolkeeper/bin/toolkeeper cmake --package /opt/toolkeeper/lib/cmake/Toolkeeper
 FROM scratch AS build
 COPY --from=build-tools /opt/toolkeeper /opt/toolkeeper
-# Every tool of the manifest.
+# The tools image: toolkeeper and the checks that need the project's files
+# alone. What needs its build is the share's, above.
 FROM ubuntu:24.04
 COPY <<'EOF' /opt/toolkeeper/apt.sh
 #!/bin/sh
-# Written by toolkeeper: installs the distribution packages of the
-# manifest's tools. Run as root, in the image the tools are copied to.
+# Written by toolkeeper: installs the distribution packages of the tools
+# that need the project's files alone, or of those among them its
+# arguments name. Run as root, in the image the tools are copied to.
 set -eu
+packages=
+repos=
+if [ $# -eq 0 ]; then
+  packages="ca-certificates git libatomic1"
+  set --
+fi
+for tool in "$@"; do
+  case $tool in
+  *)
+    echo "apt.sh: $tool is not a tool this script installs" >&2
+    exit 2
+    ;;
+  esac
+done
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates \
-      git \
-      libatomic1
+set -f
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
+set +f
 rm -rf /var/lib/apt/lists/*
 EOF
 

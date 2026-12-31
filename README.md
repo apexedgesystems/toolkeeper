@@ -19,9 +19,10 @@ targets, and writes the Dockerfile for an image that holds the tools.
 
 The tools a build calls, a compiler cache, a packer, a documentation
 generator, are usually wrapped once more in each project's build files.
-Here the manifest names them as it names the checks, the image installs
-them, and a build calls each through one function of the [CMake](#cmake)
-module, the same in every project, which then keeps no wrapper of its own.
+Here the manifest names them as it names the checks, the generated
+Dockerfile installs them where the project is built, and a build calls
+each through one function of the [CMake](#cmake) module, the same in every
+project, which then keeps no wrapper of its own.
 
 The version is 0.x: the manifest keys and the command line may still
 change, and every breaking change is marked in the
@@ -98,11 +99,13 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `--jobs <n>`       | Tool processes at once, version queries included (default: every core).                            |
 | `--report <file>`  | Write the results as JSON (optional).                                                              |
 | `--summary <file>` | Append the results as Markdown (optional).                                                         |
+| `--verbose`        | Print what a tool given files prints when it passes as well (optional).                            |
 
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
-  that many. Only a failing batch's output is printed. A tool the catalogue
-  marks `serial` (mypy, rustfmt) is given every file in one invocation.
+  that many. Only a failing batch's output is printed, and with `--verbose`
+  a passing one's as well. A tool the catalogue marks `serial` (mypy,
+  rustfmt) is given every file in one invocation.
 - When checking, the tools given files run at the same time and share
   `--jobs` processes; their output is printed in the order of their names.
   A tool's time includes its wait for a free process, so the times do not
@@ -268,6 +271,12 @@ The keys of a `[tool.<name>]` table:
   `{files}`, which a tool without `files` may hold to say where, and else
   at the end. A command that names `{build_dir}` is unusable in a run
   without `--build-dir`.
+- A tool that needs the compile database and takes `{files}` is given, of
+  its files, those the database holds: for a file the build does not
+  compile it would make up a command from a neighbour's. When the database
+  holds none of them the tool is `skipped`. A database that cannot be
+  read, or that holds no file of the project, as another tree's does,
+  makes the tool `unusable`.
 - A name in the [catalogue](#catalogue) needs only its tiers, and semgrep
   its `config` as well; any other name must give `run`. An unknown key, a
   tier not in `[tiers]`, a glob that does not parse, a `version` that is
@@ -362,6 +371,11 @@ and what the image installs.
   from the root and an allowlist path in its config is written the same
   way: `^config\.toml$`. It reads every file there, those git ignores
   too, such as build output and fetched dependencies.
+- `clang-tidy` fails on what its configuration treats as an error, which
+  is `WarningsAsErrors` in the project's `.clang-tidy`, and on a file that
+  does not compile. A warning beside those is advice: the tool passes, and
+  `--verbose` shows it. `args = ["--warnings-as-errors=*"]` makes every
+  warning a finding.
 - `include-what-you-use` runs `iwyu_tool` on the files with the compile
   database, and with `--error`, so that a suggested change is a finding;
   `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,
@@ -421,10 +435,10 @@ calls and no tier runs, and clang-tidy is a check that a build calls too. A
 manifest names one with its version, and the first four without `tiers`,
 which are an error for them:
 
-- `toolkeeper image` installs it, in the tools image and in the
-  [share](#the-share) an image that builds the project copies. `doctor`
-  reports its path and version, and `list` shows one without a check as
-  `provided`.
+- `toolkeeper image` installs it in the [share](#the-share), which an image
+  that builds the project copies, and not in the tools image, which only
+  checks. `doctor` reports its path and version, and `list` shows one
+  without a check as `provided`.
 - A run skips a tool without a check, and does not look for it. It is in no
   tier, so that shows only in a run that names none. The CMake and make
   fragments define no target for it.
@@ -493,15 +507,19 @@ which are an error for them:
   tool's own `run` begins with another program. Whether it may be executed
   is asked of the system.
 
-Each tool of a run ends with one result:
+Each tool of a run ends with one result, a line of the table the run
+closes with. The table is written to standard error, and what the tools
+given files printed to standard output: where the two reach a log by
+separate ways, as from a container without a terminal, `2>&1` on the
+command keeps them in order.
 
-| Result     | When                                                                                                                                                                                                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pass`     | The tool exited 0.                                                                                                                                                                                                                                                                                |
-| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                                                                                   |
-| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                                                                       |
-| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [build tool](#build-tools) without a check.                                                                                                                    |
-| `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database, names `{build_dir}` in a run without `--build-dir`, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
+| Result     | When                                                                                                                                                                                                                                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pass`     | The tool exited 0.                                                                                                                                                                                                                                                                                                                                               |
+| `findings` | It exited with another status, and its `on_finding` is `fail`. The run exits 1.                                                                                                                                                                                                                                                                                  |
+| `reported` | The same, and its `on_finding` is `report`.                                                                                                                                                                                                                                                                                                                      |
+| `skipped`  | No file matched, so the tool was not looked for and need not be installed; or `--fix` was given and it has no fix mode; or it is a [build tool](#build-tools) without a check; or the compile database holds none of its files.                                                                                                                                  |
+| `unusable` | It is not installed or not executable, could not be started, was ended by a signal, reports no version or another one, lacks its compile database or has one that cannot be read or holds no file of the project, names `{build_dir}` in a run without `--build-dir`, or is a built-in check that did not complete or was given `--` arguments. The run exits 2. |
 
 ### Reports
 
@@ -800,9 +818,10 @@ toolkeeper_doxygen(docs INPUT include src)
   the manifest's as much as `DOXYFILE`, is newer than the last run, and a
   target among them is built first. Another documentation target among
   them counts by its own last run, in whichever directory of the project
-  it was made, so documentation that links into another's tag file is
-  generated after it and whenever it was.
-- The image holds Doxygen and no graphviz. The Doxygen of Ubuntu 24.04
+  it was made and whether before this call or after it, so documentation
+  that links into another's tag file is generated after it and whenever
+  it was.
+- The share installs Doxygen and no graphviz. The Doxygen of Ubuntu 24.04
   takes `HAVE_DOT` to be `YES` where the Doxyfile does not say: with no
   `dot` to call it prints errors, leaves the graphs out and still
   succeeds. A Doxyfile says `HAVE_DOT = NO`, or the image that builds
@@ -957,7 +976,9 @@ project commits both and uses them the same way on a workstation and in CI.
   that holds its own too. The Python environment and node are behind
   them, so the base image's `python3`, `pip` and `node` stay its own.
 - The distribution packages, a tool's own apt repository included, are
-  installed by `/opt/toolkeeper/apt.sh`, which the image keeps.
+  installed by `/opt/toolkeeper/apt.sh`, which the image keeps. Given the
+  names of tools, as in `sh /opt/toolkeeper/apt.sh clang-format cppcheck`,
+  the script installs the packages of those tools alone.
 - `[image] packages` names distribution packages the image installs beside
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds
@@ -1025,21 +1046,21 @@ project commits both and uses them the same way on a workstation and in CI.
 - The image's tag is a 64-bit hash of the Dockerfile's text. Changing a
   tool, a version or a digest in the lock file changes it; changing a
   tier, an argument or an exclude does not.
-- The image holds the checks and the build's tools, not compilers: a tool
-  that needs the project's build, such as clang-tidy with its compile
-  database, is not served by it, and runs in the image that builds the
-  project, which takes [the share](#the-share). A project command that
-  needs only a shell runs there.
-- Two such tools run there once the manifest brings the rest. clippy
-  compiles the project's dependencies, and a build script or a procedural
-  macro among them is linked, which takes
-  `packages = ["gcc", "libc6-dev"]`. A dependency that is not in the tree,
-  where `cargo vendor` puts them, is fetched at every run, into a home
-  directory that ends with the container; without a network the run ends as
-  findings, with cargo's message. The include-what-you-use package of
-  Ubuntu 24.04 brings clang and the C++ library's headers, so with
-  `packages = ["cmake", "make"]` a database configured there with `clang++`
-  serves it.
+- The image holds the checks that need the project's files alone, and no
+  compiler. What needs the project's build is [the share](#the-share)'s,
+  installed in the image that builds: the tools a build calls, and the
+  checks that read its compile database, clang-tidy and
+  include-what-you-use. Naming one of those in the manifest adds no
+  distribution package to an image that only checks, and a run of one
+  there finds it missing. A project command that needs only a shell runs
+  there.
+- clippy runs there once the manifest brings the rest. It compiles the
+  project's dependencies, and a build script or a procedural macro among
+  them is linked, which takes `packages = ["gcc", "libc6-dev"]`. A
+  dependency that is not in the tree, where `cargo vendor` puts them, is
+  fetched at every run, into a home directory that ends with the
+  container; without a network the run ends as findings, with cargo's
+  message.
 
 A project's own image on the same base takes the tools from the tools
 image with one copy, one command and one path line:
@@ -1082,6 +1103,10 @@ docker build --build-arg TOOLS="$(docker compose -f docker-compose.toolkeeper.ym
 - An image that runs no Rust tool leaves the toolchain behind with
   `COPY --from=tools --exclude=rust`; `doctor` then reports the Rust
   tools as missing.
+- What needs the project's build is not among these. An image that builds
+  as well takes [the share](#the-share) too, its copy and its command
+  after these: each `apt.sh` installs the packages of the part it came
+  with, and the second copy replaces the first's.
 
 CI pulls the tag, and builds and pushes only when the pull finds nothing.
 `TOOLKEEPER_IMAGE` names the repository; unset, the image is local under
@@ -1096,8 +1121,8 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
 
 #### The share
 
-An image that builds the project takes what its build calls, and none of
-the checks, from the Dockerfile's stage `build`:
+An image that builds the project takes what needs its build, and none of
+the checks on the files alone, from the Dockerfile's stage `build`:
 
 ```bash
 docker build --target build -t myproject-toolkeeper-build -f toolkeeper.Dockerfile .
@@ -1115,8 +1140,16 @@ ENV PATH="/opt/toolkeeper/bin:${PATH}"
 - The stage is `/opt/toolkeeper` and nothing else, a few megabytes: `bin`
   with toolkeeper and the [build tools](#build-tools) taken from release
   archives, `lib` with the [CMake package](#cmake), and an `apt.sh` that
-  installs the build tools that are distribution packages, a tool's own
-  repository included. Building it installs none of the checks.
+  installs the distribution packages among the build tools and the checks
+  that read the compile database, a tool's own repository included.
+  Building it installs none of them, and no other check.
+- An image that calls only some of those tools names them:
+  `RUN sh /opt/toolkeeper/apt.sh ccache llvm-cov` installs the packages of
+  those two and of no other tool, with a repository only where one of the
+  two comes from it. The functions of the tools left out do nothing in
+  that image and its configure step says so. A name the script installs
+  nothing for, as that of a check on the files alone or of a tool from a
+  release archive, stops it with exit 2 before anything is installed.
 - With `bin` on the path `find_package(Toolkeeper)` finds the package, and
   each function finds its tool.
 - The copying image need not be on the tools image's base: the share holds
@@ -1226,9 +1259,8 @@ The [examples](#examples) show a job.
 - A Rust tool's version is asked of the `rustc` beside it, run in the
   directory toolkeeper was started from. Under rustup that is the toolchain
   a `rust-toolchain.toml` there selects.
-- include-what-you-use passes over a file the compile database does not
-  hold, with a warning that a passing run does not show. Its package
-  carries no version: Ubuntu 24.04 gives 0.21.
+- The include-what-you-use package carries no version: Ubuntu 24.04 gives
+  0.21.
 - taplo's image holds the executable where the recipe looks from 0.10.0
   on; the image for 0.9.3 does not build.
 - A serial tool's files must fit one command line; when they do not, the

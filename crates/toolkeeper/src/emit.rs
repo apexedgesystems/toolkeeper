@@ -1,7 +1,7 @@
 //! What toolkeeper writes for other programs and for people: the tool table,
 //! the health report, the CMake and make fragments and the image files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -174,89 +174,138 @@ fn lines(mut items: Vec<String>) -> String {
 }
 
 /// The script that installs distribution packages: each apt tool, from its
-/// own repository when it has one, and for the whole image git, what the
-/// other kinds of tool load and `[image] packages`. With `share` it is the
-/// part a build calls and nothing else. The image keeps the script, so an
-/// image that copies `PREFIX` installs the same packages by running it.
+/// own repository when it has one. A tool's package is one script's to
+/// install. The share's, with `share`, has what needs the project's build
+/// and nothing else: the tools a build calls, and the checks that read its
+/// compile database. The whole image's has the checks that need the
+/// project's files alone, and git, what the other kinds of tool load and
+/// `[image] packages`: naming a tool the build needs adds nothing to an
+/// image that only checks. Given the names of tools as its arguments the
+/// script installs the packages of those alone. The image keeps the script,
+/// so an image that copies `PREFIX` installs the same packages by running
+/// it, or those of the tools it has a use for by naming them.
+///
+/// A package is a word of the script as it is of the command: the
+/// catalogue's name for it with a version that is numbers between dots, or
+/// one of `[image] packages`. Neither holds what a shell reads as more than
+/// a word, but for the star a wanted version ends in, which is apt's to
+/// match and no pattern for file names.
 fn apt_script(project: &Project, share: bool) -> Result<String, String> {
-    let mut first = Vec::new();
+    let mut whole = BTreeSet::new();
     if !share {
-        first.extend(["ca-certificates".to_owned(), "git".to_owned()]);
-        first.extend(extra_packages(project)?);
+        whole.extend(["ca-certificates".to_owned(), "git".to_owned()]);
+        whole.extend(extra_packages(project)?);
     }
-    let (mut apt, mut repos) = (Vec::new(), Vec::new());
+    // For each apt tool, the line that adds its package when it is named,
+    // and its repository with it: a repository goes by a number made from
+    // its line.
+    let (mut names, mut arms, mut repos) = (String::new(), String::new(), BTreeSet::new());
     for t in &project.tools {
         let version = t.version.as_deref();
+        let with_build = t.build.is_some() || t.needs_compile_db;
         match &t.recipe {
-            _ if share && t.build.is_none() => {}
+            _ if share != with_build => {}
             Recipe::Apt {
                 package: name,
                 repo,
             } => {
-                apt.push(package(name, version));
+                let (tool, spec) = (&t.name, package(name, version));
+                let _ = write!(names, " {tool}");
+                let _ = write!(arms, "  {tool}) packages=\"$packages {spec}\"");
                 // An unversioned tool is the distribution's own package.
                 if let (Some((key, source)), Some(_)) = (repo, version) {
-                    repos.push((key.clone(), package(source, version)));
+                    let source = package(source, version);
+                    let _ = write!(arms, " repos=\"$repos {:016x}\"", fnv1a(&source));
+                    repos.insert((key.clone(), source));
                 }
+                arms.push_str(" ;;\n");
             }
-            Recipe::Pip(_) => first.push("python3-venv".to_owned()),
+            Recipe::Pip(_) => drop(whole.insert("python3-venv".to_owned())),
             // The node binary is taken alone from its image, and from node
             // 25 on it loads this library, which the base images do not hold.
-            Recipe::Npm(_) => first.push("libatomic1".to_owned()),
+            Recipe::Npm(_) => drop(whole.insert("libatomic1".to_owned())),
             _ => {}
         }
     }
-    repos.sort_unstable();
-    repos.dedup();
-    if repos.is_empty() {
-        // Without a repository to add first, one command installs everything.
-        first.append(&mut apt);
+    let needing = if share {
+        "that need the project's build, or of those among them its arguments\n\
+         # name. Run as root, in the image the tools are copied to."
     } else {
-        first.extend(["ca-certificates".to_owned(), "curl".to_owned()]);
-    }
-    let install = "apt-get update\n\
-         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n      ";
-    let whose = if share {
-        " tools\n# a build calls."
-    } else {
-        "\n# manifest's tools."
+        "that need the project's files alone, or of those among them its\n\
+         # arguments name. Run as root, in the image the tools are copied to."
     };
+    // Without a name every tool is installed, and what the image needs
+    // whichever tools it holds.
+    let all: Vec<&str> = whole.iter().map(String::as_str).collect();
     let mut out = format!(
         "#!/bin/sh\n\
-         # Written by toolkeeper: installs the distribution packages of the{whose} \
-         Run as root, in the image the tools are copied to.\n\
-         set -eu\n"
+         # Written by toolkeeper: installs the distribution packages of the tools\n\
+         # {needing}\n\
+         set -eu\n\
+         packages=\n\
+         repos=\n\
+         if [ $# -eq 0 ]; then\n  \
+           packages=\"{}\"\n  \
+           set --{names}\n\
+         fi\n\
+         for tool in \"$@\"; do\n  \
+           case $tool in\n\
+         {arms}  \
+           *)\n    \
+             echo \"apt.sh: $tool is not a tool this script installs\" >&2\n    \
+             exit 2\n    \
+             ;;\n  \
+           esac\n\
+         done\n",
+        all.join(" ")
     );
-    // A share whose tools are no distribution packages installs nothing.
-    if first.is_empty() {
+    // A script with nothing to install runs no command of apt's.
+    if whole.is_empty() && names.is_empty() {
         return Ok(out);
     }
-    let _ = writeln!(out, "{install}{}", lines(first));
+    let install = "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends";
+    out.push_str("apt-get update\n");
     if !repos.is_empty() {
-        // `{codename}` in a source line is the base image's release name.
-        out.push_str(". /etc/os-release\n");
+        let _ = write!(
+            out,
+            "if [ -n \"$repos\" ]; then\n  \
+               {install} ca-certificates curl\n  \
+               . /etc/os-release\n"
+        );
         // A repository the image has already, as one that copies the tools
         // directory may, is left as it is: apt refuses a source named twice
         // with two keys. It is known by its line without the scheme. Its
         // files are named by that line, so the script of another manifest
-        // writes over none of them.
+        // writes over none of them. `{codename}` in a source line is the
+        // base image's release name.
         for (key, source) in &repos {
             let i = format!("{:016x}", fnv1a(source));
             let source = source.replace("{codename}", "${VERSION_CODENAME}");
             let known = source.split_once("://").map_or(&*source, |(_, rest)| rest);
             let _ = write!(
                 out,
-                "if ! grep -rqsF \"{known}\" /etc/apt/sources.list \
-                 /etc/apt/sources.list.d; then\n  \
-                   curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n  \
-                   echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] \
-                   {source}\" \\\n      \
-                     > /etc/apt/sources.list.d/toolkeeper-{i}.list\nfi\n"
+                "  case \" $repos \" in *\" {i} \"*)\n    \
+                   if ! grep -rqsF \"{known}\" /etc/apt/sources.list \
+                   /etc/apt/sources.list.d; then\n      \
+                     curl -fsSL --retry 5 -o /etc/apt/keyrings/toolkeeper-{i}.asc {key}\n      \
+                     echo \"deb [signed-by=/etc/apt/keyrings/toolkeeper-{i}.asc] \
+                   {source}\" \\\n          \
+                       > /etc/apt/sources.list.d/toolkeeper-{i}.list\n    \
+                   fi\n    \
+                   ;;\n  \
+                 esac\n"
             );
         }
-        let _ = writeln!(out, "{install}{}", lines(apt));
+        out.push_str("  apt-get update\nfi\n");
     }
-    Ok(out + "rm -rf /var/lib/apt/lists/*\n")
+    let _ = write!(
+        out,
+        "set -f\n\
+         {install} $packages\n\
+         set +f\n\
+         rm -rf /var/lib/apt/lists/*\n"
+    );
+    Ok(out)
 }
 
 /// Copied tools, those unpacked from an archive and toolkeeper go into one
@@ -392,21 +441,22 @@ impl Archives {
     }
 }
 
-/// The stages that hold what a build calls. One on the base image `base`
-/// puts it together: the script that installs the distribution packages
-/// among it, the tools taken out of their archives, toolkeeper, and the
-/// CMake package toolkeeper writes. The stage `build` is the share, that
-/// one directory and nothing else, which an image that builds the project
-/// copies.
+/// The stages that hold what needs the project's build. One on the base
+/// image `base` puts it together: the script that installs the distribution
+/// packages among it, the tools taken out of their archives, toolkeeper,
+/// and the CMake package toolkeeper writes. The stage `build` is the share,
+/// that one directory and nothing else, which an image that builds the
+/// project copies.
 ///
 /// The empty line ends the script for hadolint, which reads no instruction
 /// straight after one.
 fn share_stages(project: &Project, base: &str, archives: &Archives) -> Result<String, String> {
     Ok(format!(
         "{}\
-         # What a build calls. The stage `build` is the share, {PREFIX} and\n\
-         # nothing else: an image that builds the project copies it and runs\n\
-         # the apt.sh there.\n\
+         # What needs the project's build: the tools a build calls and the checks\n\
+         # that read its compile database. The stage `build` is the share,\n\
+         # {PREFIX} and nothing else: an image that builds the project\n\
+         # copies it and runs the apt.sh there.\n\
          FROM {base} AS build-tools\n\
          COPY <<'EOF' {PREFIX}/apt.sh\n\
          {}EOF\n\n\
@@ -512,9 +562,11 @@ fn dockerfile(
         &mut digest,
     )?;
     out.push_str(&share_stages(project, &base, &archives)?);
-    // What a build calls comes first, in the stages above, and the whole
+    // What needs the build comes first, in the stages above, and the whole
     // image takes its executables and the package from the share last, so
-    // a new toolkeeper leaves every layer of tools in the build cache.
+    // a new toolkeeper leaves every layer of tools in the build cache. A
+    // build's tool that comes as a file is among them; one that is a
+    // distribution package is the share's script's to install.
     //
     // The path is the same whatever the manifest holds. The toolchain is
     // ahead of the base image's entries: toolkeeper looks cargo and rustfmt
@@ -526,7 +578,8 @@ fn dockerfile(
     // compose service names the caller's in its place.
     let _ = write!(
         out,
-        "# Every tool of the manifest.\n\
+        "# The tools image: toolkeeper and the checks that need the project's files\n\
+         # alone. What needs its build is the share's, above.\n\
          FROM {base}\n\
          COPY <<'EOF' {PREFIX}/apt.sh\n\
          {}EOF\n\n\

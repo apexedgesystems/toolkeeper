@@ -43,7 +43,7 @@ expect() { # <label> <wanted rc> <actual rc> [<grep pattern> <text>]
 }
 # The script that installs a generated Dockerfile's distribution packages:
 # the whole image's, and the one of the share a build image copies.
-whole_script() { sed -n '/^# Every tool of the manifest\.$/,$p' "$1" | sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}"; }
+whole_script() { sed -n '/^# The tools image: /,$p' "$1" | sed -n "/^COPY <<'EOF' /,/^EOF$/{//!p}"; }
 share_script() { sed -n '/ AS build-tools$/,/^FROM scratch AS build$/p' "$1" | sed -n "/^COPY <<'EOF' \/opt\/toolkeeper\/apt.sh$/,/^EOF$/{//!p}"; }
 # The exit status of a command, as text.
 code() {
@@ -1076,7 +1076,7 @@ out=$("$TK" doctor --manifest m4.toml --jobs 3 2>&1)
 expect "and --jobs outside run" 2 $? "^toolkeeper: --jobs does not apply to .doctor.$" "$out"
 out=$("$TK" files --manifest m4.toml --hook pre-commit 2>&1)
 expect "and --hook outside run" 2 $? "^toolkeeper: --hook does not apply to .files.$" "$out"
-for o in --fix --staged "--summary s.md" --image --lock; do
+for o in --fix --verbose --staged "--summary s.md" --image --lock; do
 	# shellcheck disable=SC2086
 	out=$("$TK" list --manifest m4.toml $o 2>&1)
 	expect "list refuses ${o%% *}" 2 $? "^toolkeeper: ${o%% *} does not apply to .list.$" "$out"
@@ -1383,10 +1383,10 @@ expect "a widened version and an extra in brackets reach pip as written, beside 
 	code cmp "$W/args" <(printf '%s\n' install --no-cache-dir 'black==24.*' 'black[d]')
 )"
 rm "$W/args"
-whole_script toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
+share_script toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
 (cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/apt.sh")
 expect "and a package version that ends in a star reaches apt as written" 0 "$(
-	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends ca-certificates 'ccache=4.9*' git python3-venv)
+	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends 'ccache=4.9*')
 )"
 rm -r "$W/stub" "$W/args"
 # A node tool brings the library the copied node binary loads, and
@@ -1395,7 +1395,7 @@ fresh
 printf '[image]\npackages = ["make", "libxml2-utils"]\n[tool.prettier]\nversion = "3.1.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "the image installs the packages the manifest names, and node's library beside a node tool" 0 $? \
-	" git libatomic1 libxml2-utils make " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+	' packages="ca-certificates git libatomic1 libxml2-utils make" ' "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 printf '[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 expect "an image with no node tool installs no library for node" 1 "$(code grep -e libatomic1 -e ' make ' toolkeeper.Dockerfile)"
@@ -1420,15 +1420,16 @@ expect "the image keeps every tool that is not a distribution package under one 
 expect "and names its directories in one path line" 0 $? \
 	"^ENV PATH=\"/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:\${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin\"\$" "$(grep PATH= toolkeeper.Dockerfile)"
 whole_script toolkeeper.Dockerfile >"$W/apt.sh"
+# shellcheck disable=SC2016
 expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
-	'^#!/bin/sh # Written by toolkeeper.* set -eu .* curl git libatomic1 python3-venv .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* clang-format-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
+	'^#!/bin/sh # Written by toolkeeper.* set -eu .* packages="ca-certificates git libatomic1 python3-venv" set -- clang-format cppcheck fi .* clang-format) packages="$packages clang-format-21" repos=.* cppcheck) packages="$packages cppcheck" ;; .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* --no-install-recommends $packages set +f rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
 # The Python packages are installed once the distribution's python3 is
 # there and ahead of the copied tools, so a new version of one of those
 # leaves that layer in the build cache.
 expect "and it installs the Python packages after the distribution's and ahead of every copied tool" 0 0 \
 	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=build COPY --from=build ENV USER $' \
-	"$(sed -n '/^# Every tool of the manifest\.$/,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
+	"$(sed -n '/^# The tools image: /,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
 expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
 # A repository the image names already is left as it is: apt refuses one
 # named twice under two keys. The script runs here on a directory in place
@@ -1501,7 +1502,7 @@ done
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
-expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18 .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18\" .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 cp -r "$EXAMPLES/image_demo" demo
 "$TK" image --manifest demo/toolkeeper.toml >/dev/null 2>&1
 expect "and each tool of its pr tier has a file of the example to read, the image's Dockerfile among them" 0 \
@@ -1557,8 +1558,10 @@ expect "cmake: a provided tool's path that holds a semicolon is refused, and not
 out=$("$TK" make 2>&1)
 expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix check-doctor check-g check-quick$' "$out"
 "$TK" image >/dev/null 2>&1
-expect "the image installs each provided tool that is a package, asking apt for the wanted version" 0 $? \
-	" ca-certificates ccache 'doxygen=1.9\*' git rm " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+# shellcheck disable=SC2016
+expect "the share installs each provided tool that is a package, asking apt for the wanted version, and the tools image none" 0 $? \
+	'^ ccache) packages="$packages ccache" ;; doxygen) packages="$packages doxygen=1.9\*" ;; 0$' \
+	"$(share_script toolkeeper.Dockerfile | grep -e ' ccache) ' -e ' doxygen) ' | tr -s '\n ' ' ')$(whole_script toolkeeper.Dockerfile | grep -c -e ccache -e doxygen)"
 bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
 printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
 out=$("$TK" cmake --manifest bad.toml 2>&1)
@@ -1604,16 +1607,70 @@ rm -r bad.toml pbin shbin 'p;bin' out err r.json
 # archives, and the script that installs the distribution packages among
 # them. It is one directory, put together in a stage on the base image.
 fresh
-printf '[tool.%s]\nversion = "%s"\n' upx 5.1.0 clang-tidy 21 prettier 3.1.0 shfmt 3.12.0 >toolkeeper.toml
-printf '[tool.ccache]\n[tool.cppcheck]\n' >>toolkeeper.toml
+printf '[tool.%s]\nversion = "%s"\n' upx 5.1.0 clang-tidy 21 clang-format 21 prettier 3.1.0 shfmt 3.12.0 >toolkeeper.toml
+printf '[tool.ccache]\n[tool.cppcheck]\n[tool.include-what-you-use]\n' >>toolkeeper.toml
 "$TK" image >/dev/null
 share_script toolkeeper.Dockerfile >"$W/share.sh"
 whole_script toolkeeper.Dockerfile >"$W/whole.sh"
-expect "share: its script installs the packages of the tools a build calls, a tool's repository included, and no check's" 0 "$(code sh -n "$W/share.sh")" \
-	'^#!/bin/sh # Written by toolkeeper: installs the distribution packages of the tools # a build calls\. .* --no-install-recommends ca-certificates curl \. .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* --no-install-recommends ccache clang-tidy-21 rm ' \
+# shellcheck disable=SC2016
+expect "share: its script installs the packages of the tools a build calls and of the checks that read its compile database, a tool's repository included, and of no other check" 0 "$(code sh -n "$W/share.sh")" \
+	'^#!/bin/sh # Written by toolkeeper: installs the distribution packages of the tools # that need the project.s build, .* then packages="" set -- ccache clang-tidy include-what-you-use fi for tool in "$@"; do case $tool in ccache) packages="$packages ccache" ;; clang-tidy) packages="$packages clang-tidy-21" repos=[^;]* ;; include-what-you-use) packages="$packages iwyu" ;; \*) .* --no-install-recommends ca-certificates curl \. .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* --no-install-recommends $packages set +f rm ' \
 	"$(tr -s '\n\\ ' ' ' <"$W/share.sh")"
-expect "share: the whole image's script installs those and the rest" 0 "$(code sh -n "$W/whole.sh")" \
-	' --no-install-recommends ca-certificates curl git libatomic1 \. .* --no-install-recommends ccache clang-tidy-21 cppcheck rm ' "$(tr -s '\n\\ ' ' ' <"$W/whole.sh")"
+# shellcheck disable=SC2016
+expect "share: the tools image's script installs the packages of the checks that need the project's files alone, and of no tool in the share's" 0 "$(code sh -n "$W/whole.sh")" \
+	'^#!/bin/sh # Written by toolkeeper: installs the distribution packages of the tools # that need the project.s files alone, .* then packages="ca-certificates git libatomic1" set -- clang-format cppcheck fi for tool in "$@"; do case $tool in clang-format) packages="$packages clang-format-21" repos=[^;]* ;; cppcheck) packages="$packages cppcheck" ;; \*) ' "$(tr -s '\n\\ ' ' ' <"$W/whole.sh")"
+# The script given the names of tools, run here on a directory in place of
+# /etc/apt, with stand-ins that record what apt-get and curl are asked.
+mkdir -p "$W/named/apt/sources.list.d" "$W/named/apt/keyrings" "$W/named/bin"
+stand_in "$W/named/bin/apt-get" "" "echo \"apt-get \$*\" >>\"\$CALLS\""
+stand_in "$W/named/bin/curl" "" "echo curl >>\"\$CALLS\"; : >\"\$5\""
+printf 'VERSION_CODENAME=noble\n' >"$W/named/os-release"
+named() { # <script> [<tool>...]: what the script, given the tools, asks apt-get and curl
+	rm -f "$W/named/calls" "$W/named/apt/sources.list.d"/*
+	mkdir -p "$W/named/lists" && touch "$W/named/lists/old"
+	sed -e "s|/etc/apt|$W/named/apt|g" -e "s|/etc/os-release|$W/named/os-release|" -e "s|/var/lib/apt/lists|$W/named/lists|" "$1" >"$W/named/here.sh"
+	shift
+	CALLS="$W/named/calls" PATH="$W/named/bin:$PATH" sh "$W/named/here.sh" "$@" 2>"$W/named/err"
+	local rc=$?
+	echo "$rc $(tr '\n' ';' 2>/dev/null <"$W/named/calls")$(find "$W/named/apt/sources.list.d" -mindepth 1 | wc -l)"
+}
+install='apt-get install -y --no-install-recommends'
+expect "share: without a name the script installs the package of each tool that needs the build, a repository first" 0 0 \
+	"^0 apt-get update;$install ca-certificates curl;curl;apt-get update;$install ccache clang-tidy-21 iwyu;1\$" "$(named "$W/share.sh")"
+expect "share: given the name of a tool it installs that tool's package alone, and adds no repository the tool has no use for" 0 0 \
+	"^0 apt-get update;$install ccache;0\$" "$(named "$W/share.sh" ccache)"
+expect "share: a named tool that comes from a repository of its own brings the repository" 0 0 \
+	"^0 apt-get update;$install ca-certificates curl;curl;apt-get update;$install clang-tidy-21;1\$" "$(named "$W/share.sh" clang-tidy)"
+expect "share: and the script leaves none of apt's lists behind" 0 0 '^0$' "$(find "$W/named/lists" -mindepth 1 | wc -l)"
+expect "share: a name its script installs nothing for, that of a check on the files alone or of a tool from an archive, stops it before apt is asked anything" 0 0 \
+	'^2 0 apt.sh: cppcheck is not a tool this script installs 2 0 apt.sh: upx is not a tool this script installs$' \
+	"$(named "$W/share.sh" ccache cppcheck) $(cat "$W/named/err") $(named "$W/share.sh" upx) $(cat "$W/named/err")"
+expect "share: the tools image's script given a name installs that tool's package, and not what the image needs beside its tools" 0 0 \
+	"^0 apt-get update;$install cppcheck;0\$" "$(named "$W/whole.sh" cppcheck)"
+expect "share: and it stops at the name of a tool a build calls, and of a check that reads the compile database, which are the share's to install" 0 0 \
+	'^2 0 apt.sh: ccache is not a tool this script installs 2 0 apt.sh: include-what-you-use is not a tool this script installs$' \
+	"$(named "$W/whole.sh" ccache) $(cat "$W/named/err") $(named "$W/whole.sh" cppcheck include-what-you-use) $(cat "$W/named/err")"
+# A package whose name ends in a star, as a wanted version gives it, in a
+# directory that holds a file the pattern would match.
+printf '[tool.ccache]\nversion = "4.9"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+share_script toolkeeper.Dockerfile >"$W/named/star.sh"
+touch 'ccache=4.9z'
+expect "share: a named tool's package with a version that ends in a star reaches apt as written" 0 0 \
+	"^0 apt-get update;$install ccache=4.9\\*;0\$" "$(named "$W/named/star.sh" ccache)"
+# Two tools from two repositories.
+printf '[tool.clang-tidy]\nversion = "21"\n[tool.llvm-cov]\nversion = "20"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+share_script toolkeeper.Dockerfile >"$W/named/two.sh"
+expect "share: of two repositories a named tool brings its own and not the other's" 0 0 \
+	"^0 apt-get update;$install ca-certificates curl;curl;apt-get update;$install llvm-20;1 llvm-toolchain-noble-20 main\$" \
+	"$(named "$W/named/two.sh" llvm-cov) $(grep -o 'llvm-toolchain.*' "$W/named/apt/sources.list.d"/*)"
+expect "share: and without a name both are added" 0 0 \
+	"^0 apt-get update;$install ca-certificates curl;curl;curl;apt-get update;$install clang-tidy-21 llvm-20;2\$" "$(named "$W/named/two.sh")"
+rm -r "$W/named" 'ccache=4.9z'
+printf '[tool.%s]\nversion = "%s"\n' upx 5.1.0 clang-tidy 21 clang-format 21 prettier 3.1.0 shfmt 3.12.0 >toolkeeper.toml
+printf '[tool.ccache]\n[tool.cppcheck]\n[tool.include-what-you-use]\n' >>toolkeeper.toml
+"$TK" image >/dev/null
 expect "share: both name a repository's files by its line, so an image that runs the two has the repository once" 0 0 \
 	'^toolkeeper-\([0-9a-f]\{16\}\)\.asc toolkeeper-\1\.list $' "$(cat "$W/share.sh" "$W/whole.sh" | grep -o 'toolkeeper-[0-9a-f]\{16\}\.[a-z]*' | sort -u | tr '\n' ' ')"
 expect "share: a stage on the base image puts it together, the share is its one directory, and the whole image starts from the base again" 0 0 \
@@ -1780,7 +1837,7 @@ rm -r "$W/stub" "$W/args" "$W/tagged" "$W/before"
 # the executable the catalogue names for that.
 fresh
 mkdir bin build
-printf '[]\n' >build/compile_commands.json
+printf '[{"directory": "%s", "command": "c++ -c a.cpp", "file": "a.cpp"}]\n' "$PWD" >build/compile_commands.json
 record="echo \"\${0##*/} \$*\" >>calls"
 stand_in bin/cargo "" "$record"
 stand_in bin/rustc "rustc 1.89.0" "$record"
@@ -1819,7 +1876,7 @@ expect "with one, iwyu_tool is given the files, and --error so that a suggestion
 	"^iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
 "$TK" image >/dev/null
 expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
-	"RUN rustup component add clippy .* iwyu .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+	"RUN rustup component add clippy .* iwyu\" .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 
 # --- a reader that has gone, and what the command line refuses -----------------------
 fresh
@@ -2536,6 +2593,8 @@ expect "doxygen: a target that DEPENDS on another is generated after it" 0 $? "^
 	"$(sed -n 's/^OUTPUT_DIRECTORY = "\(.*\)"$/\1/p' doxygen.calls | tr '\n' ' ')"
 out=$(doxygen_build second)
 expect "doxygen: with nothing newer neither runs" 0 $? '^runs=2$' "$out"
+expect "doxygen: what such a run is counted by is kept with the build's own files, and the binary directory gains no file" 0 0 '^0 2$' \
+	"$(find build -maxdepth 1 -name '*.stamp' | wc -l) $(find build/CMakeFiles -maxdepth 1 -name '*.stamp' | wc -l)"
 sleep 1
 touch src/a.h
 out=$(doxygen_build second)
@@ -2567,6 +2626,29 @@ touch src/a.h
 out=$(doxygen_build second)
 expect "doxygen: and again when the first was" 0 $? '^runs=4$' "$out"
 rm -r below
+# The second declared before the first it depends on.
+doxygen_project 'toolkeeper_doxygen(second INPUT src DEPENDS first)
+toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)'
+rm -rf build
+: >doxygen.calls
+out=$(doxygen_build second)
+sleep 1
+touch src/a.h
+out=$(doxygen_build second)
+expect "doxygen: a target declared before the one it DEPENDS on is generated again when that one is" 0 $? '^runs=4$' "$out"
+# A file named as a target could be: it is a file where no target has the name.
+printf 'notes\n' >notes.txt
+doxygen_project 'toolkeeper_doxygen(third INPUT src DEPENDS notes.txt)'
+rm -rf build
+: >doxygen.calls
+out=$(doxygen_build third)
+out=$(doxygen_build third)
+expect "doxygen: a file among DEPENDS that is named without a directory counts as a file: nothing newer, no run" 0 $? '^runs=1$' "$out"
+sleep 1
+touch notes.txt
+out=$(doxygen_build third)
+expect "doxygen: and newer than the last run, it generates again" 0 $? '^runs=2$' "$out"
+rm notes.txt
 doxygen_refused() { # <label> <reason pattern> <the call under test>
 	local out
 	doxygen_project "$3"
@@ -3550,7 +3632,7 @@ tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile >recipe
 while IFS='|' read -r what text; do
 	expect "the image installs $what" 0 "$(code grep -F -q -e "$text" recipe)"
 done <<'T'
-clang-tidy from LLVM's repository| clang-format-21 clang-tidy-21 rm
+clang-tidy from LLVM's repository| clang-tidy) packages="$packages clang-tidy-21" repos="$repos
 cmake-format and cmake-lint as one package| 'cmakelang[YAML]==0.6.13' 'isort
 isort, a version of two parts widened for pip| 'isort==5.13.*' mypy
 mypy| mypy==1.11.2 pre-commit-hooks
@@ -3561,7 +3643,6 @@ shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellchec
 hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
 gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
 T
-expect "two tools from one repository at one version add it once" 0 0 '^1$' "$(whole_script toolkeeper.Dockerfile | grep -c 'sources.list.d/toolkeeper-')"
 expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$' \
 	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(grep -o python3-venv recipe | wc -l)"
 expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"
@@ -3584,10 +3665,17 @@ expect "and runs it under docker's init, which passes an interrupt on" 0 0 '^   
 printf '\n[tiers]\nnew = "x"\n[tool.project]\nrun = "true"\ntiers = ["new"]\nargs = ["-x"]\nexclude = ["*.md"]\n' >>toolkeeper.toml
 "$TK" image --check >/dev/null 2>&1
 expect "a new tier and a project command with arguments and an exclude leave the image files, and so the tag, as they were" 0 $?
+printf '[tool.clang-tidy]\nversion = "21"\n[tool.llvm-cov]\nversion = "21"\n' >toolkeeper.toml
+"$TK" image >/dev/null
+# shellcheck disable=SC2016
+expect "two tools of one script from one repository at one version add it once" 0 $? '^2 1$' \
+	"$(share_script toolkeeper.Dockerfile | grep -c 'repos="$repos ') $(share_script toolkeeper.Dockerfile | grep -c 'sources.list.d/toolkeeper-')"
 printf '[tool.clang-format]\n[tool.clang-tidy]\n' >toolkeeper.toml
 "$TK" image >/dev/null
-expect "an LLVM tool without a version is the distribution's package, and no repository is added" 0 $? \
-	'^0 .* clang-format clang-tidy git rm ' "$(grep -c -e sources.list -e curl toolkeeper.Dockerfile) $(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+# shellcheck disable=SC2016
+expect "an LLVM tool without a version is the distribution's package, in the share's script and in the tools image's, and no repository is added" 0 $? \
+	'^0 *clang-tidy) packages="$packages clang-tidy" ;; *clang-format) packages="$packages clang-format" ;; $' \
+	"$(grep -c -e sources.list -e curl toolkeeper.Dockerfile) $(share_script toolkeeper.Dockerfile | grep ') packages=' | tr -s '\n ' ' ')$(whole_script toolkeeper.Dockerfile | grep ') packages=' | tr -s '\n ' ' ')"
 
 # --- what image refuses -----------------------------------------------------------
 # What image refuses: an empty revision, and an answer for a digest that has
@@ -3645,7 +3733,7 @@ fresh
 CAT="$W/catalogue"
 rm -rf "$CAT"
 mkdir "$CAT"
-printf '[]\n' >"$CAT/compile_commands.json"
+printf '[{"directory": "%s", "command": "c++ -c a.cpp", "file": "a.cpp"}]\n' "$PWD" >"$CAT/compile_commands.json"
 cat >"$CAT/stand-in" <<S
 #!/bin/sh
 echo "\${0##*/} \$*" >>"$CAT/calls"
@@ -3672,7 +3760,7 @@ while IFS='|' read -r name config check fix; do
 	[ -z "$fix" ] || catalogue_given "$name" fix "$fix" --fix
 done <<'T'
 clang-format|c|--style=file:cfg --dry-run --Werror a.cpp|--style=file:cfg -i a.cpp
-clang-tidy|c|--config-file=cfg -p @B --quiet --warnings-as-errors=* a.cpp|
+clang-tidy|c|--config-file=cfg -p @B --quiet a.cpp|
 cppcheck||--enable=warning,style,performance,portability --inline-suppr --quiet --error-exitcode=1 a.cpp|
 cmake-format|c|-c cfg --check CMakeLists.txt|-c cfg -i CMakeLists.txt
 cmake-lint|c|-c cfg CMakeLists.txt|
@@ -3693,6 +3781,52 @@ check-yaml||a.yaml|
 check-docstring-first||a.py|
 rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
 T
+
+# --- the files of a tool that reads the compile database --------------------------
+# Such a tool is given the files the database holds: for another one it would
+# make up a command from a neighbour's. A stand-in records what it is given,
+# and prints a line that a passing run shows only when asked.
+fresh
+mkdir bin build sub "$W/elsewhere"
+stand_in bin/clang-tidy "" "echo \"\$*\" >>\"$PWD/calls\"; echo advice"
+printf '[tool.clang-tidy]\n' >toolkeeper.toml
+touch a.cpp b.cpp sub/c.cpp "$W/elsewhere/b.cpp"
+ln -s "$PWD" "$W/linked"
+database() { # <entry>...: the build directory's database, holding these
+	local IFS=,
+	printf '[%s]\n' "$*" >build/compile_commands.json
+}
+entry() { # <directory> <file>
+	printf '{"directory": "%s", "command": "c++ -c x", "file": "%s"}' "$1" "$2"
+}
+given() { # <toolkeeper argument>...: the exit code, then what the stand-in was given
+	rm -f calls
+	PATH="$PWD/bin:$PATH" "$TK" run --tool clang-tidy --build-dir build --jobs 1 "$@" >out 2>&1
+	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
+}
+database "$(entry "$PWD/build" "$PWD/a.cpp")" "$(entry "$W/linked/sub" c.cpp)" \
+	"$(entry "$PWD/build" "$PWD/gone.cpp")" "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")"
+expect "compile database: the tool is given the files the database holds, one named from its entry's directory and through a link too, and no other that matches" 0 0 \
+	"^0 -p $PWD/build --quiet a.cpp sub/c.cpp;\$" "$(given)"
+expect "compile database: the files it was given are the ones counted, and what it printed as it passed is not shown" 0 0 \
+	'^clang-tidy  *2 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
+given --verbose >/dev/null
+expect "compile database: with --verbose it is" 0 0 \
+	'^advice;clang-tidy  *2 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
+database "$(entry "$PWD" "$PWD/sub/c.cpp")"
+printf 'files = ["*.cpp"]\nexclude = ["sub/**"]\n' >>toolkeeper.toml
+expect "compile database: a tool none of whose files the database holds is skipped, and not started" 0 0 \
+	'^0 ;clang-tidy  *- files .* skipped: the compile database holds none of its files$' "$(given);$(grep '^clang-tidy ' out)"
+database "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")"
+expect "compile database: one that holds no file of the project is another tree's, and the tool is unusable" 0 0 \
+	"^2 ;clang-tidy .* UNUSABLE: $PWD/build/compile_commands.json holds no file of this project\$" "$(given);$(grep '^clang-tidy ' out)"
+database
+expect "compile database: so is the tool with one that holds nothing" 0 0 \
+	"^2 ;clang-tidy .* UNUSABLE: $PWD/build/compile_commands.json holds no file of this project\$" "$(given);$(grep '^clang-tidy ' out)"
+printf '[{"directory": "%s"}]\n' "$PWD" >build/compile_commands.json
+expect "compile database: and with one that is not a compile database, which is named with what is wrong in it" 0 0 \
+	"^2 ;clang-tidy .* UNUSABLE: $PWD/build/compile_commands.json: missing field .file. at line 1 column " "$(given);$(grep '^clang-tidy ' out)"
+rm -r "$W/elsewhere" "$W/linked"
 
 # --- what else the catalogue says of a tool ---------------------------------------
 # What else the catalogue says of a tool: that it needs the compile database,

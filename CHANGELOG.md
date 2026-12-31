@@ -35,6 +35,13 @@ entry that begins with **Breaking:**.
   CMake package, the build's tools and an `apt.sh` for them, which an image
   that builds the project copies in place of the whole tools image.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `apt.sh` takes the names of tools and installs the distribution packages
+  of those alone, for an image that calls only some of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `run --verbose` prints what a tool given files prints when it passes as
+  well, such as the warnings clang-tidy's configuration does not treat as
+  errors.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_upx()` packs shared and module libraries, and takes
   `CONFIGURATIONS`, `ALLOW_UNPACKED`, `REQUIRED` and an `OUTPUT` with
   generator expressions.
@@ -48,6 +55,15 @@ entry that begins with **Breaking:**.
 
 ### Changed
 
+- **Breaking:** The clang-tidy check no longer passes
+  `--warnings-as-errors=*`: it fails on what the project's configuration
+  treats as an error, as the build's own clang-tidy does. Give
+  `args = ["--warnings-as-errors=*"]` to fail on every warning.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A tool that needs the compile database is given, of its
+  files, those the database holds. It is skipped when the database holds
+  none of them, and unusable with one that holds no file of the project.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `toolkeeper_upx()` packs with the manifest's UPX and no
   other, in every build: the `TOOLKEEPER_UPX` option and the
   `-DTOOLKEEPER_UPX_EXECUTABLE=<path>` override are gone. Name UPX in the
@@ -60,6 +76,11 @@ entry that begins with **Breaking:**.
 - **Breaking:** The image takes UPX from its release archive, not from the
   distribution's `upx-ucl` package, and `image` refuses a `[tool.upx]`
   without a `version`. Give the version of a UPX release, such as `5.1.0`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The tools image installs the distribution package of no
+  tool that needs the project's build (doxygen, ccache, llvm-cov,
+  clang-tidy, include-what-you-use): the share's `apt.sh` installs it, in
+  the image that builds the project.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `toolkeeper cmake` refuses a manifest whose `args` or
   `config` path for clang-tidy, ccache, doxygen, llvm-cov or upx would not
