@@ -436,9 +436,11 @@ manifest names one with its version, and the first four without `tiers`,
 which are an error for them:
 
 - `toolkeeper image` installs it in the [share](#the-share), which an image
-  that builds the project copies, and not in the tools image, which only
-  checks. `doctor` reports its path and version, and `list` shows one
-  without a check as `provided`.
+  that builds the project copies. One that is a distribution package is in
+  no other place: the tools image, which only checks, installs none. One
+  taken from a release archive is in the share's `bin`, which the tools
+  image copies with toolkeeper. `doctor` reports its path and version, and
+  `list` shows one without a check as `provided`.
 - A run skips a tool without a check, and does not look for it. It is in no
   tier, so that shows only in a run that names none. The CMake and make
   fragments define no target for it.
@@ -717,7 +719,8 @@ toolkeeper_clang_tidy(LANGUAGES CXX)     # then the targets
   when it exits with a failure, as it does on a warning its configuration
   treats as an error.
 - The check `check-clang-tidy` is apart from this: it runs the same tool
-  over the project's files with the compile database.
+  over the project's files with the compile database, which a build
+  writes with `CMAKE_EXPORT_COMPILE_COMMANDS` set.
 
 CMake runs no clang-tidy beside a CUDA compile, and the compile database
 holds the CUDA compiler's command, which Clang cannot read.
@@ -776,7 +779,9 @@ toolkeeper_coverage_report(coverage OBJECTS mylib_test)
   file to read and is left out: its code is in the targets that use it.
   `OUTPUT`, `<name>` under the current binary directory unless named,
   then holds the annotated sources in `html`, the figures as `lcov.info`
-  and a summary as `summary.json`.
+  and a summary as `summary.json`, beside the merged profile,
+  `merged.profdata`, and the list of the profiles it was merged from,
+  `profiles.txt`.
 - `IGNORE <regex>` leaves out the source files whose path matches, and
   `MCDC` shows modified condition/decision coverage in the pages. The
   manifest's `args` for llvm-cov go to each of its calls.
@@ -809,8 +814,8 @@ toolkeeper_doxygen(docs INPUT include src)
   documentation a project has, and nothing is written beside it: Doxygen
   reads the whole from standard input.
 - Doxygen runs in the Doxyfile's directory, where the relative paths in
-  the Doxyfile and in a `SET` lead. `DOXYFILE` and `INPUT` are taken from
-  the current source directory.
+  the Doxyfile and in a `SET` lead. `DOXYFILE`, `INPUT` and a file among
+  `DEPENDS` are taken from the current source directory.
 - An `INPUT` that is not there fails the target, where Doxygen would warn
   and document the rest.
 - Without `DEPENDS` the documentation is generated each time `<name>` is
@@ -1018,6 +1023,10 @@ project commits both and uses them the same way on a workstation and in CI.
 - The compose file names its project `toolkeeper`. Without a name docker
   takes the directory's, and counts the containers of a compose file of
   the project's own in that directory as this one's orphans.
+- The service's entry point is `toolkeeper`, and the image has none: a
+  plain `docker run` of the image names the program, with
+  `--entrypoint toolkeeper`. A second compose file that gives the service
+  `network_mode: none` runs a tier without a network.
 - `toolkeeper image --lock` also writes a lock file beside the manifest,
   under the manifest's name with the extension `lock` (`toolkeeper.lock`):
   a line per image the Dockerfile names, with the digest its registry gives
@@ -1052,8 +1061,11 @@ project commits both and uses them the same way on a workstation and in CI.
   checks that read its compile database, clang-tidy and
   include-what-you-use. Naming one of those in the manifest adds no
   distribution package to an image that only checks, and a run of one
-  there finds it missing. A project command that needs only a shell runs
-  there.
+  there finds it missing. A `doctor` asked about every tool exits 2
+  there, and in an image that holds the share alone, since each lacks
+  the other's tools: `doctor --tier <name>` asks about one tier's, and
+  `doctor --tool <name>` about the tools named. A project command that
+  needs only a shell runs there.
 - clippy runs there once the manifest brings the rest. It compiles the
   project's dependencies, and a build script or a procedural macro among
   them is linked, which takes `packages = ["gcc", "libc6-dev"]`. A
@@ -1152,6 +1164,15 @@ ENV PATH="/opt/toolkeeper/bin:${PATH}"
   release archive, stops it with exit 2 before anything is installed.
 - With `bin` on the path `find_package(Toolkeeper)` finds the package, and
   each function finds its tool.
+- The rest of a build is the copying image's own: CMake, a build program,
+  and the compiler with its runtime libraries, which the sanitizer and
+  coverage functions link (`libclang-rt-<n>-dev` for Clang on Debian and
+  Ubuntu). A check that runs there needs git as well, through which
+  toolkeeper lists the project's files, and git's `safe.directory`
+  setting where the image's user does not own the tree, as
+  [above](#image).
+- With `[image] dir` the Dockerfile and its build context are that
+  directory: `-f docker/toolkeeper.Dockerfile docker`.
 - The copying image need not be on the tools image's base: the share holds
   no Python environment. It needs apt, and glibc 2.31 or newer.
 - [examples/build_demo](examples/build_demo) is built in such an image.
