@@ -92,14 +92,15 @@ Runs the selected tools and prints one line per tool.
 toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 ```
 
-| Option             | Description                                                                                        |
-| ------------------ | -------------------------------------------------------------------------------------------------- |
-| `--fix`            | Apply each tool's fix mode instead of checking (optional).                                         |
-| `--hook <name>`    | Run the tier `[hooks]` gives this git hook, so not with `--tier`; `pre-commit` implies `--staged`. |
-| `--jobs <n>`       | Tool processes at once, version queries included (default: every core).                            |
-| `--report <file>`  | Write the results as JSON (optional).                                                              |
-| `--summary <file>` | Append the results as Markdown (optional).                                                         |
-| `--verbose`        | Print what a tool given files prints when it passes as well (optional).                            |
+| Option                  | Description                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `--fix`                 | Apply each tool's fix mode instead of checking (optional).                                          |
+| `--hook <name>`         | Run the tier `[hooks]` gives this git hook, so not with `--tier`; `pre-commit` implies `--staged`.  |
+| `--jobs <n>`            | Tool processes at once, version queries included (default: every core).                             |
+| `--on-finding <policy>` | `fail` or `report`, for every tool of this run, in place of the manifest's `on_finding` (optional). |
+| `--report <file>`       | Write the results as JSON (optional).                                                               |
+| `--summary <file>`      | Append the results as Markdown (optional).                                                          |
+| `--verbose`             | Print what a tool given files prints when it passes as well (optional).                             |
 
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
@@ -145,6 +146,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `ccache`        | `toolkeeper ccache --stats \| --zero \| --clear`                                                           | Prints or zeroes the statistics of the manifest's ccache, or empties its cache.                                      |
 | `sccache`       | `toolkeeper sccache --stats \| --zero`                                                                     | The same for sccache, which has no option to empty its cache.                                                        |
 | `clang-tidy`    | `toolkeeper clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--allow-findings] -- <source>... [-- <args>]`     | Runs the manifest's clang-tidy on the sources named, without a compile database.                                     |
+| `sbom`          | `toolkeeper sbom --output <file> [-- <args>]`                                                              | Writes a CycloneDX bill of materials of the project with the manifest's Trivy.                                       |
 
 `upx` and the commands after it are for a build;
 [Build commands](#build-commands) says what each does.
@@ -153,40 +155,40 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 
 The options of `run` alone are in its table.
 
-| Option              | Commands                                          | Description                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--help`, `-h`      | every command, or none                            | Print the usage text; taken anywhere ahead of a `--`.                                                                                                                                                                                                                                                                                                        |
-| `--manifest <file>` | every command                                     | The manifest (default: `toolkeeper.toml` in the current directory).                                                                                                                                                                                                                                                                                          |
-| `--root <dir>`      | every command                                     | The project root (default: the manifest's directory).                                                                                                                                                                                                                                                                                                        |
-| `--tier <name>`     | `run`, `list`, `files`, `doctor`                  | Select the tools in one tier (optional).                                                                                                                                                                                                                                                                                                                     |
-| `--tool <name>`     | `run`, `list`, `files`, `doctor`                  | Select one tool; repeatable (optional).                                                                                                                                                                                                                                                                                                                      |
-| `--staged`          | `run`, `files`                                    | Give tools only the files staged for commit (optional).                                                                                                                                                                                                                                                                                                      |
-| `--build-dir <dir>` | `run`, `doctor`                                   | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.                                                                                                                                                                                                                                            |
-| `--prefix <text>`   | `cmake`, `make`                                   | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` or `.` (default: `check-`).                                                                                                                                                                                                                                                        |
-| `--check`           | `image`                                           | Write nothing; exit 1 when a file is missing or stale (optional).                                                                                                                                                                                                                                                                                            |
-| `--lock`            | `image`                                           | First ask the registries for the digest of each image the Dockerfile names, fetch each release archive for its checksum, and write the [lock file](#image) (optional).                                                                                                                                                                                       |
-| `--image`           | `install-hooks`                                   | The hooks run their tier in the tools image (optional).                                                                                                                                                                                                                                                                                                      |
-| `--catalogue`       | `list`                                            | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not; given alone.                                                                                                                                                                                                                                           |
-| `--package <dir>`   | `cmake`                                           | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                                                                                                                                     |
-| `--input <path>`    | `upx`, `doxygen`                                  | `upx`: the one file it takes. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                                                                                                                                                |
-| `--output <path>`   | `upx`, `doxygen`, `coverage`                      | `upx`: the file written, in place of the input being changed where it is (optional). `doxygen`, `coverage`: the directory written into.                                                                                                                                                                                                                      |
-| `--unpack`          | `upx`                                             | Write the file as it was before it was packed (optional).                                                                                                                                                                                                                                                                                                    |
-| `--test`            | `upx`                                             | Check that the file is packed and unpacks whole, and write nothing (optional).                                                                                                                                                                                                                                                                               |
-| `--allow-unpacked`  | `upx`                                             | A file UPX does not pack is no error (optional).                                                                                                                                                                                                                                                                                                             |
-| `--config <file>`   | `doxygen`                                         | The Doxyfile (default: the manifest's `config`).                                                                                                                                                                                                                                                                                                             |
-| `--profiles <dir>`  | `coverage`                                        | The directory searched for `.profraw` files.                                                                                                                                                                                                                                                                                                                 |
-| `--ignore <regex>`  | `coverage`                                        | Leave out the source files whose path matches (optional).                                                                                                                                                                                                                                                                                                    |
-| `--mcdc`            | `coverage`                                        | Show MC/DC in the annotated sources (optional).                                                                                                                                                                                                                                                                                                              |
-| `--quiet`           | `coverage`                                        | Show what llvm-cov warns of only when it fails (optional).                                                                                                                                                                                                                                                                                                   |
-| `--link`            | `flags`                                           | Print the flags of the link, in place of the compile's (optional).                                                                                                                                                                                                                                                                                           |
-| `--rust`            | `flags`                                           | Print the flags of rustc, for `RUSTFLAGS`, in place of a C or C++ compiler's (optional).                                                                                                                                                                                                                                                                     |
-| `--stats`           | `ccache`, `sccache`                               | Print the cache's statistics (optional).                                                                                                                                                                                                                                                                                                                     |
-| `--zero`            | `ccache`, `sccache`                               | Set the statistics to zero (optional).                                                                                                                                                                                                                                                                                                                       |
-| `--clear`           | `ccache`                                          | Empty the cache (optional).                                                                                                                                                                                                                                                                                                                                  |
-| `--cuda <dir>`      | `clang-tidy`                                      | The sources are CUDA, and `<dir>` is the toolkit (optional).                                                                                                                                                                                                                                                                                                 |
-| `--cuda-arch <n>`   | `clang-tidy`                                      | The GPU architecture `--cuda` compiles for, `89` or `sm_89` (default: Clang's).                                                                                                                                                                                                                                                                              |
-| `--allow-findings`  | `clang-tidy`                                      | What clang-tidy reports is printed and is no error (optional).                                                                                                                                                                                                                                                                                               |
-| `-- <words>`        | `run`, `upx`, `doxygen`, `coverage`, `clang-tidy` | The words after it are no options. `run`: arguments added to the one tool `--tool` selects. `upx`: arguments for UPX. `doxygen`: settings laid over the Doxyfile, each `KEY=value`. `coverage`: the instrumented executables and libraries. `clang-tidy`: its own command line, which is options, sources and, after another `--`, the compiler's arguments. |
+| Option              | Commands                                                  | Description                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--help`, `-h`      | every command, or none                                    | Print the usage text; taken anywhere ahead of a `--`.                                                                                                                                                                                                                                                                                                                                     |
+| `--manifest <file>` | every command                                             | The manifest (default: `toolkeeper.toml` in the current directory).                                                                                                                                                                                                                                                                                                                       |
+| `--root <dir>`      | every command                                             | The project root (default: the manifest's directory).                                                                                                                                                                                                                                                                                                                                     |
+| `--tier <name>`     | `run`, `list`, `files`, `doctor`                          | Select the tools in one tier (optional).                                                                                                                                                                                                                                                                                                                                                  |
+| `--tool <name>`     | `run`, `list`, `files`, `doctor`                          | Select one tool; repeatable (optional).                                                                                                                                                                                                                                                                                                                                                   |
+| `--staged`          | `run`, `files`                                            | Give tools only the files staged for commit (optional).                                                                                                                                                                                                                                                                                                                                   |
+| `--build-dir <dir>` | `run`, `doctor`                                           | The build directory, for tools that need the compile database; `doctor` checks that it holds one, as a run would.                                                                                                                                                                                                                                                                         |
+| `--prefix <text>`   | `cmake`, `make`                                           | Target name prefix: letters, digits and `. _ + -`, not beginning with `-` or `.` (default: `check-`).                                                                                                                                                                                                                                                                                     |
+| `--check`           | `image`                                                   | Write nothing; exit 1 when a file is missing or stale (optional).                                                                                                                                                                                                                                                                                                                         |
+| `--lock`            | `image`                                                   | First ask the registries for the digest of each image the Dockerfile names, fetch each release archive for its checksum, and write the [lock file](#image) (optional).                                                                                                                                                                                                                    |
+| `--image`           | `install-hooks`                                           | The hooks run their tier in the tools image (optional).                                                                                                                                                                                                                                                                                                                                   |
+| `--catalogue`       | `list`                                                    | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not; given alone.                                                                                                                                                                                                                                                                        |
+| `--package <dir>`   | `cmake`                                                   | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                                                                                                                                                                  |
+| `--input <path>`    | `upx`, `doxygen`                                          | `upx`: the one file it takes. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                                                                                                                                                                             |
+| `--output <path>`   | `upx`, `doxygen`, `coverage`, `sbom`                      | `upx`: the file written, in place of the input being changed where it is (optional). `doxygen`, `coverage`: the directory written into. `sbom`: the file written.                                                                                                                                                                                                                         |
+| `--unpack`          | `upx`                                                     | Write the file as it was before it was packed (optional).                                                                                                                                                                                                                                                                                                                                 |
+| `--test`            | `upx`                                                     | Check that the file is packed and unpacks whole, and write nothing (optional).                                                                                                                                                                                                                                                                                                            |
+| `--allow-unpacked`  | `upx`                                                     | A file UPX does not pack is no error (optional).                                                                                                                                                                                                                                                                                                                                          |
+| `--config <file>`   | `doxygen`                                                 | The Doxyfile (default: the manifest's `config`).                                                                                                                                                                                                                                                                                                                                          |
+| `--profiles <dir>`  | `coverage`                                                | The directory searched for `.profraw` files.                                                                                                                                                                                                                                                                                                                                              |
+| `--ignore <regex>`  | `coverage`                                                | Leave out the source files whose path matches (optional).                                                                                                                                                                                                                                                                                                                                 |
+| `--mcdc`            | `coverage`                                                | Show MC/DC in the annotated sources (optional).                                                                                                                                                                                                                                                                                                                                           |
+| `--quiet`           | `coverage`                                                | Show what llvm-cov warns of only when it fails (optional).                                                                                                                                                                                                                                                                                                                                |
+| `--link`            | `flags`                                                   | Print the flags of the link, in place of the compile's (optional).                                                                                                                                                                                                                                                                                                                        |
+| `--rust`            | `flags`                                                   | Print the flags of rustc, for `RUSTFLAGS`, in place of a C or C++ compiler's (optional).                                                                                                                                                                                                                                                                                                  |
+| `--stats`           | `ccache`, `sccache`                                       | Print the cache's statistics (optional).                                                                                                                                                                                                                                                                                                                                                  |
+| `--zero`            | `ccache`, `sccache`                                       | Set the statistics to zero (optional).                                                                                                                                                                                                                                                                                                                                                    |
+| `--clear`           | `ccache`                                                  | Empty the cache (optional).                                                                                                                                                                                                                                                                                                                                                               |
+| `--cuda <dir>`      | `clang-tidy`                                              | The sources are CUDA, and `<dir>` is the toolkit (optional).                                                                                                                                                                                                                                                                                                                              |
+| `--cuda-arch <n>`   | `clang-tidy`                                              | The GPU architecture `--cuda` compiles for, `89` or `sm_89` (default: Clang's).                                                                                                                                                                                                                                                                                                           |
+| `--allow-findings`  | `clang-tidy`                                              | What clang-tidy reports is printed and is no error (optional).                                                                                                                                                                                                                                                                                                                            |
+| `-- <words>`        | `run`, `upx`, `doxygen`, `coverage`, `clang-tidy`, `sbom` | The words after it are no options. `run`: arguments added to the one tool `--tool` selects. `upx`: arguments for UPX. `doxygen`: settings laid over the Doxyfile, each `KEY=value`. `coverage`: the instrumented executables and libraries. `clang-tidy`: its own command line, which is options, sources and, after another `--`, the compiler's arguments. `sbom`: arguments for Trivy. |
 
 Paths on the command line are taken from the directory toolkeeper is
 started in. Paths in the manifest, such as a `run` of `./check.sh` or a
@@ -228,6 +230,7 @@ base = "ubuntu:24.04"                # the default
 name = "myproject-toolkeeper"        # the image's repository name (default: toolkeeper-tools)
 node = "22-bookworm-slim"            # node image for node tools (the default)
 packages = ["make"]                  # distribution packages beside the tools; omitted: none
+full_only = ["trivy"]                # tools the full image holds and this one does not; omitted: none
 dir  = "docker"                      # where the generated files go; omitted: the root
 # toolkeeper_rev = "..."             # the toolkeeper commit the image builds; omitted: this version's tag
 # toolkeeper_git = "..."             # another repository to build it from, such as a mirror
@@ -249,6 +252,10 @@ version    = "7.1.1"
 with       = ["flake8-bugbear"]
 tiers      = ["nightly"]
 on_finding = "report"
+
+[tool.trivy]
+version = "0.71.0"
+tiers = ["nightly"]
 
 [tool.trailing-whitespace]           # built in: nothing to install
 tiers = ["pr"]
@@ -338,7 +345,7 @@ and what the image installs.
 | `taplo`                   | check, fix                                                                                                                 | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
 | `hadolint`                | check                                                                                                                      | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                         |
 | `gitleaks`                | check                                                                                                                      | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                             |
-| `trivy`                   | check                                                                                                                      | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
+| `trivy`                   | check, `toolkeeper sbom`                                                                                                   | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
 | `osv-scanner`             | check                                                                                                                      | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                 |
 | `semgrep`                 | check                                                                                                                      | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                           |
 | `rustfmt`                 | check, fix                                                                                                                 | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                 |
@@ -444,9 +451,12 @@ itself, or a target that is there but takes more than 40 links to reach
 once the links in its directories are counted.
 
 trivy, osv-scanner and semgrep each scan the whole project once, and use
-the network when they run. A scanner that cannot reach it exits with a
-status other than 0, so the result is `findings` and its own output says
-why.
+the network when they run. A project that leaves them out of the image its
+other jobs pull names them in [`full_only`](#the-full-image), and one whose
+scans advise by day and gate at night writes `on_finding = "report"` and
+runs the gate with `--on-finding fail`. A scanner that cannot reach the
+network exits with a status other than 0, so the result is `findings` and
+its own output says why.
 
 - `trivy` reads lock files and secrets in every file under the root, those
   git ignores too. It fetches its vulnerability database, 1.9 GB, when it
@@ -454,15 +464,21 @@ why.
   new container fetches it. `args = ["--scanners", "secret"]` leaves the
   database out and needs no network. The default arguments need a trivy
   that knows `--skip-version-check`: 0.65.0 does, 0.58.1 does not.
+  `args = ["--scanners", "vuln,secret,misconfig", "--skip-dirs", "build"]`
+  adds the configuration checks and leaves a directory out. Trivy reads
+  `.trivyignore` and `trivy.yaml` in the project root by itself.
 - `osv-scanner` reads the lock files git does not ignore and asks
   `api.osv.dev` about their packages at every run. A project with no lock
   file is a status other than 0 too.
 - `semgrep` reads the files git does not ignore with the rules `config`
   names: a rule file or directory in the project, which needs no network,
   or a set in semgrep's registry, fetched at every run. It has no default
-  rules, so `[tool.semgrep]` without `config` fails at once.
-- trivy and semgrep are given their options that turn off usage reports
-  and the look for a newer version.
+  rules, so `[tool.semgrep]` without `config` fails at once. The set
+  `config = "auto"`, which semgrep chooses for the project, is given only
+  with its usage reports on: `args = ["--metrics=on"]` beside it allows
+  them.
+- trivy and semgrep are started with their usage reports and the look for
+  a newer version turned off.
 
 ### Build tools
 
@@ -919,14 +935,18 @@ toolkeeper upx --unpack --input dist/app --output build/app.unpacked
 toolkeeper doxygen --output build/docs --input include --input src -- GENERATE_LATEX=NO
 toolkeeper coverage --profiles build --output build/coverage --mcdc -- build/app_test
 toolkeeper clang-tidy -- src/app.c -- -std=c11 -Iinclude
+toolkeeper sbom --output build/sbom.cdx.json -- --skip-dirs build
 ```
 
 Each reads the manifest as any command does, calls the tool the manifest
 names at the version it wants, with the manifest's `args`, and does what
-its function is described as doing above. It exits 0 when the work is
-done, 1 when the tool ran and failed, and 2 when it could not be run: the
-manifest does not name it, it is not installed or is at another version,
-or the command line is wrong.
+its function is described as doing above. `sbom` has no function: it
+writes what the lock files under the project root name to one file, whose
+directory it makes, checks nothing and needs no network. The `args` of
+`[tool.trivy]` are the check's and not read for it. Each command exits 0
+when the work is done, 1 when the tool ran and failed, and 2 when it could
+not be run: the manifest does not name it, it is not installed or is at
+another version, or the command line is wrong.
 
 `toolkeeper upx` takes one file a call, so a directory of them is the
 shell's to walk. xargs goes on past a file that fails, and then exits with
@@ -1316,6 +1336,36 @@ docker compose -f docker-compose.toolkeeper.yml pull toolkeeper \
        && docker compose -f docker-compose.toolkeeper.yml push toolkeeper; }
 ```
 
+#### The full image
+
+Each tool in `[image] full_only` is left out of the tools image, which
+every job pulls, and is in the full image, for the jobs that call it:
+
+```toml
+[image]
+full_only = ["osv-scanner", "semgrep", "trivy"]   # about 0.5 GB
+```
+
+```bash
+docker compose -f docker-compose.toolkeeper.yml run --rm toolkeeper-full run --tier nightly
+```
+
+- The full image is the Dockerfile's stage `full`: the tools image and, on
+  top of it, those tools, so a tier may mix both kinds and another image
+  copies `/opt/toolkeeper` from it as from the tools image. Python tools
+  share one environment there, so one that is left out may bring another
+  version of a package a check depends on; the tools image keeps its own.
+- The compose file's service `toolkeeper-full` runs it, under the tools
+  image's name and tag with `-full` behind. The service has the compose
+  profile `full`, so `docker compose build` and `pull` take it only when
+  they name it. A build that names no stage makes the tools image.
+- In the tools image a run of such a tool finds it missing, and is
+  `unusable`: keep it out of the tiers run there, a hook's above all.
+- A tool is named there only if the tools image would install it. A
+  built-in check, a project command, and what [the share](#the-share)
+  installs are refused. Without `full_only` neither the stage nor the
+  service is written.
+
 #### The share
 
 An image that builds the project takes what needs its build, and none of
@@ -1372,6 +1422,7 @@ The [examples](#examples) show a job.
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tier`         | The tier to run (required).                                                                                                                 |
 | `compose-file` | The generated compose file, as a path from the workspace (default: `docker-compose.toolkeeper.yml`, its place when `[image] dir` is unset). |
+| `service`      | The compose file's service: `toolkeeper-full` for a tier that holds a [full image](#the-full-image)'s tool (default: `toolkeeper`).         |
 
 - The step is one `docker compose run` of the generated service, as the
   runner's user. Docker builds the image when it holds none under the

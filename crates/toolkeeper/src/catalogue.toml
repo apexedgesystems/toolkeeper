@@ -19,6 +19,7 @@
 #               run once, with no file list. So is a command without
 #               `{files}`, when a file matches.
 # config_args   placed first when the manifest sets `config`.
+# env           variables the check is started with.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
 #               a tool versioned with the toolchain it belongs to.
@@ -206,12 +207,15 @@ image = "ghcr.io/google/osv-scanner:v{version}"
 image_path = "/osv-scanner"
 
 # The manifest's `config` names the rules: there is no default set, and with
-# --metrics=off semgrep fetches none of its own choosing. No subcommand, as
-# for osv-scanner: `scan` is the default one. Asked its version alone,
+# the metrics off semgrep fetches none of its own choosing. They are turned
+# off by the variable, since --metrics may be given once: it is the
+# manifest's to give. No subcommand, as for osv-scanner: `scan` is the
+# default one. Asked its version alone,
 # semgrep first looks for a newer one, for over a minute with no network.
 [semgrep]
 version_args = ["--version", "--disable-version-check"]
-check = ["--error", "--metrics=off", "--disable-version-check"]
+check = ["--error", "--disable-version-check"]
+env   = { SEMGREP_SEND_METRICS = "off" }
 config_args = ["--config", "{config}"]
 pip   = "semgrep=={version}"
 

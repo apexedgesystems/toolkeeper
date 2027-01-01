@@ -9,7 +9,7 @@ use crate::manifest::Tool;
 
 /// The commands beside `run` that call a tool: the tool, and the command
 /// with its options as the README writes them.
-const COMMANDS: [(&str, &str); 6] = [
+const COMMANDS: [(&str, &str); 7] = [
     (
         "upx",
         "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
@@ -29,6 +29,7 @@ const COMMANDS: [(&str, &str); 6] = [
          [-- <args>]",
     ),
     ("ccache", "ccache --stats | --zero | --clear"),
+    ("trivy", "sbom --output <file> [-- <args>]"),
     ("sccache", "sccache --stats | --zero"),
 ];
 

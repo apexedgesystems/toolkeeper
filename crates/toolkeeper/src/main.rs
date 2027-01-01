@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use manifest::Project;
+use manifest::{OnFinding, Project};
 
 /* ----------------------------- Constants ----------------------------- */
 
@@ -55,6 +55,8 @@ Commands:
   sccache        the same for sccache, which has no --clear
   clang-tidy     run the manifest's clang-tidy on the sources named, without
                  a compile database; exit 1 when it fails
+  sbom           write a CycloneDX bill of materials of the project with the
+                 manifest's Trivy; exit 1 when Trivy fails
 
 Options:
   --help, -h          print this text, with a command or without one
@@ -65,6 +67,9 @@ Options:
   --tier <name>       run, list, files, doctor: select the tools in one tier
   --tool <name>       run, list, files, doctor: select one tool; repeatable
   --fix               run: apply each tool's fix mode instead of checking
+  --on-finding <policy>
+                      run: fail or report, for every tool of this run, in place
+                      of the manifest's on_finding
   --staged            run, files: give tools only the files staged for commit
   --hook <name>       run: the tier [hooks] gives this git hook, so not with --tier;
                       pre-commit implies --staged
@@ -90,7 +95,8 @@ Options:
   --input <path>      upx: the one file it takes; doxygen: a file or directory it
                       reads, repeatable
   --output <path>     upx: the file written, in place of the input being changed
-                      where it is; doxygen, coverage: the directory written into
+                      where it is; doxygen, coverage: the directory written into;
+                      sbom: the file written
   --allow-unpacked    upx: a file UPX does not pack is no error: it stays as it
                       was, and --output becomes a copy of it
   --unpack            upx: write the file as it was before it was packed
@@ -117,11 +123,12 @@ Options:
                       coverage: the instrumented executables and libraries;
                       clang-tidy: its own command line, which is options, sources
                       and after another -- the compiler's arguments
+                      sbom: arguments for Trivy
 ";
 
 /// The commands `USAGE` lists. A first word that is none of them is refused
 /// before the manifest is looked for.
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 18] = [
     "run",
     "list",
     "files",
@@ -139,6 +146,7 @@ const COMMANDS: [&str; 17] = [
     "ccache",
     "sccache",
     "clang-tidy",
+    "sbom",
 ];
 
 /* ----------------------------- Types ----------------------------- */
@@ -157,6 +165,7 @@ struct Opts {
     /// `--rust`, `--stats`, `--zero`, `--clear`, `--allow-findings`.
     switches: Vec<String>,
     hook: Option<String>,
+    on_finding: Option<OnFinding>,
     /// What follows `--`, or the words of `flags`: its subject and names.
     extra: Vec<String>,
     report: Option<PathBuf>,
@@ -191,8 +200,10 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--verbose" => &["run"],
-        "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy"],
+        "--fix" | "--hook" | "--jobs" | "--on-finding" | "--report" | "--summary" | "--verbose" => {
+            &["run"]
+        }
+        "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
         "--package" => &["cmake"],
@@ -200,7 +211,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
         "--input" => &["upx", "doxygen"],
-        "--output" => &["upx", "doxygen", "coverage"],
+        "--output" => &["upx", "doxygen", "coverage", "sbom"],
         "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
         "--config" => &["doxygen"],
         "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
@@ -274,6 +285,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
                 o.jobs = Some(n.max(1));
             }
             "--hook" => o.hook = Some(value()?),
+            "--on-finding" => {
+                o.on_finding = Some(match value()?.as_str() {
+                    "fail" => OnFinding::Fail,
+                    "report" => OnFinding::Report,
+                    _ => return Err("--on-finding takes fail or report".to_owned()),
+                });
+            }
             "--input" => o.inputs.push(value()?.into()),
             "--output" => o.output = Some(value()?.into()),
             "--config" => o.config = Some(value()?.into()),
@@ -289,6 +307,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             other => return Err(format!("unknown option `{other}`")),
         }
     }
+    together(&o, &given)?;
+    Ok(o)
+}
+
+/// Refuse options that do not go together. `given` holds each option once.
+fn together(o: &Opts, given: &[String]) -> Result<(), String> {
     // A hook and a tier would each name the tier to run, and running one
     // would pass or fail in place of the other.
     if o.hook.is_some() && o.tier.is_some() {
@@ -320,7 +344,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
                 .to_owned(),
         );
     }
-    Ok(o)
+    Ok(())
 }
 
 /// Print `text` on standard output.
@@ -590,6 +614,7 @@ fn run_tools(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let mut ctx = run::Ctx {
         root,
+        on_finding: o.on_finding,
         verbose: o.on("--verbose"),
         build_dir: o.build_dir,
         fix,
@@ -655,10 +680,7 @@ fn run_tools(
     ran.and(written).map(|()| report.code)
 }
 
-/// One of the commands a build calls, `upx`, `doxygen`, `coverage`, `command`,
-/// `ccache` or `sccache`, with what the command line gave it.
-/// One of the commands a build calls, `upx`, `doxygen`, `coverage` or
-/// `clang-tidy`, with what the command line gave it.
+/// One of the commands a build calls, with what the command line gave it.
 fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
     match o.command.as_str() {
         "upx" => {
@@ -707,6 +729,10 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
                 (None, None) => None,
             };
             build::clang_tidy(project, root, cuda, o.on("--allow-findings"), &o.extra)
+        }
+        "sbom" => {
+            let output = o.output.as_deref().ok_or("sbom needs --output")?;
+            build::sbom(project, root, output, &o.extra)
         }
         _ => {
             let (Some(profiles), Some(output)) = (&o.profiles, &o.output) else {
@@ -820,7 +846,8 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             hook::install(&project, &manifest, &root, o.on("--image"))?,
             0,
         ),
-        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" | "clang-tidy" => {
+        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" | "clang-tidy"
+        | "sbom" => {
             return build_command(&o, &project, &root);
         }
         "remove-hooks" => (hook::remove(&root)?, 0),

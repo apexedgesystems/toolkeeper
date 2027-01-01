@@ -1,6 +1,6 @@
 //! The commands a build calls beside compiling. Each runs the tool the
-//! manifest names, at the version it names, with the manifest's `args` ahead
-//! of the call's own. The tool's output is the build's.
+//! manifest names, at the version it names, and says what of the manifest's
+//! `args` it gives the tool. The tool's output is the build's.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -224,6 +224,27 @@ pub fn upx(
         None => crate::complain(&format!("UPX did not pack {input}: it stays as it was")),
     }
     Ok(0)
+}
+
+/// Write what the project at `root` is made of, as its lock files say, into
+/// the file `output`: a `CycloneDX` bill of materials, by Trivy. The
+/// manifest's `args` are the check's, which choose what is scanned for, and
+/// nothing is here; `args` are the call's own.
+pub fn sbom(project: &Project, root: &Path, output: &Path, args: &[String]) -> Result<u8, String> {
+    let (_, bin) = tool(project, "trivy", root)?;
+    let output = absolute(output)?;
+    if let Some(dir) = output.parent() {
+        std::fs::create_dir_all(dir).map_err(at(dir))?;
+    }
+    let mut command = Command::new(bin);
+    command
+        .args(["fs", "--format", "cyclonedx", "--skip-version-check"])
+        .args(["--disable-telemetry", "--output"])
+        .arg(output)
+        .args(args)
+        .arg(".")
+        .current_dir(root);
+    Ok(u8::from(!ran(&mut command, false)?))
 }
 
 /// Generate documentation with Doxygen into the directory `output`. The

@@ -80,6 +80,9 @@ pub struct Image {
     /// Distribution packages installed beside the tools: what the project's
     /// own commands call, such as `make`.
     pub packages: Vec<String>,
+    /// Tools the tools image leaves out and the Dockerfile's stage `full`
+    /// holds beside all the others.
+    pub full_only: Vec<String>,
     /// The git repository the image builds toolkeeper from; toolkeeper's own
     /// when omitted.
     pub toolkeeper_git: Option<String>,
@@ -118,6 +121,7 @@ struct ToolDef {
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
     config_args: Vec<String>,
+    env: BTreeMap<String, String>,
     needs: Option<String>,
     serial: bool,
     unread: Option<String>,
@@ -230,6 +234,8 @@ pub struct Tool {
     pub check: Option<Vec<String>>,
     pub fix: Option<Vec<String>>,
     pub config: Option<String>,
+    /// Variables the tool is started with, over the run's own environment.
+    pub env: BTreeMap<String, String>,
     /// What a build's call of the tool begins with, placeholders
     /// unexpanded: what the catalogue places first when the manifest sets
     /// `config`, then the manifest's `args`. `None`: no build calls the
@@ -245,9 +251,17 @@ pub struct Tool {
     pub recipe: Recipe,
     /// Packages installed beside the tool, by the same installer.
     pub with: Vec<String>,
+    /// The tools image leaves the tool out: the stage `full` installs it.
+    pub full_only: bool,
 }
 
 impl Tool {
+    /// Whether the image's share installs the tool, and not the tools
+    /// image: a build calls it, or it reads a build's compile database.
+    pub fn in_share(&self) -> bool {
+        self.build.is_some() || self.needs_compile_db
+    }
+
     /// What a build's call of the tool begins with, `{config}` being the
     /// manifest's `config` under `root`. Nothing where no build calls it.
     pub fn build_args(&self, root: &Path) -> Vec<String> {
@@ -319,6 +333,7 @@ fn resolve(
     // asked, and nothing of how it is run.
     if entry.run.is_some() {
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
+        def.env.clear();
     }
 
     let (first, mut check) = match entry.run.map(Cmd::into_args) {
@@ -403,12 +418,14 @@ fn resolve(
         check,
         fix,
         config: entry.config,
+        env: def.env,
         build,
         needs_compile_db: needs.is_some(),
         serial: def.serial,
         unread: def.unread,
         recipe,
         with: entry.with,
+        full_only: false,
         name,
     })
 }
@@ -487,6 +504,20 @@ impl Project {
             }
             validate(&name, &entry)?;
             tools.push(resolve(name, entry, &mut catalogue)?);
+        }
+        // A name that would change nothing is refused: one not in the
+        // manifest, or of a tool no stage for the checks installs.
+        for name in &file.image.full_only {
+            let tool = tools.iter_mut().find(|t| &t.name == name);
+            let tool = tool.ok_or_else(|| {
+                format!("[image] full_only: tool `{name}` is not in the manifest")
+            })?;
+            if tool.in_share() || matches!(tool.recipe, Recipe::Builtin | Recipe::Project) {
+                return Err(format!(
+                    "[image] full_only: the tools image does not install `{name}`"
+                ));
+            }
+            tool.full_only = true;
         }
         for (hook, tier) in &file.hooks {
             if !HOOKS.contains(&hook.as_str()) {

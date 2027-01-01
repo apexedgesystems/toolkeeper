@@ -1491,7 +1491,7 @@ expect "semgrep is asked its version without its look for a newer one" 0 $? "fou
 printf '[tool.trivy]\nconfig = "t.yaml"\nargs = ["-x"]\n[tool.osv-scanner]\nconfig = "o.toml"\nargs = ["-x"]\n[tool.semgrep]\nconfig = "rules"\nargs = ["-x"]\n' >toolkeeper.toml
 out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | tr '\n' ' ')
 expect "a scanner runs once: its config leads, a finding fails it, and its args end the command" 0 0 \
-	"^osv-scanner --config o.toml --recursive $PWD -x semgrep --config rules --error --metrics=off --disable-version-check -x trivy --config t.yaml fs --exit-code 1 --skip-version-check --disable-telemetry $PWD -x " "$out"
+	"^osv-scanner --config o.toml --recursive $PWD -x semgrep --config rules --error --disable-version-check -x trivy --config t.yaml fs --exit-code 1 --skip-version-check --disable-telemetry $PWD -x " "$out"
 cp scan/trivy scan/gitleaks
 printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
 out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | head -n 1)
@@ -4113,6 +4113,111 @@ chmod +x "$CAT"/check-*
 out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
 expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
 
+# --- the full image, one run's on_finding and a bill of materials --------------------
+# The tools [image] full_only names are in the Dockerfile's stage `full` and
+# not in the tools image, which stays the one a build makes that names no
+# stage. Beside each kind left out is one of its kind that is not.
+fresh
+printf '[tool.%s]\nversion = "%s"\n' black 24.8.0 semgrep 1.165.0 shfmt 3.12.0 trivy 0.71.0 prettier 3.1.0 clang-format 21 >every.toml
+{
+	cat every.toml
+	printf '[image]\nfull_only = ["semgrep", "trivy"]\n'
+} >toolkeeper.toml
+"$TK" image >/dev/null
+part() { # <first line> <line after the last>: that much of the Dockerfile, as one line
+	sed -n "/^$1/,/^$2/p" toolkeeper.Dockerfile | tr -s '\n\\ ' ' '
+}
+expect "full image: the tools image holds none of the tools left out of it" 0 0 '^0 1 1$' \
+	"$(part '# The tools image' '# The full image' | grep -c -e trivy -e semgrep) $(part '# The tools image' '# The full image' | grep -c 'pip install --no-cache-dir black==24.8.0 COPY') $(grep -c '^FROM ubuntu:24.04 AS tools$' toolkeeper.Dockerfile)"
+expect "full image: its stage adds them to the tools image, the Python ones in one environment with that image's, and ends as an ordinary user" 0 0 \
+	'^# The full image: [^#]* FROM tools AS full USER root RUN python3 -m venv /opt/toolkeeper/python && /opt/toolkeeper/python/bin/pip install --no-cache-dir black==24.8.0 semgrep==1.165.0 COPY --from=ghcr.io/aquasecurity/trivy:0.71.0 /usr/local/bin/trivy /opt/toolkeeper/bin/trivy USER 1000:1000 # A build' \
+	"$(part '# The full image' '# A build')"
+expect "full image: the last stage is the tools image" 0 0 '^FROM tools USER 1000:1000 $' "$(tail -n 2 toolkeeper.Dockerfile | tr '\n' ' ')"
+# shellcheck disable=SC2016
+expect "full image: a service of its own, in a profile, builds that stage under the tools image's tag and a suffix" 0 0 \
+	'^ toolkeeper: image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:\([0-9a-f]\{16\}\) .* toolkeeper-full: profiles: \["full"\] image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:\1-full build: context: . dockerfile: toolkeeper.Dockerfile target: full init: true ' \
+	"$(sed -n '/^  toolkeeper:/,$p' docker-compose.toolkeeper.yml | tr -s '\n ' ' ')"
+# What the tools image lacks of the distribution's, node and the Rust
+# toolchain comes with the first tool left out that needs it.
+{
+	cat every.toml
+	printf '[tool.cppcheck]\n[tool.rustfmt]\nversion = "1.89"\n[image]\nfull_only = ["cppcheck", "prettier", "rustfmt"]\n'
+} >toolkeeper.toml
+"$TK" image >/dev/null
+expect "full image: a distribution package, a node tool and a Rust tool are left out, with what each brings" 0 0 '^0$' \
+	"$(part '# The tools image' 'FROM node:' | grep -c -e cppcheck -e --from=node -e libatomic1 -e --from=rust)"
+expect "full image: and its stage takes them from stages of its own, with a script for every package" 0 0 \
+	'^FROM node:22-bookworm-slim AS node-full .* FROM rust:1.89-slim AS rust-full .* FROM tools AS full USER root COPY .*packages="ca-certificates git libatomic1 python3-venv" set -- clang-format cppcheck .* RUN sh /opt/toolkeeper/apt.sh COPY --from=node-full /opt/toolkeeper/node /opt/toolkeeper/node COPY --from=rust-full /opt/rust /opt/toolkeeper/rust USER ' \
+	"$(part 'FROM node:' '# A build')"
+cp every.toml toolkeeper.toml
+"$TK" image >/dev/null
+expect "full image: a manifest that leaves no tool out has one service, and no stage beside the tools image's" 0 0 '^0 1$' \
+	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e full -e 'AS tools$') $(grep -c '^    image: ' docker-compose.toolkeeper.yml)"
+while IFS='|' read -r name why; do
+	printf '[image]\nfull_only = ["%s"]\n[tool.ccache]\n[tool.clang-tidy]\n[tool.check-symlinks]\n[tool.own]\nrun = "true"\n' "$name" >toolkeeper.toml
+	out=$("$TK" list 2>&1)
+	expect "full image: $name, which the tools image would not install, is refused" 2 $? "\[image\] full_only: $why" "$out"
+done <<'T'
+absent|tool .absent. is not in the manifest$
+ccache|the tools image does not install .ccache.$
+clang-tidy|the tools image does not install .clang-tidy.$
+check-symlinks|the tools image does not install .check-symlinks.$
+own|the tools image does not install .own.$
+T
+# What the manifest says of findings holds for every run but one that says
+# otherwise itself, and a tool that cannot run is unusable either way.
+cat >toolkeeper.toml <<'T'
+[tool.advises]
+run        = "false"
+on_finding = "report"
+
+[tool.gates]
+run = "false"
+T
+for c in "advises  0 (reported)" "advises fail 1 FINDINGS" "gates  1 FINDINGS" "gates report 0 (reported)"; do
+	IFS=' ' read -r tool policy want shown <<<"${c/  / - }"
+	[ "$policy" = - ] && policy=
+	out=$("$TK" run --tool "$tool" ${policy:+--on-finding "$policy"} 2>&1)
+	expect "on_finding: a finding of the tool that $tool, in a run that says ${policy:-nothing}, is shown as $shown" "$want" $? "$shown" "$out"
+done
+out=$("$TK" run --on-finding warn 2>&1)
+expect "on_finding: another word is refused" 2 $? '^toolkeeper: --on-finding takes fail or report$' "$out"
+printf '[tool.gone]\nrun = "./gone"\n' >toolkeeper.toml
+out=$("$TK" run --on-finding report 2>&1)
+expect "on_finding: a tool that cannot run is unusable in a run that only reports" 2 $? 'UNUSABLE' "$out"
+# semgrep's usage reports are off by a variable, which the option it may be
+# given once can answer. A command of the manifest's own is started without.
+mkdir bin
+# shellcheck disable=SC2016
+stand_in bin/semgrep "" 'echo "metrics=$SEMGREP_SEND_METRICS $*"'
+printf '[tool.semgrep]\nconfig = "auto"\nargs = ["--metrics=on"]\n' >toolkeeper.toml
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --report r.json 2>&1)
+expect "semgrep: its usage reports are off by a variable, and --metrics is the manifest's to give" 0 $? \
+	'^metrics=off --config auto --error --disable-version-check --metrics=on$' "$out"
+out=$(PATH="$PWD/bin:$PATH" "$TK" run 2>&1)
+expect "semgrep: with no report written too" 0 $? '^metrics=off ' "$out"
+printf '[tool.semgrep]\nrun = ["semgrep", "ci"]\n' >toolkeeper.toml
+out=$(PATH="$PWD/bin:$PATH" SEMGREP_SEND_METRICS=mine "$TK" run 2>&1)
+expect "semgrep: the manifest's own command is given the caller's variables alone" 0 $? '^metrics=mine ci$' "$out"
+# The bill of materials, by a stand-in that writes where it is told.
+# shellcheck disable=SC2016
+stand_in bin/trivy "Version: 0.71.0" 'echo "$PWD $*" >"$7"; exit "${FAILS:-0}"'
+printf '[tool.trivy]\nversion = "0.71.0"\nargs = ["--scanners", "secret"]\n' >toolkeeper.toml
+mkdir sub
+out=$(cd sub && PATH="$W/../nowhere:$PWD/../bin:$PATH" "$TK" sbom --manifest ../toolkeeper.toml --output new/dir/s.json -- --skip-dirs build 2>&1)
+expect "sbom: Trivy writes the file of the call, in a directory made for it, of the project root, with the call's arguments and not the check's" 0 $? \
+	"^$PWD fs --format cyclonedx --skip-version-check --disable-telemetry --output $PWD/sub/new/dir/s.json --skip-dirs build \.\$" "$(cat sub/new/dir/s.json 2>&1)$out"
+out=$(FAILS=5 PATH="$PWD/bin:$PATH" "$TK" sbom --output s.json 2>&1)
+expect "sbom: Trivy's failure is exit 1" 1 $?
+out=$(PATH="$PWD/bin:$PATH" "$TK" sbom 2>&1)
+expect "sbom: it needs the file to write" 2 $? '^toolkeeper: sbom needs --output$' "$out"
+sed -i 's/0\.71\.0/0.70.0/' toolkeeper.toml
+out=$(PATH="$PWD/bin:$PATH" "$TK" sbom --output s.json 2>&1)
+expect "sbom: another Trivy than the manifest's is refused" 2 $? '^toolkeeper: trivy: installed 0.71.0, wanted 0.70.0$' "$out"
+printf '[tool.own]\nrun = "true"\n' >toolkeeper.toml
+out=$("$TK" sbom --output s.json 2>&1)
+expect "sbom: a manifest without trivy is refused" 2 $? '^toolkeeper: the manifest has no \[tool.trivy\]$' "$out"
+
 # --- the action's step ------------------------------------------------------------
 # The action's one step, as its file gives it and under the shell options a
 # runner gives a bash step, with a stand-in for docker that records the user
@@ -4125,12 +4230,12 @@ printf '%s\n' "$TOOLKEEPER_UID:$TOOLKEEPER_GID" "$@" >"$SEEN"
 exit 3
 S
 chmod +x "$W/stub/docker"
-SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh"
-expect "the action's step runs the tier in the compose file's service as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
-	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
+SEEN="$W/seen" TIER=pr SERVICE=toolkeeper-full COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh"
+expect "the action's step runs the tier in the service it is given as the runner's user, the job summary mounted for it, and ends with its exit status" 3 $? \
+	"^$(id -u):$(id -g) compose -f ci/compose.yml run --rm -T -v $W/summary.md:/summary.md toolkeeper-full run --tier pr --summary /summary.md\$" "$(tr '\n' ' ' <"$W/seen" | sed 's/ $//')"
 rm "$W/seen"
 stand_in "$W/stub/id" "" "exit 1"
-SEEN="$W/seen" TIER=pr COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh" 2>/dev/null
+SEEN="$W/seen" TIER=pr SERVICE=toolkeeper COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh" 2>/dev/null
 expect "where the runner's ids cannot be read the step fails, and docker is not started" 1 $? '^none$' "$([ -e "$W/seen" ] && echo started || echo none)"
 rm -r "$W/stub" "$W/step.sh"
 

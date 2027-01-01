@@ -26,9 +26,20 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper ccache` and `toolkeeper sccache`, which print or zero the
   cache's statistics, and for ccache empty it; `sccache` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper clang-tidy`, which runs the manifest's clang-tidy on named
   sources with the compiler's arguments of the call, CUDA sources among
   them, for a build without a compile database.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `[image] full_only`, the tools left out of the tools image and installed
+  in the Dockerfile's stage `full`, which the compose service
+  `toolkeeper-full` runs; the action's `service` input chooses it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `run --on-finding <policy>`, which makes the findings of one run fail it
+  or only be reported, whatever the manifest says.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper sbom --output <file>`, which writes a CycloneDX bill of
+  materials of the project with the manifest's Trivy.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
@@ -120,6 +131,9 @@ entry that begins with **Breaking:**.
   one square bracket than of the other, or a backslash at the end.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The clang-tidy check reads C sources, `*.c`, as well.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `[tool.semgrep]` takes `--metrics` in its `args`, which
+  `config = "auto"` needs; the usage reports stay off without it.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one

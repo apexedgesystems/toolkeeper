@@ -74,6 +74,8 @@ pub struct Ctx {
     /// Keep what tools without a file list print, for a report. They still
     /// print as they go.
     pub capture: bool,
+    /// What a finding does in this run, in place of each tool's own.
+    pub on_finding: Option<OnFinding>,
     /// Show what a tool that is given files prints when it passes as well.
     pub verbose: bool,
     pub jobs: usize,
@@ -357,6 +359,7 @@ fn run_batches(
                 output(
                     Command::new(bin)
                         .args(expand(template, tool, ctx, batch))
+                        .envs(&tool.env)
                         .current_dir(&ctx.root)
                         .stdin(Stdio::null()),
                 )
@@ -428,6 +431,7 @@ fn run_whole(
     if !ctx.capture {
         let status = Command::new(bin)
             .args(args)
+            .envs(&tool.env)
             .current_dir(&ctx.root)
             .stdin(Stdio::null())
             .status()
@@ -439,6 +443,7 @@ fn run_whole(
     // scope once the child is started, so the pipe ends when the child does.
     let mut child = Command::new(bin)
         .args(args)
+        .envs(&tool.env)
         .current_dir(&ctx.root)
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(failed)?)
@@ -872,9 +877,10 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let mut entries = Vec::with_capacity(tools.len());
     for (tool, d) in tools.iter().zip(done) {
         let d = d.expect("every tool was run");
+        let on_finding = ctx.on_finding.unwrap_or(tool.on_finding);
         let (result, reason, label) = match &d.outcome {
             Outcome::Pass => ("pass", None, "pass".to_owned()),
-            Outcome::Findings if tool.on_finding == OnFinding::Report => {
+            Outcome::Findings if on_finding == OnFinding::Report => {
                 ("reported", None, "findings (reported)".to_owned())
             }
             Outcome::Findings => {
@@ -999,6 +1005,7 @@ mod tests {
             staged: Some(names),
             extra: Vec::new(),
             capture: false,
+            on_finding: None,
             verbose: false,
             jobs: 4,
         };
