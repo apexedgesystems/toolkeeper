@@ -204,9 +204,17 @@ fn package_name(package: &str) -> Option<&str> {
     (named && !rest.contains(';') && name.contains(char::is_alphanumeric)).then_some(name)
 }
 
+/// Whether cargo's arguments `args` select packages, with `-p` or
+/// `--package`. Those after a `--` are another program's.
+pub fn names_package(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a.starts_with("-p") || a == "--package" || a.starts_with("--package="))
+}
+
 /// The arguments of one invocation of `tool` over `files`: `template` with
-/// its placeholders filled in and the run's extra arguments added, ahead of
-/// the first file list or, without one, at the end.
+/// its placeholders filled in and the run's extra arguments added, at
+/// `{args}`, else ahead of the first file list or, without one, at the end.
 fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
     let build = ctx
         .build_dir
@@ -215,11 +223,28 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         .unwrap_or_default();
     let mut args = Vec::with_capacity(template.len() + ctx.extra.len() + files.len());
     let mut extra = ctx.extra.as_slice();
+    // cargo ignores a `-p` beside `--workspace`, so the whole workspace is
+    // asked for only where no package is.
+    let some = names_package(template) || names_package(extra);
+    // A tool that runs elsewhere than in the root is given its config by a
+    // path that leads there from anywhere.
+    let config = tool.config.as_deref().map(|c| match tool.dir {
+        Some(_) => ctx.root.join(c).to_string_lossy().into_owned(),
+        None => c.to_owned(),
+    });
+    let config = config.unwrap_or_default();
+    let placed = template.iter().any(|a| a == "{args}");
     for a in template {
-        if a == "{files}" {
+        if a == "{args}" {
+            args.extend_from_slice(std::mem::take(&mut extra));
+        } else if a == "{packages}" {
+            args.extend((!some).then(|| "--workspace".to_owned()));
+        } else if a == "{files}" {
             // Options go ahead of the paths: some tools stop reading them at
             // the first path.
-            args.extend_from_slice(std::mem::take(&mut extra));
+            if !placed {
+                args.extend_from_slice(std::mem::take(&mut extra));
+            }
             // A path is never read as an option: `-x` is passed as `./-x`.
             args.extend(files.iter().map(|f| {
                 if f.starts_with('-') {
@@ -232,7 +257,7 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
             args.push(
                 a.replace("{build_dir}", &build)
                     .replace("{root}", &ctx.root.to_string_lossy())
-                    .replace("{config}", tool.config.as_deref().unwrap_or_default()),
+                    .replace("{config}", &config),
             );
         }
     }
@@ -503,7 +528,7 @@ fn run_declared(
     Ok((worst, shown))
 }
 
-/// Run a tool that takes no file list, once, in the project root. Its output
+/// Run a tool that takes no file list, once, in its directory. Its output
 /// goes to the terminal as it is produced. With `ctx.capture` it is also
 /// kept: both streams go into one pipe, so their order is the tool's.
 /// Returns an error when the tool could not be started, or is a built-in
@@ -519,7 +544,7 @@ fn run_whole(
         let status = Command::new(bin)
             .args(args)
             .envs(&tool.env)
-            .current_dir(&ctx.root)
+            .current_dir(tool.workdir(&ctx.root))
             .stdin(Stdio::null())
             .status()
             .map_err(failed)?;
@@ -531,7 +556,7 @@ fn run_whole(
     let mut child = Command::new(bin)
         .args(args)
         .envs(&tool.env)
-        .current_dir(&ctx.root)
+        .current_dir(tool.workdir(&ctx.root))
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(failed)?)
         .stderr(writer)
@@ -828,8 +853,11 @@ fn missing(bin: &str) -> String {
 /// wanted, or why there is none here. It is what a build calls.
 pub fn installed(tool: &Tool, root: &Path) -> Result<PathBuf, String> {
     let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
+    if let Some(dir) = tool.dir.as_deref().filter(|d| !root.join(d).is_dir()) {
+        return Err(format!("its `dir` {dir} is not a directory here"));
+    }
     if let Some(wanted) = tool.version.as_deref() {
-        match tool.installed_version(&bin) {
+        match tool.installed_version(&bin, root) {
             Some(found) if version_ok(wanted, &found) => {}
             Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
             None => return Err("version unknown".to_owned()),
@@ -897,7 +925,7 @@ impl Tool {
 
     /// The version the installed binary reports, when it reports one. A
     /// query that fails says nothing about the version, whatever it prints.
-    pub fn installed_version(&self, bin: &Path) -> Option<String> {
+    pub fn installed_version(&self, bin: &Path, root: &Path) -> Option<String> {
         if let (true, Recipe::Pip(package)) = (self.version_args.is_empty(), &self.recipe) {
             return pip_version(bin, package);
         }
@@ -908,6 +936,7 @@ impl Tool {
         let query = output(
             Command::new(reporter)
                 .args(&self.version_args)
+                .current_dir(self.workdir(root))
                 .stdin(Stdio::null()),
         );
         let out = query.ok().filter(|o| o.status.success())?;

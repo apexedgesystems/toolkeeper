@@ -415,6 +415,8 @@ struct Archives {
     mounts: String,
     unpacked: String,
     xz: bool,
+    /// Whether a path in an archive names the machine.
+    machine: bool,
 }
 
 impl Archives {
@@ -439,10 +441,13 @@ impl Archives {
                  names; give the tool one"
             ));
         };
-        let fill =
-            |text: &str, arch: &str| text.replace("{version}", version).replace("{arch}", arch);
+        let fill = |text: &str, arch: &str, machine: &str| {
+            text.replace("{version}", version)
+                .replace("{arch}", arch)
+                .replace("{machine}", machine)
+        };
         for (arch, machine) in ARCHS {
-            let url = fill(url, arch).replace("{machine}", machine);
+            let url = fill(url, arch, machine);
             let sum = digest(&url)?.map(|sum| format!("--checksum={sum} "));
             let _ = writeln!(
                 self.stages,
@@ -458,8 +463,9 @@ impl Archives {
         let _ = writeln!(
             self.unpacked,
             "tar -xOf /tmp/{name} \"{}\" >{PREFIX}/bin/{bin}\nchmod 755 {PREFIX}/bin/{bin}",
-            fill(path, "$1")
+            fill(path, "$1", "$machine")
         );
+        self.machine |= path.contains("{machine}");
         let packed = Path::new(url).extension();
         self.xz |= packed.is_some_and(|x| x.eq_ignore_ascii_case("xz"));
         Ok(())
@@ -479,6 +485,11 @@ impl Archives {
         } else {
             ""
         };
+        let machine = if self.machine {
+            "case $1 in\narm64) machine=aarch64 ;;\n*) machine=x86_64 ;;\nesac\n"
+        } else {
+            ""
+        };
         format!(
             "COPY <<'EOF' /tmp/unpack.sh\n\
              #!/bin/sh\n\
@@ -486,7 +497,7 @@ impl Archives {
              # out of its archive, which the build mounts. $1 is the architecture the\n\
              # image is built for.\n\
              set -eu\n\
-             {install}\
+             {machine}{install}\
              mkdir -p {PREFIX}/bin\n\
              {}EOF\n\n\
              ARG TARGETARCH\n\
@@ -984,11 +995,12 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
         let found = path
             .as_deref()
             .filter(|_| probed)
-            .and_then(|p| t.installed_version(p));
+            .and_then(|p| t.installed_version(p, root));
         let no_db = t.needs_compile_db
             && build_dir.is_some_and(|d| !d.join("compile_commands.json").is_file());
         let verdict = match (&path, wanted, found.as_deref()) {
             (None, _, _) => "MISSING",
+            _ if !t.workdir(root).is_dir() => "NO DIRECTORY",
             (Some(_), Some(w), Some(f)) if !version_ok(w, f) => "WRONG VERSION",
             (Some(_), Some(_), None) => "VERSION UNKNOWN",
             (Some(p), _, _) if t.lacks(p).is_some() => "LACKS A PACKAGE",

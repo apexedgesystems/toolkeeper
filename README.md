@@ -278,30 +278,32 @@ args    = ["--best"]
 
 The keys of a `[tool.<name>]` table:
 
-| Key          | Meaning                                                                                                                    | Default                                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                          | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
-| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.                                               | Any version.                                                           |
-| `on_finding` | `fail` or `report`.                                                                                                        | `fail`                                                                 |
-| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`.                        | None.                                                                  |
-| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                               | None.                                                                  |
-| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                   | The catalogue's; none for a project tool.                              |
-| `exclude`    | Globs of files this tool is not given.                                                                                     | None.                                                                  |
-| `run`        | The command, executable first: a list, or one string split on whitespace.                                                  | The catalogue's; required for any other name.                          |
-| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                  | The catalogue's; else the tool has no fix mode.                        |
-| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root. | The catalogue's, or `run`'s first word.                                |
-| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                              | The catalogue's.                                                       |
-| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                | None.                                                                  |
+| Key          | Meaning                                                                                                                                         | Default                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                                               | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
+| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`. A Rust tool's comes from [`rust-toolchain.toml`](#cargo-projects). | Any version.                                                           |
+| `on_finding` | `fail` or `report`.                                                                                                                             | `fail`                                                                 |
+| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`.                                             | None.                                                                  |
+| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                    | None.                                                                  |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                        | The catalogue's; none for a project tool.                              |
+| `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                  | The project root.                                                      |
+| `exclude`    | Globs of files this tool is not given.                                                                                                          | None.                                                                  |
+| `run`        | The command, executable first: a list, or one string split on whitespace.                                                                       | The catalogue's; required for any other name.                          |
+| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                       | The catalogue's; else the tool has no fix mode.                        |
+| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root.                      | The catalogue's, or `run`'s first word.                                |
+| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                   | The catalogue's.                                                       |
+| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                     | None.                                                                  |
 
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
 - `{root}`, `{build_dir}` and `{config}` expand in `run`, `fix` and `args`.
   `{files}` is where the matched files go. A command without it, and every
   command of a tool without `files`, runs once, for the whole project;
-  [Files and results](#files-and-results) says when. `args` go ahead of
-  `{files}`, which a tool without `files` may hold to say where, and else
-  at the end. A command that names `{build_dir}` is unusable in a run
-  without `--build-dir`.
+  [Files and results](#files-and-results) says when. `args` go where
+  `{args}` is, else ahead of `{files}`, and else at the end. `{packages}`
+  is for a command of cargo's: see [Cargo projects](#cargo-projects). A
+  command that names `{build_dir}` is unusable in a run without
+  `--build-dir`.
 - A tool that needs the compile database and takes `{files}` is given, of
   its files, those the database holds: for a file the build does not
   compile it would make up a command from a neighbour's. When the database
@@ -333,55 +335,58 @@ below. A row is what a project has once its manifest names the tool: what
 it calls, the files the tool is given unless the manifest says otherwise,
 and what the image installs.
 
-| Tool                      | A project calls                                                                                                            | Files                                                                            | The image installs                                                                                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clang-format`            | check, fix                                                                                                                 | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                                 |
-| `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()`, `toolkeeper clang-tidy`, `toolkeeper command clang-tidy` | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                                   |
-| `cppcheck`                | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx` `*.tpp`, in one invocation                          | apt `cppcheck`                                                                                                                                                                    |
-| `include-what-you-use`    | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `iwyu`                                                                                                                                                                        |
-| `cmake-format`            | check, fix                                                                                                                 | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                                  |
-| `cmake-lint`              | check                                                                                                                      | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                                  |
-| `shfmt`                   | check, fix                                                                                                                 | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                                 |
-| `shellcheck`              | check                                                                                                                      | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                                    |
-| `black`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `black=={version}`                                                                                                                                                            |
-| `isort`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                                            |
-| `flake8`                  | check                                                                                                                      | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                                           |
-| `mypy`                    | check                                                                                                                      | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                                             |
-| `ruff`                    | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                                             |
-| `ruff-format`             | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                                             |
-| `prettier`                | check, fix                                                                                                                 | `*`                                                                              | npm `prettier@{version}`                                                                                                                                                          |
-| `markdownlint`            | check, fix                                                                                                                 | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                                  |
-| `eslint`                  | check, fix                                                                                                                 | `*.js` `*.cjs` `*.mjs` `*.jsx` `*.ts` `*.cts` `*.mts` `*.tsx`, in one invocation | npm `eslint@{version}`                                                                                                                                                            |
-| `tsc`                     | check                                                                                                                      | the project, in one run                                                          | npm `typescript@{version}`                                                                                                                                                        |
-| `taplo`                   | check, fix                                                                                                                 | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                                    |
-| `hadolint`                | check                                                                                                                      | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                                        |
-| `actionlint`              | check                                                                                                                      | `.github/workflows/*.yml` `.github/workflows/*.yaml`                             | the executable `/usr/local/bin/actionlint` of the image `rhysd/actionlint:{version}`                                                                                              |
-| `gitleaks`                | check                                                                                                                      | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                                            |
-| `trivy`                   | check, `toolkeeper sbom`                                                                                                   | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                                         |
-| `osv-scanner`             | check                                                                                                                      | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                                |
-| `semgrep`                 | check                                                                                                                      | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                                          |
-| `rustfmt`                 | check, fix                                                                                                                 | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                                |
-| `cargo-fmt`               | check, fix                                                                                                                 | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                                |
-| `cargo-llvm-cov`          | check, `toolkeeper command cargo-llvm-cov`                                                                                 | the project, in one run                                                          | the executable `cargo-llvm-cov` of the release archive `https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz` |
-| `clippy`                  | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                                 |
-| `check-json`              | check                                                                                                                      | `*.json`                                                                         | pip `pre-commit-hooks=={version}`                                                                                                                                                 |
-| `check-toml`              | check                                                                                                                      | `*.toml` `**/Cargo.lock` `**/poetry.lock` `**/uv.lock`                           | pip `pre-commit-hooks=={version}`                                                                                                                                                 |
-| `check-xml`               | check                                                                                                                      | `*.xml`                                                                          | pip `pre-commit-hooks=={version}`                                                                                                                                                 |
-| `check-yaml`              | check                                                                                                                      | `*.yaml` `*.yml` `**/.clang-format` `**/.clang-tidy`                             | pip `pre-commit-hooks=={version}`                                                                                                                                                 |
-| `check-docstring-first`   | check                                                                                                                      | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                                 |
-| `trailing-whitespace`     | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                          |
-| `mixed-line-ending`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                          |
-| `end-of-file-fixer`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                          |
-| `check-added-large-files` | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                                          |
-| `check-merge-conflict`    | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                                          |
-| `check-symlinks`          | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                          |
-| `forbid-submodules`       | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                          |
-| `forbid-new-submodules`   | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                          |
-| `upx`                     | `toolkeeper_upx()`, `toolkeeper upx`, `toolkeeper command upx`                                                             |                                                                                  | the executable `upx-{version}-{arch}_linux/upx` of the release archive `https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz`                |
-| `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`, `toolkeeper command doxygen`                                                 |                                                                                  | apt `graphviz doxygen={given}*`                                                                                                                                                   |
-| `ccache`                  | `toolkeeper_ccache()`, `toolkeeper ccache`, `toolkeeper command ccache`                                                    |                                                                                  | apt `ccache={given}*`                                                                                                                                                             |
-| `sccache`                 | `toolkeeper sccache`, `toolkeeper command sccache`                                                                         |                                                                                  | apt `sccache={given}*`                                                                                                                                                            |
-| `llvm-cov`                | `toolkeeper_coverage()`, `toolkeeper_coverage_report()`, `toolkeeper coverage`, `toolkeeper command llvm-cov`              |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                                         |
+| Tool                      | A project calls                                                                                                            | Files                                                                            | The image installs                                                                                                                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clang-format`            | check, fix                                                                                                                 | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                                                                                           |
+| `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()`, `toolkeeper clang-tidy`, `toolkeeper command clang-tidy` | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                                                                                             |
+| `cppcheck`                | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx` `*.tpp`, in one invocation                          | apt `cppcheck`                                                                                                                                                                                                                              |
+| `include-what-you-use`    | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `iwyu`                                                                                                                                                                                                                                  |
+| `cmake-format`            | check, fix                                                                                                                 | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                                                                                            |
+| `cmake-lint`              | check                                                                                                                      | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                                                                                            |
+| `shfmt`                   | check, fix                                                                                                                 | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                                                                                           |
+| `shellcheck`              | check                                                                                                                      | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                                                                                              |
+| `black`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `black=={version}`                                                                                                                                                                                                                      |
+| `isort`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                                                                                                      |
+| `flake8`                  | check                                                                                                                      | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                                                                                                     |
+| `mypy`                    | check                                                                                                                      | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                                                                                                       |
+| `ruff`                    | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                                                                                                       |
+| `ruff-format`             | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                                                                                                       |
+| `prettier`                | check, fix                                                                                                                 | `*`                                                                              | npm `prettier@{version}`                                                                                                                                                                                                                    |
+| `markdownlint`            | check, fix                                                                                                                 | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                                                                                            |
+| `eslint`                  | check, fix                                                                                                                 | `*.js` `*.cjs` `*.mjs` `*.jsx` `*.ts` `*.cts` `*.mts` `*.tsx`, in one invocation | npm `eslint@{version}`                                                                                                                                                                                                                      |
+| `tsc`                     | check                                                                                                                      | the project, in one run                                                          | npm `typescript@{version}`                                                                                                                                                                                                                  |
+| `taplo`                   | check, fix                                                                                                                 | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                                                                                              |
+| `hadolint`                | check                                                                                                                      | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                                                                                                  |
+| `actionlint`              | check                                                                                                                      | `.github/workflows/*.yml` `.github/workflows/*.yaml`                             | the executable `/usr/local/bin/actionlint` of the image `rhysd/actionlint:{version}`                                                                                                                                                        |
+| `gitleaks`                | check                                                                                                                      | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                                                                                                      |
+| `trivy`                   | check, `toolkeeper sbom`                                                                                                   | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                                                                                                   |
+| `osv-scanner`             | check                                                                                                                      | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                                                                                          |
+| `semgrep`                 | check                                                                                                                      | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                                                                                                    |
+| `rustfmt`                 | check, fix                                                                                                                 | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                                                                                          |
+| `cargo-fmt`               | check, fix                                                                                                                 | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                                                                                          |
+| `cargo-llvm-cov`          | check, `toolkeeper command cargo-llvm-cov`                                                                                 | the project, in one run                                                          | the executable `cargo-llvm-cov` of the release archive `https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz`                                                           |
+| `clippy`                  | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                                                                                           |
+| `cargo-test`              | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `cargo`                                                                                                                                                                                                            |
+| `cargo-doc`               | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `cargo`                                                                                                                                                                                                            |
+| `cargo-audit`             | check                                                                                                                      | the project, in one run                                                          | the executable `cargo-audit-{machine}-unknown-linux-gnu-v{version}/cargo-audit` of the release archive `https://github.com/rustsec/rustsec/releases/download/cargo-audit/v{version}/cargo-audit-{machine}-unknown-linux-gnu-v{version}.tgz` |
+| `check-json`              | check                                                                                                                      | `*.json`                                                                         | pip `pre-commit-hooks=={version}`                                                                                                                                                                                                           |
+| `check-toml`              | check                                                                                                                      | `*.toml` `**/Cargo.lock` `**/poetry.lock` `**/uv.lock`                           | pip `pre-commit-hooks=={version}`                                                                                                                                                                                                           |
+| `check-xml`               | check                                                                                                                      | `*.xml`                                                                          | pip `pre-commit-hooks=={version}`                                                                                                                                                                                                           |
+| `check-yaml`              | check                                                                                                                      | `*.yaml` `*.yml` `**/.clang-format` `**/.clang-tidy`                             | pip `pre-commit-hooks=={version}`                                                                                                                                                                                                           |
+| `check-docstring-first`   | check                                                                                                                      | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                                                                                           |
+| `trailing-whitespace`     | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                                                                                    |
+| `mixed-line-ending`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                                                                                    |
+| `end-of-file-fixer`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                                                                                                    |
+| `check-added-large-files` | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                                                                                                    |
+| `check-merge-conflict`    | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                                                                                                    |
+| `check-symlinks`          | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                                                                                    |
+| `forbid-submodules`       | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                                                                                    |
+| `forbid-new-submodules`   | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                                                                                                    |
+| `upx`                     | `toolkeeper_upx()`, `toolkeeper upx`, `toolkeeper command upx`                                                             |                                                                                  | the executable `upx-{version}-{arch}_linux/upx` of the release archive `https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz`                                                                          |
+| `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`, `toolkeeper command doxygen`                                                 |                                                                                  | apt `graphviz doxygen={given}*`                                                                                                                                                                                                             |
+| `ccache`                  | `toolkeeper_ccache()`, `toolkeeper ccache`, `toolkeeper command ccache`                                                    |                                                                                  | apt `ccache={given}*`                                                                                                                                                                                                                       |
+| `sccache`                 | `toolkeeper sccache`, `toolkeeper command sccache`                                                                         |                                                                                  | apt `sccache={given}*`                                                                                                                                                                                                                      |
+| `llvm-cov`                | `toolkeeper_coverage()`, `toolkeeper_coverage_report()`, `toolkeeper coverage`, `toolkeeper command llvm-cov`              |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                                                                                                   |
 
 - `check` and `fix` are what [`run`](#run) does with the tool, and so what
   the `check-` targets of the [CMake](#cmake) and [make](#make) fragments,
@@ -421,9 +426,7 @@ and what the image installs.
 - `actionlint` checks the shell steps of a workflow with shellcheck where
   one is on the path, as it is in an image whose manifest names
   `shellcheck` too.
-- `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
-  Its `args`, and the arguments after `--` on the command line, are cargo's
-  and go ahead of that `--`: `args = ["--locked"]`. It has no fix mode.
+- What the Rust tools run is under [Cargo projects](#cargo-projects).
 - `taplo` is the formatter, `taplo format`. A file it cannot parse is a
   finding; a key given twice is not, and is `check-toml`'s. It reads a
   `.taplo.toml` in the project root by itself; another file is named with
@@ -585,6 +588,74 @@ tiers = ["pr"]
 - toolkeeper does not install the packages. Before the project's own
   `npm ci` the tools are `unusable`, and the run exits 2.
 
+### Cargo projects
+
+A project written in Rust, or one that keeps Rust tools in a directory of
+its own, has one manifest entry for each thing it does with cargo:
+
+```toml
+[tool.cargo-fmt]
+files = ["*.rs"]                     # at a commit: only when one is staged
+tiers = ["commit", "pr"]
+
+[tool.clippy]
+args  = ["--all-features", "--locked"]
+tiers = ["pr"]
+
+[tool.cargo-test]
+args  = ["--all-features", "--locked"]
+tiers = ["pr"]
+
+[tool.cargo-doc]
+args  = ["--all-features", "--locked"]
+tiers = ["pr"]
+
+[tool.cargo-audit]
+version = "0.23.0"
+tiers   = ["nightly"]
+```
+
+| Tool          | Runs                                                               |
+| ------------- | ------------------------------------------------------------------ |
+| `cargo-fmt`   | `cargo fmt --all --check`, and to fix `cargo fmt --all`            |
+| `clippy`      | `cargo clippy --workspace --all-targets <args> -- -D warnings`     |
+| `cargo-test`  | `cargo test --workspace <args>`                                    |
+| `cargo-doc`   | `cargo doc --workspace --no-deps <args>`, a warning being an error |
+| `cargo-audit` | `cargo-audit audit <args>` on the `Cargo.lock` of its directory    |
+
+- The project's `rust-toolchain.toml` is the one statement of the Rust
+  version. `cargo-fmt`, `rustfmt`, `clippy`, `cargo-test` and `cargo-doc`
+  take its `channel` as their version where it is a number, so `doctor`
+  and a run hold the installed toolchain to it, and the [image](#image)
+  installs it. It is looked for from the tool's directory up to the root. A
+  `version` in the manifest beside it is refused where the two disagree. A
+  channel such as `stable` is no version: the manifest may give one.
+- A workspace below the root is named with `dir = "tools"`: the tool runs
+  there, where cargo and rustup find the files that configure them.
+- Packages named with `-p` or `--package`, in `args` or after `--`, take
+  the place of `--workspace`, beside which cargo ignores them:
+  `toolkeeper run --tool clippy -- -p one -p two`. `{packages}` does the
+  same in a `run` of the project's own, such as
+  `run = ["cargo", "nextest", "run", "{packages}"]`.
+- Arguments for the test programs follow a second `--`:
+  `toolkeeper run --tool cargo-test -- -- --ignored`.
+- `cargo-doc` sets its flags as cargo's `build.rustdocflags`. The
+  environment variable `RUSTDOCFLAGS`, where it is set, takes their place.
+- `cargo-audit` fetches the advisory database at every run. An advisory
+  that is a warning, as for a crate without a maintainer, is printed and
+  passes; `args = ["--deny", "warnings"]` makes it a finding.
+- clippy, the tests and the documentation compile the project: an image
+  that runs them needs a [linker](#image).
+
+An image of the project's own that installs Rust with rustup takes the
+version from the same file:
+
+```dockerfile
+COPY rust-toolchain.toml /opt/rust/
+RUN cd /opt/rust && rustup toolchain install \
+ && rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+```
+
 ### Build tools
 
 upx, doxygen, ccache, sccache and llvm-cov are in the catalogue as tools a
@@ -639,12 +710,12 @@ too. A manifest names one with its version, and the first five without
   `include` and `exclude` narrow them for every tool, and a tool's `files`
   and `exclude` choose among them by name.
 - A command without `{files}` is given no file and runs once, in the
-  project root. Where its tool has `files` it runs when at least one of
-  them is in the run, which under `--staged` and at a commit is a staged
-  one, and is `skipped` when none is; its row counts them and
-  `toolkeeper files` lists them. A tool's `run` and `fix` are each read
-  alone, so one may take the files and the other not. A catalogue tool
-  that reads the whole project takes `files` for this:
+  project root or the tool's `dir`. Where its tool has `files` it runs
+  when at least one of them is in the run, which under `--staged` and at a
+  commit is a staged one, and is `skipped` when none is; its row counts
+  them and `toolkeeper files` lists them. A tool's `run` and `fix` are
+  each read alone, so one may take the files and the other not. A
+  catalogue tool that reads the whole project takes `files` for this:
 
   ```toml
   [tool.cargo-fmt]
@@ -1382,10 +1453,10 @@ project commits both and uses them the same way on a workstation and in CI.
   too, and one under the name `toolkeeper`, which is toolkeeper's own file
   there. Without a `version` a tool is copied from its image's tag
   `latest`.
-- A release archive, as UPX comes in, is the one of the manifest's
-  `version`, which such a tool must give for an image, and of the
-  architecture the image is built for, `amd64` or `arm64`. The image build
-  fetches it and keeps the one executable.
+- A release archive, as UPX and cargo-audit come in, is the one of the
+  manifest's `version`, which such a tool must give for an image, and of
+  the architecture the image is built for, `amd64` or `arm64`. The image
+  build fetches it and keeps the one executable.
 - `[image] base`, `node` and `name` are each written as given into a line
   of a generated file, so each holds letters, digits and `. _ - / : @`
   only, and begins with a letter or digit.
@@ -1566,12 +1637,13 @@ RUN sh /opt/toolkeeper/apt.sh
 ENV PATH="/opt/toolkeeper/bin:${PATH}"
 ```
 
-- The stage is `/opt/toolkeeper` and nothing else, a few megabytes: `bin`
-  with toolkeeper and the [build tools](#build-tools) taken from release
-  archives, `lib` with the [CMake package](#cmake), and an `apt.sh` that
-  installs the distribution packages among the build tools and the checks
-  that read the compile database, a tool's own repository included.
-  Building it installs none of them, and no other check.
+- The stage is `/opt/toolkeeper` and nothing else, a few megabytes and 15
+  more with cargo-audit: `bin` with toolkeeper and the tools taken from
+  release archives, which are [build tools](#build-tools) and cargo-audit,
+  `lib` with the [CMake package](#cmake), and an `apt.sh` that installs
+  the distribution packages among the build tools and the checks that read
+  the compile database, a tool's own repository included. Building it
+  installs none of them, and no other check.
 - An image that calls only some of those tools names them:
   `RUN sh /opt/toolkeeper/apt.sh ccache llvm-cov` installs the packages of
   those two and of no other tool, with a repository only where one of the
@@ -1700,8 +1772,9 @@ The [examples](#examples) show a job.
   reads. With BuildKit switched off (`DOCKER_BUILDKIT=0`) the build stops
   at the first.
 - A Rust tool's version is asked of the `rustc` beside it, run in the
-  directory toolkeeper was started from. Under rustup that is the toolchain
-  a `rust-toolchain.toml` there selects.
+  tool's directory. Under rustup that is the toolchain a
+  `rust-toolchain.toml` there selects, unless `RUSTUP_TOOLCHAIN` or a
+  `rustup override` names another.
 - The include-what-you-use package carries no version: Ubuntu 24.04 gives
   0.21.
 - taplo's image holds the executable where the recipe looks from 0.10.0

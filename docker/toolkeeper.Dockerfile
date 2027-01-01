@@ -11,10 +11,16 @@ RUN npm install --global --prefix /opt/toolkeeper/node \
       markdownlint-cli@0.42.0 \
       prettier@3.1.0 \
  && cp /usr/local/bin/node /opt/toolkeeper/node/bin/
-FROM rust:1.89-slim AS rust
-RUN rustup component add clippy \
+FROM rust:1.89.0-slim AS rust
+RUN rustup component add cargo \
+      clippy \
       rustfmt \
  && mv "$(rustc --print sysroot)" /opt/rust
+FROM scratch AS amd64-cargo-audit
+ADD https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz /archive
+FROM scratch AS arm64-cargo-audit
+ADD https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive
+FROM ${TARGETARCH}-cargo-audit AS cargo-audit-archive
 # What needs the project's build: the tools a build calls and the checks
 # that read its compile database. The stage `build` is the share,
 # /opt/toolkeeper and nothing else: an image that builds the project
@@ -43,6 +49,24 @@ for tool in "$@"; do
 done
 EOF
 
+COPY <<'EOF' /tmp/unpack.sh
+#!/bin/sh
+# Written by toolkeeper: takes each tool that comes as a release archive
+# out of its archive, which the build mounts. $1 is the architecture the
+# image is built for.
+set -eu
+case $1 in
+arm64) machine=aarch64 ;;
+*) machine=x86_64 ;;
+esac
+mkdir -p /opt/toolkeeper/bin
+tar -xOf /tmp/cargo-audit "cargo-audit-$machine-unknown-linux-gnu-v0.23.0/cargo-audit" >/opt/toolkeeper/bin/cargo-audit
+chmod 755 /opt/toolkeeper/bin/cargo-audit
+EOF
+
+ARG TARGETARCH
+RUN --mount=type=bind,from=cargo-audit-archive,source=/archive,target=/tmp/cargo-audit \
+    sh /tmp/unpack.sh "${TARGETARCH}"
 COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
 RUN /opt/toolkeeper/bin/toolkeeper cmake --package /opt/toolkeeper/lib/cmake/Toolkeeper
 FROM scratch AS build

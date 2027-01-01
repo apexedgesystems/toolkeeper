@@ -2,7 +2,7 @@
 //! merged into the list of tools a command works on.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
@@ -91,6 +91,18 @@ pub struct Image {
     pub toolkeeper_rev: Option<String>,
 }
 
+/// The part of a `rust-toolchain.toml` read here.
+#[derive(Deserialize)]
+struct ToolchainFile {
+    toolchain: Toolchain,
+}
+
+/// Its `[toolchain]` table.
+#[derive(Deserialize)]
+struct Toolchain {
+    channel: Option<String>,
+}
+
 /// One `[tool.<name>]` table.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -108,6 +120,8 @@ struct ToolEntry {
     run: Option<Cmd>,
     fix: Option<Cmd>,
     needs: Option<String>,
+    /// The directory the tool runs in, for one that runs once.
+    dir: Option<String>,
 }
 
 /// One catalogue entry.
@@ -238,6 +252,8 @@ pub struct Tool {
     pub config: Option<String>,
     /// Variables the tool is started with, over the run's own environment.
     pub env: BTreeMap<String, String>,
+    /// The directory under the root the tool runs in; the root when `None`.
+    pub dir: Option<String>,
     /// What a build's call of the tool begins with, placeholders
     /// unexpanded: what the catalogue places first when the manifest sets
     /// `config`, then the manifest's `args`. `None`: no build calls the
@@ -278,6 +294,12 @@ impl Tool {
         self.bin.contains('/') && parts.all(|part| matches!(part, CurDir | Normal(_)))
     }
 
+    /// The directory the tool runs in, and is asked its version in: under
+    /// rustup the directory selects the toolchain.
+    pub fn workdir(&self, root: &Path) -> PathBuf {
+        root.join(self.dir.as_deref().unwrap_or_default())
+    }
+
     /// What a build's call of the tool begins with, `{config}` being the
     /// manifest's `config` under `root`. Nothing where no build calls it.
     pub fn build_args(&self, root: &Path) -> Vec<String> {
@@ -301,15 +323,39 @@ pub struct Project {
 
 /* ----------------------------- Helpers ----------------------------- */
 
+/// Whether `text` is a version: numbers between dots.
+fn numbered(text: &str) -> bool {
+    text.split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The version the `rust-toolchain.toml` nearest to `dir` names, looked for
+/// as rustup does, from `dir` upward, but not above `root`. None where there
+/// is no file, or where its channel is a name such as `stable`, which says
+/// nothing a version can be compared with.
+fn channel(root: &Path, dir: &Path) -> Result<Option<String>, String> {
+    for at in dir.ancestors().take_while(|at| at.starts_with(root)) {
+        let path = at.join("rust-toolchain.toml");
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(&e)),
+        };
+        let file: ToolchainFile = toml::from_str(&text).map_err(|e| failed(&e))?;
+        return Ok(file.toolchain.channel.filter(|c| numbered(c)));
+    }
+    Ok(None)
+}
+
 /// Refuse a value of the tool `name` that is not what its key holds, before
 /// it is compared with anything or written into a generated file.
 fn validate(name: &str, entry: &ToolEntry) -> Result<(), String> {
     // The version is compared with the dotted number a tool reports, and it
     // becomes part of package names, image tags and lines of the generated
     // Dockerfile, none of which carries anything else.
-    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     if let Some(version) = &entry.version
-        && !version.split('.').all(number)
+        && !numbered(version)
     {
         return Err(format!(
             "tool `{name}`: `version` is numbers between dots, such as 21 or 3.12.0"
@@ -327,7 +373,28 @@ fn validate(name: &str, entry: &ToolEntry) -> Result<(), String> {
              control character"
         ));
     }
+    if let Some(dir) = &entry.dir {
+        let mut parts = Path::new(dir).components();
+        if dir.is_empty() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+            return Err(format!(
+                "tool `{name}`: `dir` is a directory under the project root, without `.` or `..`"
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Put the configuration's arguments, `lead`, at the front of `command`, and
+/// the manifest's `args` where `{args}` stands or else ahead of the file
+/// list, so a tool that stops reading options at the first path sees them.
+/// Without either placeholder they go at the end, and the command is given
+/// no file.
+fn place(command: &mut Vec<String>, lead: &[String], args: &[String]) {
+    let at = |mark| command.iter().position(|a| a == mark);
+    let at = at("{args}").or_else(|| at("{files}"));
+    let at = at.unwrap_or(command.len());
+    command.splice(at..at, args.iter().cloned());
+    command.splice(0..0, lead.iter().cloned());
 }
 
 /// The manifest entry `entry` laid over its catalogue entry, or made a
@@ -392,21 +459,24 @@ fn resolve(
     }
     let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
 
-    // Config arguments lead; the manifest's extra arguments go ahead of the
-    // file list so tools that stop reading options at the first path see them.
     let lead: Vec<String> = if entry.config.is_some() {
         def.config_args
     } else {
         Vec::new()
     };
     let files = entry.files.unwrap_or(def.files);
-    for args in check.iter_mut().chain(fix.as_mut()) {
-        let at = args.iter().position(|a| a == "{files}");
-        // Without the placeholder they go at the end, and the command is
-        // given no file.
-        let at = at.unwrap_or(args.len());
-        args.splice(at..at, entry.args.iter().cloned());
-        args.splice(0..0, lead.iter().cloned());
+    for command in check.iter_mut().chain(fix.as_mut()) {
+        place(command, &lead, &entry.args);
+    }
+
+    // Files are given by their path from the root, and a tool no run calls
+    // has no directory to be in.
+    let given = |c: &Option<Vec<String>>| c.iter().flatten().any(|a| a == "{files}");
+    let batched = !files.is_empty() && (given(&check) || given(&fix));
+    if entry.dir.is_some() && (batched || check.is_none()) {
+        return Err(format!(
+            "tool `{name}`: `dir` is for a tool that runs once, without a file list"
+        ));
     }
 
     let needs = entry.needs.or(def.needs);
@@ -436,6 +506,7 @@ fn resolve(
         fix,
         config: entry.config,
         env: def.env,
+        dir: entry.dir,
         build,
         needs_compile_db: needs.is_some(),
         serial: def.serial,
@@ -565,6 +636,31 @@ impl Project {
             hooks: file.hooks,
             tools,
         })
+    }
+
+    /// Give each tool of the Rust toolchain the version the project's
+    /// `rust-toolchain.toml` names, which is then its one statement: cargo,
+    /// editors and toolkeeper read the same file. A `version` in the
+    /// manifest beside it may say less, `1.89` for `1.89.0`, and not
+    /// something else.
+    pub fn read_toolchain(&mut self, root: &Path) -> Result<(), String> {
+        let rust = |t: &&mut Tool| matches!(t.recipe, Recipe::Rustup(_));
+        for tool in self.tools.iter_mut().filter(rust) {
+            let Some(channel) = channel(root, &tool.workdir(root))? else {
+                continue;
+            };
+            if let Some(version) = &tool.version
+                && !crate::run::version_ok(version, &channel)
+            {
+                return Err(format!(
+                    "tool `{}`: `version` is {version} and rust-toolchain.toml names {channel}; \
+                     leave `version` out",
+                    tool.name
+                ));
+            }
+            tool.version = Some(channel);
+        }
+        Ok(())
     }
 
     /// The tier `[hooks]` gives the git hook `name`.

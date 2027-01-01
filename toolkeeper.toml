@@ -20,8 +20,7 @@ share  = "the build example, in an image that copies the share"
 pre-commit = "commit"
 
 [tool.cargo-fmt]
-version = "1.89"
-tiers   = ["commit", "format"]
+tiers = ["commit", "format"]
 
 [tool.trailing-whitespace]
 tiers = ["commit", "format"]
@@ -56,17 +55,17 @@ tiers   = ["commit", "format"]
 version = "2.14.0"
 tiers   = ["commit", "format"]
 
+# The Rust tools' version is rust-toolchain.toml's.
 [tool.clippy]
-version = "1.89"
-args    = ["--locked"]
-tiers   = ["build"]
-
-[tool.test]
-run   = ["cargo", "test", "--workspace", "--locked"]
+args  = ["--locked"]
 tiers = ["build"]
 
-[tool.doc]
-run   = ["sh", "-c", "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked"]
+[tool.cargo-test]
+args  = ["--locked"]
+tiers = ["build"]
+
+[tool.cargo-doc]
+args  = ["--locked"]
 tiers = ["build"]
 
 [tool.edge]
@@ -79,9 +78,9 @@ tiers = ["build"]
 run   = ["env", "CMAKE_GENERATOR=Ninja", "bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge-ninja"]
 tiers = ["build"]
 
-[tool.advisories]
-run   = ["cargo", "audit"]
-tiers = ["audit"]
+[tool.cargo-audit]
+version = "0.23.0"
+tiers   = ["audit"]
 
 [tool.build-demo]
 run   = ["bash", "examples/build_demo/run.sh", "target/release/toolkeeper", "toolkeeper:dev"]

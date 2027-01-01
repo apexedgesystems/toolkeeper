@@ -43,6 +43,12 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `ruff` and `ruff-format` are in the catalogue.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cargo-test`, `cargo-doc` and `cargo-audit` are in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A Rust tool takes its version from the project's `rust-toolchain.toml`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `dir` in a tool's table, the directory a tool that runs once runs in.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
   through the manifest's ccache and run its clang-tidy beside each compile
@@ -130,6 +136,9 @@ entry that begins with **Breaking:**.
   in the project, such as `node_modules/.bin/prettier`. Name the executable
   without a directory to have the image's.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A Rust tool's `version` that disagrees with the project's
+  `rust-toolchain.toml` is refused. Leave `version` out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** The clang-tidy check no longer passes
   `--warnings-as-errors=*`: it fails on what the project's configuration
   treats as an error, as the build's own clang-tidy does. Give
@@ -173,6 +182,15 @@ entry that begins with **Breaking:**.
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one
   file copies the `cmake` directory.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+### Fixed
+
+- `-p` given to `clippy` checks the package it names, where the whole
+  workspace was checked.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `files` on `clippy` says when it runs, as for any tool that reads the
+  whole project, where the files were passed to cargo and refused.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ## [0.2.0] - 2026-12-29

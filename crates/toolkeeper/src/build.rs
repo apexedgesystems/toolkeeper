@@ -348,7 +348,7 @@ pub fn coverage(
     let html = format!("-output-dir={}", output.join("html").display());
     let mut show = vec!["-format=html", &html];
     // A page for each directory with its figures, from LLVM 18 on.
-    let version = tool.installed_version(&cov).unwrap_or_default();
+    let version = tool.installed_version(&cov, root).unwrap_or_default();
     let major = version.split('.').next().and_then(|m| m.parse().ok());
     if major.is_some_and(|major: u32| major >= 18) {
         show.push("-show-directory-coverage");

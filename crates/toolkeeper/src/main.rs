@@ -895,7 +895,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
         .transpose()
         .map_err(|e| format!("--build-dir: {e}"))?;
     let manifest = canonical(&o.manifest)?;
-    let project = Project::load(&manifest)?;
+    let mut project = Project::load(&manifest)?;
     let root = match &o.root {
         Some(r) => canonical(r)?,
         None => manifest
@@ -909,6 +909,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
     if let Err(e) = root.join(".").metadata() {
         return Err(format!("--root {}: {e}", root.display()));
     }
+    project.read_toolchain(&root)?;
     // A git hook runs the tier the manifest gives it; the commit hook reads
     // only what is being committed.
     let tier = match &o.hook {

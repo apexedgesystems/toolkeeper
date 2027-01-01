@@ -1990,6 +1990,7 @@ printf '[{"directory": "%s", "command": "c++ -c a.cpp", "file": "a.cpp"}]\n' "$P
 record="echo \"\${0##*/} \$*\" >>calls"
 stand_in bin/cargo "" "$record"
 stand_in bin/rustc "rustc 1.89.0" "$record"
+stand_in bin/cargo-audit "cargo-audit 0.23.0" "$record"
 stand_in bin/taplo "taplo 0.10.0" "$record"
 stand_in bin/iwyu_tool "" "$record"
 stand_in bin/include-what-you-use "include-what-you-use 0.21 based on clang version 17.0.6" "$record"
@@ -2013,8 +2014,11 @@ called() { # <toolkeeper argument>...: the commands the stand-ins were given
 }
 expect "clippy denies warnings over the workspace, the manifest's args ahead of the lint levels" 0 0 \
 	'^cargo clippy --workspace --all-targets --locked -- -D warnings;$' "$(called run --tool clippy)"
-expect "arguments after -- are cargo's too" 0 0 \
-	'^cargo clippy --workspace --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
+expect "arguments after -- are cargo's too, and a package among them takes the workspace's place" 0 0 \
+	'^cargo clippy --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
+expect "as one written --package= does, and an option that only begins like it does not" 0 0 \
+	'^cargo clippy --all-targets --locked --package=x -- -D warnings;cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings;$' \
+	"$(called run --tool clippy -- --package=x)$(called run --tool clippy -- --profile ci)"
 expect "taplo checks the format of the TOML files" 0 0 \
 	'^taplo format --check toolkeeper.toml;$' "$(called run --tool taplo)"
 expect "and with --fix writes it" 0 0 \
@@ -2034,6 +2038,86 @@ expect "the same words further along a line are none" 0 $? "^include-what-you-us
 "$TK" image >/dev/null
 expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
 	"RUN rustup component add clippy .* iwyu\" .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+
+# --- a project cargo builds ---------------------------------------------------------
+# Stand-ins for cargo and rustc record the directory they run in, and rustc
+# answers with the version the file `toolchain` there names, as rustup's does.
+fresh
+mkdir -p bin tools/a
+record="echo \"\${PWD##*/}: \${0##*/} \$*\" >>\"$PWD/calls\""
+stand_in bin/cargo "" "$record"
+stand_in bin/cargo-audit "cargo-audit 0.23.0" "$record"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "rustc $(cat toolchain)"\n' >bin/rustc
+chmod +x bin/rustc
+echo 1.70.0 >toolchain
+echo 1.89.0 >tools/toolchain
+printf '[toolchain]\nchannel = "1.89.0"\n' >tools/rust-toolchain.toml
+touch tools/a/lib.rs
+git add tools
+cat >toolkeeper.toml <<'T'
+[tool.cargo-fmt]
+dir = "tools"
+[tool.clippy]
+dir   = "tools"
+files = ["*.rs"]
+[tool.cargo-test]
+dir  = "tools"
+args = ["--locked"]
+[tool.cargo-doc]
+dir = "tools"
+[tool.cargo-audit]
+version = "0.23.0"
+dir     = "tools"
+T
+called() { # <toolkeeper argument>...: the exit status, then the commands the stand-ins were given
+	rm -f calls
+	PATH="$PWD/bin:$PATH" "$TK" "$@" >out 2>&1
+	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
+}
+expect "cargo: a tool runs in its dir, where its version is asked too, and clippy with files runs once without them" 0 0 \
+	'^0 tools: cargo clippy --workspace --all-targets -- -D warnings;$' "$(called run --tool clippy)"
+expect "cargo: the tests take the manifest's arguments, and the test programs' after a second --" 0 0 \
+	'^0 tools: cargo test --workspace --locked -- --ignored;$' "$(called run --tool cargo-test -- -- --ignored)"
+expect "cargo: a -p behind that -- is the test programs' and selects no package" 0 0 \
+	'^0 tools: cargo test --workspace --locked -- -p;$' "$(called run --tool cargo-test -- -- -p)"
+expect "cargo: a warning of the documentation is an error" 0 0 \
+	'^0 tools: cargo doc --workspace --no-deps --config build.rustdocflags=\["-D", "warnings"\];$' "$(called run --tool cargo-doc)"
+expect "cargo: the advisories are those of the lock file in its dir" 0 0 \
+	'^0 tools: cargo-audit audit;$' "$(called run --tool cargo-audit)"
+expect "cargo: the version is rust-toolchain.toml's, which the manifest does not repeat" 0 $? \
+	'^cargo-fmt  *1.89.0 ' "$("$TK" list --tool cargo-fmt)"
+echo 1.90.0 >tools/toolchain
+expect "cargo: and the installed toolchain is held to it" 0 0 \
+	'^2 ;clippy .* UNUSABLE: installed 1.90.0, wanted 1.89.0$' "$(called run --tool clippy);$(grep '^clippy ' out)"
+"$TK" image >/dev/null
+expect "cargo: the image installs the toolchain the file names, and cargo-audit for the machine it is built for" 0 $? \
+	'FROM rust:1.89.0-slim AS rust .*/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive .* arm64) machine=aarch64 ;; .* /tmp/cargo-audit "cargo-audit-[$]machine-unknown' "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
+printf '[toolchain]\nchannel = "stable"\n' >tools/rust-toolchain.toml
+expect "cargo: a channel that is a name gives no version" 0 0 '^cargo-fmt  *any ' "$("$TK" list --tool cargo-fmt)"
+printf '[toolchain]\nchannel = 1\n' >tools/rust-toolchain.toml
+out=$("$TK" list 2>&1)
+expect "cargo: a toolchain file that cannot be read stops the command, and is named" 2 $? 'tools/rust-toolchain.toml: ' "$out"
+printf '[toolchain]\nchannel = "1.89.0"\n' >tools/rust-toolchain.toml
+printf '[tool.clippy]\nversion = "1.89"\ndir = "tools"\n' >toolkeeper.toml
+expect "cargo: a version in the manifest that says less is taken" 0 0 '^clippy  *1.89.0 ' "$("$TK" list)"
+printf '[tool.clippy]\nversion = "1.88"\ndir = "tools"\n' >toolkeeper.toml
+out=$("$TK" list 2>&1)
+expect "cargo: and one that says something else is refused" 2 $? '.version. is 1.88 and rust-toolchain.toml names 1.89.0' "$out"
+printf '[tool.clippy]\ndir = "gone"\n' >toolkeeper.toml
+expect "cargo: a dir that is not there makes the tool unusable" 0 0 \
+	'^2 ;clippy .* UNUSABLE: its .dir. gone is not a directory here$' "$(called run);$(grep '^clippy ' out)"
+expect "cargo: and doctor says so" 0 0 '^2 ;clippy .* NO DIRECTORY ' "$(called doctor);$(grep '^clippy ' out)"
+for bad in .. /etc ./tools ''; do
+	printf '[tool.clippy]\ndir = "%s"\n' "$bad" >toolkeeper.toml
+	out=$("$TK" list 2>&1)
+	expect "cargo: the dir \`$bad\`, which is not one under the root, is refused" 2 $? '.dir. is a directory under the project root' "$out"
+done
+for bad in rustfmt upx; do
+	printf '[tool.%s]\ndir = "tools"\n' "$bad" >toolkeeper.toml
+	out=$("$TK" list 2>&1)
+	expect "cargo: so is a dir for $bad, which runs on files or in no run" 2 $? '.dir. is for a tool that runs once' "$out"
+done
 
 # --- a reader that has gone, and what the command line refuses -----------------------
 fresh

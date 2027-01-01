@@ -8,13 +8,15 @@
 #               the tool came in.
 # check / fix   arguments after the binary. `{files}` expands to the matched
 #               files, `{root}`, `{build_dir}` and `{config}` to the values in
-#               use.
+#               use. `{packages}` is `--workspace`, and nothing where the
+#               arguments name a package with `-p`, beside which cargo
+#               ignores it.
 #               Without `check` the tool is provided to the build and not
 #               run: the image installs it, `doctor` reports it, the CMake
 #               fragment names its path, and a function of the CMake module
 #               or a command of toolkeeper's is what a project calls.
-#               The manifest's `args` go ahead of `{files}`, which an entry
-#               without `files` may hold to place them, and else at the end.
+#               The manifest's `args` go where `{args}` is, else ahead of
+#               `{files}`, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list. So is a command without
 #               `{files}`, when a file matches.
@@ -46,7 +48,7 @@
 #               the versioned apt package. `{codename}` is the base image's
 #               release name. Unused when the manifest gives no version.
 # rustup        component of the Rust toolchain that carries the tool. The
-#               manifest's version is the toolchain's.
+#               version is the toolchain's.
 # image         a published image that carries the tool as one static
 #               executable, at `image_path`. The generated image copies it.
 #               `{version}` is the manifest's version as written; with none,
@@ -294,7 +296,7 @@ rustup = "rustfmt"
 # cargo's rewrites source beyond its format, and passes what it leaves.
 [clippy]
 bin   = "cargo"
-check = ["clippy", "--workspace", "--all-targets", "{files}", "--", "-D", "warnings"]
+check = ["clippy", "{packages}", "--all-targets", "{args}", "--", "-D", "warnings"]
 version_bin = "rustc"
 rustup = "clippy"
 
@@ -307,6 +309,28 @@ version_args = ["llvm-cov", "--version"]
 build = true
 archive      = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz"
 archive_path = "cargo-llvm-cov"
+
+[cargo-test]
+bin   = "cargo"
+check = ["test", "{packages}", "{args}"]
+version_bin = "rustc"
+rustup = "cargo"
+
+# The flags are cargo's own setting and not RUSTDOCFLAGS, which takes the
+# place of any a project's .cargo/config.toml gives.
+[cargo-doc]
+bin   = "cargo"
+check = ["doc", "{packages}", "--no-deps", "--config", 'build.rustdocflags=["-D", "warnings"]', "{args}"]
+version_bin = "rustc"
+rustup = "cargo"
+
+# Reads the Cargo.lock of the directory it runs in, and fetches the advisory
+# database at every run. The release has a static build for one of the two
+# architectures only, so the image takes the other kind for both.
+[cargo-audit]
+check = ["audit", "{args}"]
+archive      = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v{version}/cargo-audit-{machine}-unknown-linux-gnu-v{version}.tgz"
+archive_path = "cargo-audit-{machine}-unknown-linux-gnu-v{version}/cargo-audit"
 
 # --- Syntax checks from the pre-commit-hooks Python package ---------------
 

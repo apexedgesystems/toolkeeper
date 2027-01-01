@@ -106,7 +106,7 @@ Every pull request runs four jobs. Each has a local command.
 | ------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | Clippy, tests, docs and edge cases          | The `build` tier                                                  | `target/release/toolkeeper run --tier build`                                                             |
 | Format and lint (tools image)               | `image --check`, then the `format` tier in image, with no network | `target/release/toolkeeper image --check`; the compose commands of section 3                             |
-| Dependency advisories                       | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit`, then `target/release/toolkeeper run --tier audit`                  |
+| Dependency advisories                       | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit@0.23.0`, then `target/release/toolkeeper run --tier audit`           |
 | Build example (image that copies the share) | The `share` tier: the build example, built in its own image       | `docker build -f dist.Dockerfile -t toolkeeper:dev .`, then `target/release/toolkeeper run --tier share` |
 
 ---
