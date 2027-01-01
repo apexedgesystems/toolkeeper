@@ -230,6 +230,15 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, Strin
     })
 }
 
+/// Whether `tool` says in `said` that it gave up on a file, which its exit
+/// status does not tell.
+fn unread(tool: &Tool, said: &[u8]) -> bool {
+    tool.unread.as_ref().is_some_and(|mark| {
+        said.split(|&byte| byte == b'\n')
+            .any(|line| line.starts_with(mark.as_bytes()))
+    })
+}
+
 /// Wait for `child`, handing `take` what is written into each of `pipes`, by
 /// the pipe's place in the list, as it comes. The output ends where every
 /// pipe does, which is as a rule when the child ends. A process the child
@@ -357,12 +366,16 @@ fn run_batches(
             let cell = out
                 .map_err(|e| format!("{}: {e}", bin.display()))
                 .and_then(|o| {
-                    if o.status.success() && !ctx.verbose {
+                    let unread = unread(tool, &o.stdout) || unread(tool, &o.stderr);
+                    if o.status.success() && !unread && !ctx.verbose {
                         return Ok((Outcome::Pass, Vec::new()));
                     }
                     let mut said = o.stdout;
                     said.extend_from_slice(&o.stderr);
-                    Ok((passed(tool, o.status, &said)?, said))
+                    Ok(match passed(tool, o.status, &said)? {
+                        Outcome::Pass if unread => (Outcome::Findings, said),
+                        outcome => (outcome, said),
+                    })
                 });
             results.lock().expect("no thread panics holding it")[i] = Some(cell);
         }

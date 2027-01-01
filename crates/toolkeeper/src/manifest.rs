@@ -120,6 +120,7 @@ struct ToolDef {
     config_args: Vec<String>,
     needs: Option<String>,
     serial: bool,
+    unread: Option<String>,
     builtin: bool,
     build: bool,
     apt: Option<String>,
@@ -238,6 +239,9 @@ pub struct Tool {
     pub needs_compile_db: bool,
     /// Run once over all its files: the tool reads them as one program.
     pub serial: bool,
+    /// What a line of its output begins with where the tool gave up on a
+    /// file and exits 0 all the same.
+    pub unread: Option<String>,
     pub recipe: Recipe,
     /// Packages installed beside the tool, by the same installer.
     pub with: Vec<String>,
@@ -402,6 +406,7 @@ fn resolve(
         build,
         needs_compile_db: needs.is_some(),
         serial: def.serial,
+        unread: def.unread,
         recipe,
         with: entry.with,
         name,

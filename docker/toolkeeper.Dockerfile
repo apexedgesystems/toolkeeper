@@ -28,6 +28,7 @@ COPY <<'EOF' /opt/toolkeeper/apt.sh
 set -eu
 packages=
 repos=
+links=
 if [ $# -eq 0 ]; then
   packages=""
   set --
@@ -57,6 +58,7 @@ COPY <<'EOF' /opt/toolkeeper/apt.sh
 set -eu
 packages=
 repos=
+links=
 if [ $# -eq 0 ]; then
   packages="ca-certificates git libatomic1"
   set --
@@ -74,6 +76,10 @@ set -f
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
 set +f
 rm -rf /var/lib/apt/lists/*
+mkdir -p /opt/toolkeeper/bin
+for name in $links; do
+  ln -sf "/usr/bin/$name" "/opt/toolkeeper/bin/${name%-*}"
+done
 EOF
 
 RUN sh /opt/toolkeeper/apt.sh \

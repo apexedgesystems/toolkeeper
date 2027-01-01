@@ -58,6 +58,10 @@ entry that begins with **Breaking:**.
 - `apt.sh` takes the names of tools and installs the distribution packages
   of those alone, for an image that calls only some of them.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `apt.sh` links `clang-format`, `clang-tidy` and `llvm-cov` in
+  `/opt/toolkeeper/bin` to the numbered executables it installs, for editors
+  and shells that ask for those names.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `run --verbose` prints what a tool given files prints when it passes as
   well, such as the warnings clang-tidy's configuration does not treat as
   errors.
@@ -75,6 +79,14 @@ entry that begins with **Breaking:**.
 
 ### Changed
 
+- **Breaking:** `cppcheck` is given every file in one process, which finds a
+  class defined twice whatever `--jobs` is, and reads `*.c` and `*.tpp` files
+  too. Set `files` to leave some out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `include-what-you-use` has findings for a file it could not
+  read for its precompiled header, where it passed. Give `--build-dir` a
+  build without precompiled headers. It reads the database's `*.c` files too.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** The clang-tidy check no longer passes
   `--warnings-as-errors=*`: it fails on what the project's configuration
   treats as an error, as the build's own clang-tidy does. Give

@@ -104,8 +104,8 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
   that many. Only a failing batch's output is printed, and with `--verbose`
-  a passing one's as well. A tool the catalogue marks `serial` (mypy,
-  rustfmt) is given every file in one invocation.
+  a passing one's as well. A tool the catalogue marks `serial` (cppcheck,
+  mypy, rustfmt) is given every file in one invocation.
 - When checking, the tools given files run at the same time and share
   `--jobs` processes; their output is printed in the order of their names.
   A tool's time includes its wait for a free process, so the times do not
@@ -323,8 +323,8 @@ and what the image installs.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `clang-format`            | check, fix                                                                                                                 | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                  |
 | `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()`, `toolkeeper clang-tidy`, `toolkeeper command clang-tidy` | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                    |
-| `cppcheck`                | check                                                                                                                      | `*.cc` `*.cpp` `*.cxx`                                                           | apt `cppcheck`                                                                                                                                                     |
-| `include-what-you-use`    | check                                                                                                                      | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `iwyu`                                                                                                                                                         |
+| `cppcheck`                | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx` `*.tpp`, in one invocation                          | apt `cppcheck`                                                                                                                                                     |
+| `include-what-you-use`    | check                                                                                                                      | `*.c` `*.cc` `*.cpp` `*.cxx`, with the compile database                          | apt `iwyu`                                                                                                                                                         |
 | `cmake-format`            | check, fix                                                                                                                 | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
 | `cmake-lint`              | check                                                                                                                      | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
 | `shfmt`                   | check, fix                                                                                                                 | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                  |
@@ -402,7 +402,22 @@ and what the image installs.
   `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,
   such as `["-o", "clang"]`. Arguments for include-what-you-use itself
   follow a `--` after the files, which takes the manifest's own `run`
-  with its `files` and `needs = "compile-db"`.
+  with its `files` and `needs = "compile-db"`. It cannot load a
+  precompiled header another compiler wrote: a file compiled with one is a
+  finding, `fatal error: malformed or corrupted AST file`, so give it the
+  database of a build without them.
+- `cppcheck` reads every file in one process, since it compares them with
+  each other at the end: a class defined twice is found in no other way.
+  It reads a header through the sources that include it. Its `args` are
+  where the language standard and the suppressions go, as
+  `["--std=c++20", "--suppressions-list=cppcheck.supp"]`, and a macro it
+  stops at (`unknownMacro`) is defined in a file of its own format that
+  `--library=<file>` names. To take include paths and definitions from a
+  build, give a `run` of its own that holds
+  `--project={build_dir}/compile_commands.json`.
+- The compile database is the file `compile_commands.json` in the
+  directory `--build-dir` names, whatever wrote it: CMake, `bear`, Clang's
+  `-MJ`, or a generator given that directory as its output.
 
 The built-in checks are named as the pre-commit-hooks they match. The first
 two read text files, leaving alone a file with a NUL in its first 8,000
@@ -1150,6 +1165,10 @@ project commits both and uses them the same way on a workstation and in CI.
   installed by `/opt/toolkeeper/apt.sh`, which the image keeps. Given the
   names of tools, as in `sh /opt/toolkeeper/apt.sh clang-format cppcheck`,
   the script installs the packages of those tools alone.
+- A tool from LLVM's repository installs its executable under a numbered
+  name alone, `clang-format-21`. `apt.sh` links the tool's own name to it in
+  `/opt/toolkeeper/bin`, so an editor or a shell in the image finds
+  `clang-format`, `clang-tidy` and `llvm-cov` at the manifest's version.
 - `[image] packages` names distribution packages the image installs beside
   the tools, for what the project's own commands call: `packages = ["make"]`
   when a tier is started through make inside the image. A name holds

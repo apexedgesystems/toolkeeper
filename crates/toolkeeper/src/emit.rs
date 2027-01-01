@@ -204,6 +204,19 @@ fn lines(mut items: Vec<String>) -> String {
     items.join(" \\\n      ")
 }
 
+/// The word of the install script that names the executable of `tool` whose
+/// package carries its release in its name, as `recipe` says, and installs
+/// it under that name alone, `clang-format-21`. The script links the tool's
+/// own name to it in `PREFIX`'s `bin`, for an editor or a shell, which ask
+/// for `clang-format`; toolkeeper itself looks for the numbered name first.
+fn numbered(tool: &str, recipe: &str, version: Option<&str>) -> String {
+    if version.is_none() || !recipe.ends_with("-{major}") {
+        return String::new();
+    }
+    let name = package(&format!("{tool}-{{major}}"), version);
+    format!(" links=\"$links {name}\"")
+}
+
 /// The script that installs distribution packages: each apt tool, from its
 /// own repository when it has one. A tool's package is one script's to
 /// install. The share's, with `share`, has what needs the project's build
@@ -249,7 +262,7 @@ fn apt_script(project: &Project, share: bool) -> Result<String, String> {
                     let _ = write!(arms, " repos=\"$repos {:016x}\"", fnv1a(&source));
                     repos.insert((key.clone(), source));
                 }
-                arms.push_str(" ;;\n");
+                let _ = writeln!(arms, "{} ;;", numbered(tool, name, version));
             }
             Recipe::Pip(_) => drop(whole.insert("python3-venv".to_owned())),
             // The node binary is taken alone from its image, and from node
@@ -275,6 +288,7 @@ fn apt_script(project: &Project, share: bool) -> Result<String, String> {
          set -eu\n\
          packages=\n\
          repos=\n\
+         links=\n\
          if [ $# -eq 0 ]; then\n  \
            packages=\"{}\"\n  \
            set --{names}\n\
@@ -334,7 +348,11 @@ fn apt_script(project: &Project, share: bool) -> Result<String, String> {
         "set -f\n\
          {install} $packages\n\
          set +f\n\
-         rm -rf /var/lib/apt/lists/*\n"
+         rm -rf /var/lib/apt/lists/*\n\
+         mkdir -p {PREFIX}/bin\n\
+         for name in $links; do\n  \
+           ln -sf \"/usr/bin/$name\" \"{PREFIX}/bin/${{name%-*}}\"\n\
+         done\n"
     );
     Ok(out)
 }

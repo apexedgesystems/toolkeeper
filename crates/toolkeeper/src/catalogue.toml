@@ -24,6 +24,8 @@
 #               a tool versioned with the toolchain it belongs to.
 # serial        true: one invocation is given every file, for a tool that
 #               reads them as one program.
+# unread        text an output line begins with where the tool gave up on a
+#               file and exits 0 all the same: the run then has findings.
 # builtin       true: the check is part of toolkeeper; nothing is installed.
 # build         true: a build calls the tool as well as a run does, so the
 #               CMake fragment names its path, as it does for a tool
@@ -69,18 +71,24 @@ apt   = "clang-tidy-{major}"
 apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
 
+# One process reads every file: it compares them with each other at its end,
+# which finds a class defined twice, and names a fault in a shared header once.
+# Its own -j loses the first of those.
 [cppcheck]
-files = ["*.cc", "*.cpp", "*.cxx"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.tpp"]
 check = ["--enable=warning,style,performance,portability", "--inline-suppr", "--quiet", "--error-exitcode=1", "{files}"]
+serial = true
 apt   = "cppcheck"
 
 # iwyu_tool gives each file its command from the database and exits with
-# the worst status of its runs, which --error makes 1 for a suggestion.
+# the worst status of its runs, which --error makes 1 for a suggestion. A
+# precompiled header another compiler wrote stops it with status 0.
 [include-what-you-use]
 bin   = "iwyu_tool"
-files = ["*.cc", "*.cpp", "*.cxx"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx"]
 check = ["-p", "{build_dir}", "{files}", "--", "-Xiwyu", "--error"]
 needs = "compile-db"
+unread = "fatal error: "
 version_bin = "include-what-you-use"
 apt   = "iwyu"
 

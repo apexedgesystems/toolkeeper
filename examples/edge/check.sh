@@ -1453,7 +1453,7 @@ cat >"$W/aptbin/curl" <<EOF
 EOF
 chmod +x "$W/aptbin/apt-get" "$W/aptbin/curl"
 printf 'VERSION_CODENAME=noble\n' >"$W/os-release"
-sed -e "s|/etc/apt|$W/apt|g" -e "s|/etc/os-release|$W/os-release|" -e "s|/var/lib/apt/lists|$W/lists|" "$W/apt.sh" >"$W/apt-here.sh"
+sed -e "s|/etc/apt|$W/apt|g" -e "s|/etc/os-release|$W/os-release|" -e "s|/var/lib/apt/lists|$W/lists|" -e "s|/opt/toolkeeper/bin|$W/links|" "$W/apt.sh" >"$W/apt-here.sh"
 PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
 expect "the script adds a tool's repository to an image that does not name it" 0 $? \
 	'^deb .signed-by=.*/keyrings/toolkeeper-[0-9a-f]\{16\}.asc. https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main$' "$(cat "$W/apt/sources.list.d"/toolkeeper-*.list)"
@@ -1462,7 +1462,11 @@ printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ 
 PATH="$W/aptbin:$PATH" sh "$W/apt-here.sh"
 expect "and leaves one the image names already, under another key and scheme, as it is" 0 $? \
 	'^llvm.list$' "$(cd "$W/apt/sources.list.d" && echo *)"
-rm -r "$W/apt" "$W/aptbin" "$W/os-release" "$W/apt-here.sh"
+# A package with its release in its name installs clang-format-21 and no
+# clang-format, which an editor and a shell ask for.
+expect "the script links a tool's own name to the executable its package numbers, and makes no link for a tool whose package does not" 0 0 \
+	'^clang-format /usr/bin/clang-format-21$' "$(find "$W/links" -type l -printf '%f %l\n' 2>&1)"
+rm -r "$W/apt" "$W/aptbin" "$W/links" "$W/os-release" "$W/apt-here.sh"
 rm "$W/apt.sh"
 # The scanners of the whole project: two copied from their images, one a
 # pip package. A stand-in prints what each is given, and as semgrep answers
@@ -1637,9 +1641,9 @@ stand_in "$W/named/bin/apt-get" "" "echo \"apt-get \$*\" >>\"\$CALLS\""
 stand_in "$W/named/bin/curl" "" "echo curl >>\"\$CALLS\"; : >\"\$5\""
 printf 'VERSION_CODENAME=noble\n' >"$W/named/os-release"
 named() { # <script> [<tool>...]: what the script, given the tools, asks apt-get and curl
-	rm -f "$W/named/calls" "$W/named/apt/sources.list.d"/*
+	rm -rf "$W/named/calls" "$W/named/links" "$W/named/apt/sources.list.d"/*
 	mkdir -p "$W/named/lists" && touch "$W/named/lists/old"
-	sed -e "s|/etc/apt|$W/named/apt|g" -e "s|/etc/os-release|$W/named/os-release|" -e "s|/var/lib/apt/lists|$W/named/lists|" "$1" >"$W/named/here.sh"
+	sed -e "s|/etc/apt|$W/named/apt|g" -e "s|/etc/os-release|$W/named/os-release|" -e "s|/var/lib/apt/lists|$W/named/lists|" -e "s|/opt/toolkeeper/bin|$W/named/links|" "$1" >"$W/named/here.sh"
 	shift
 	CALLS="$W/named/calls" PATH="$W/named/bin:$PATH" sh "$W/named/here.sh" "$@" 2>"$W/named/err"
 	local rc=$?
@@ -1676,6 +1680,8 @@ share_script toolkeeper.Dockerfile >"$W/named/two.sh"
 expect "share: of two repositories a named tool brings its own and not the other's" 0 0 \
 	"^0 apt-get update;$install ca-certificates curl;curl;apt-get update;$install llvm-20;1 llvm-toolchain-noble-20 main\$" \
 	"$(named "$W/named/two.sh" llvm-cov) $(grep -o 'llvm-toolchain.*' "$W/named/apt/sources.list.d"/*)"
+expect "share: and it links the name of that tool alone" 0 0 \
+	'^llvm-cov /usr/bin/llvm-cov-20$' "$(find "$W/named/links" -type l -printf '%f %l\n' 2>&1)"
 expect "share: and without a name both are added" 0 0 \
 	"^0 apt-get update;$install ca-certificates curl;curl;curl;apt-get update;$install clang-tidy-21 llvm-20;2\$" "$(named "$W/named/two.sh")"
 rm -r "$W/named" 'ccache=4.9z'
@@ -1885,6 +1891,14 @@ out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use 2>&1)
 expect "include-what-you-use without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
 expect "with one, iwyu_tool is given the files, and --error so that a suggestion fails" 0 0 \
 	"^iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
+# include-what-you-use exits 0 where it cannot load a precompiled header,
+# having read nothing of the file.
+stand_in bin/iwyu_tool "" "echo 'fatal error: malformed or corrupted AST file'; exit 0"
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use --build-dir build 2>&1)
+expect "a file it gave up on is a finding, though it exits 0, and its reason is shown" 1 $? "^fatal error: malformed .* FINDINGS" "$(printf '%s' "$out" | tr '\n' ' ')"
+stand_in bin/iwyu_tool "" "echo '(a.cpp has correct #includes/fwd-decls)'; echo '  // fatal error: in a comment'; exit 0"
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use --build-dir build 2>&1)
+expect "the same words further along a line are none" 0 $? "^include-what-you-use .* pass" "$out"
 "$TK" image >/dev/null
 expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
 	"RUN rustup component add clippy .* iwyu\" .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
@@ -4076,6 +4090,13 @@ for i in $(seq 9); do : >"$i.rs"; done
 rm -f "$CAT/calls"
 PATH="$CAT:$PATH" "$TK" run --tool rustfmt --jobs 2 >/dev/null 2>&1
 expect "catalogue: rustfmt is given its ten files in one invocation" 0 $? '^1$' "$(wc -l <"$CAT/calls")"
+cp "$CAT/stand-in" "$CAT/cppcheck"
+printf '[tool.cppcheck]\n' >>toolkeeper.toml
+touch b.c c.cc d.cxx e.tpp f.hpp
+rm -f "$CAT/calls"
+PATH="$CAT:$PATH" "$TK" run --tool cppcheck --jobs 2 >/dev/null 2>&1
+expect "catalogue: cppcheck is given its files in one invocation, as it compares them with each other, and no header" 0 $? \
+	'^cppcheck .* a.cpp b.c c.cc d.cxx e.tpp$' "$(cat "$CAT/calls" 2>&1)"
 # A syntax check's executable reports no version: its package's is asked of
 # the interpreter its script names, here a stand-in that answers.
 cat >"$CAT/interpreter" <<'S'
