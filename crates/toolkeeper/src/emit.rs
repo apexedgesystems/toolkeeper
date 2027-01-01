@@ -407,16 +407,13 @@ fn pinned(
 }
 
 /// What takes the tools that come as release archives out of them: the
-/// stages that hold the archives, the mounts of the step that unpacks, the
-/// lines of its script, and whether an archive is packed with xz.
+/// stages that hold the archives, the steps that unpack them, and whether
+/// one is packed with xz.
 #[derive(Default)]
 struct Archives {
     stages: String,
-    mounts: String,
-    unpacked: String,
+    steps: String,
     xz: bool,
-    /// Whether a path in an archive names the machine.
-    machine: bool,
 }
 
 impl Archives {
@@ -424,8 +421,8 @@ impl Archives {
     /// at `path`, which the image installs as `bin`. One stage holds the
     /// archive for each architecture, and the build takes the one of the
     /// image it makes: a checksum is of one file. tar writes the executable
-    /// out of the archive, which is mounted and so in no layer. The script
-    /// is given the architecture as its first argument.
+    /// out of the archive, which is mounted and so in no layer. The step
+    /// runs on the architecture it is for, which names itself in `path`.
     fn add(
         &mut self,
         t: &Tool,
@@ -456,55 +453,30 @@ impl Archives {
             );
         }
         let _ = writeln!(self.stages, "FROM ${{TARGETARCH}}-{name} AS {name}-archive");
-        let _ = write!(
-            self.mounts,
-            " --mount=type=bind,from={name}-archive,source=/archive,target=/tmp/{name} \\\n   "
-        );
         let _ = writeln!(
-            self.unpacked,
-            "tar -xOf /tmp/{name} \"{}\" >{PREFIX}/bin/{bin}\nchmod 755 {PREFIX}/bin/{bin}",
-            fill(path, "$1", "$machine")
+            self.steps,
+            "RUN --mount=type=bind,from={name}-archive,source=/archive,target=/tmp/archive \\\n    \
+                 mkdir -p {PREFIX}/bin \\\n \
+              && tar -xOf /tmp/archive \"{}\" >{PREFIX}/bin/{bin} \\\n \
+              && chmod 755 {PREFIX}/bin/{bin}",
+            fill(path, "$(dpkg --print-architecture)", "$(uname -m)")
         );
-        self.machine |= path.contains("{machine}");
         let packed = Path::new(url).extension();
         self.xz |= packed.is_some_and(|x| x.eq_ignore_ascii_case("xz"));
         Ok(())
     }
+}
 
-    /// The lines of a stage that take the tools out: the script, and the
-    /// step that runs it with the archives mounted. None without a tool.
-    fn unpack(&self) -> String {
-        if self.unpacked.is_empty() {
-            return String::new();
-        }
-        // tar calls xz for an archive packed with it, and the base images
-        // do not hold it.
-        let install = if self.xz {
-            "apt-get update\n\
-             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xz-utils\n"
-        } else {
-            ""
-        };
-        let machine = if self.machine {
-            "case $1 in\narm64) machine=aarch64 ;;\n*) machine=x86_64 ;;\nesac\n"
-        } else {
-            ""
-        };
-        format!(
-            "COPY <<'EOF' /tmp/unpack.sh\n\
-             #!/bin/sh\n\
-             # Written by toolkeeper: takes each tool that comes as a release archive\n\
-             # out of its archive, which the build mounts. $1 is the architecture the\n\
-             # image is built for.\n\
-             set -eu\n\
-             {machine}{install}\
-             mkdir -p {PREFIX}/bin\n\
-             {}EOF\n\n\
-             ARG TARGETARCH\n\
-             RUN{} sh /tmp/unpack.sh \"${{TARGETARCH}}\"\n",
-            self.unpacked, self.mounts
-        )
-    }
+/// The step of a stage that installs the distribution package `name`, which
+/// the stage's own work needs and no image keeps: it is a step by itself,
+/// so a new version of a tool leaves it in the build cache. The stage ends
+/// with the build, and the package lists with it.
+fn stage_package(name: &str) -> String {
+    format!(
+        "# hadolint ignore=DL3008,DL3009\n\
+         RUN apt-get update \\\n \
+          && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {name}\n"
+    )
 }
 
 /// The stages that hold what needs the project's build. One on the base
@@ -514,9 +486,13 @@ impl Archives {
 /// that one directory and nothing else, which an image that builds the
 /// project copies.
 ///
-/// The empty line ends the script for hadolint, which reads no instruction
-/// straight after one.
+/// The script comes after the unpacked tools, so another package in it
+/// leaves them in the build cache. The empty line ends it for hadolint,
+/// which reads no instruction straight after one.
 fn share_stages(project: &Project, base: &str, archives: &Archives) -> Result<String, String> {
+    // tar calls xz for an archive packed with it, and the base images do
+    // not hold it.
+    let xz = archives.xz.then(|| stage_package("xz-utils"));
     Ok(format!(
         "{}\
          # What needs the project's build: the tools a build calls and the checks\n\
@@ -524,16 +500,17 @@ fn share_stages(project: &Project, base: &str, archives: &Archives) -> Result<St
          # {PREFIX} and nothing else: an image that builds the project\n\
          # copies it and runs the apt.sh there.\n\
          FROM {base} AS build-tools\n\
+         {}{}\
          COPY <<'EOF' {PREFIX}/apt.sh\n\
          {}EOF\n\n\
-         {}\
          COPY --from=toolkeeper /toolkeeper {PREFIX}/bin/toolkeeper\n\
          RUN {PREFIX}/bin/toolkeeper cmake --package {PREFIX}/lib/cmake/Toolkeeper\n\
          FROM scratch AS build\n\
          COPY --from=build-tools {PREFIX} {PREFIX}\n",
         archives.stages,
-        apt_script(project, true, false)?,
-        archives.unpack()
+        xz.unwrap_or_default(),
+        archives.steps,
+        apt_script(project, true, false)?
     ))
 }
 
@@ -567,13 +544,19 @@ fn node_stage(
 /// share an installer are installed together, so where the full image adds
 /// one it installs all of that kind again, and their versions are chosen as
 /// for one image.
+///
+/// Each installer runs in a stage of its own on the image `base` or its
+/// maker's, so a new version of one tool runs no installer but its own. What is
+/// large is copied first and the single executables last: a layer is made,
+/// pushed and pulled anew whenever one ahead of it changes.
 fn checks(
     project: &Project,
+    base: &str,
     full: bool,
     digest: &mut impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<(String, String), String> {
     let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
-    let (mut stages, mut layers) = (String::new(), String::new());
+    let (mut stages, mut layers, mut copied) = (String::new(), String::new(), String::new());
     let mut node = false;
     let kind = |t: &Tool| std::mem::discriminant(&t.recipe);
     let tools = || project.tools.iter().filter(|t| full || !t.full_only);
@@ -591,7 +574,11 @@ fn checks(
             recipe if t.in_project() => node |= matches!(recipe, Recipe::Npm(_)),
             Recipe::Copy { image, path, bin } if t.full_only == full => {
                 let from = pinned(&image_ref(image, version), digest)?;
-                let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
+                // A published image may hold it under any owner and mode.
+                let _ = writeln!(
+                    copied,
+                    "COPY --from={from} --chown=0:0 --chmod=755 {path} {PREFIX}/bin/{bin}"
+                );
             }
             Recipe::Pip(name) => {
                 pip.push(package(name, version));
@@ -621,22 +608,6 @@ fn checks(
     if full && npm.is_empty() && project.tools.iter().any(held) {
         node = false;
     }
-    if !pip.is_empty() {
-        // Ahead of the copied tools, so a new version of one of those
-        // leaves the Python layer in the build cache.
-        let install = format!(
-            "RUN python3 -m venv {PREFIX}/python \\\n \
-              && {PREFIX}/python/bin/pip install --no-cache-dir \\\n      \
-                   {}\n",
-            lines(pip)
-        );
-        layers.insert_str(0, &install);
-    }
-    if node {
-        let name = format!("node{stage}");
-        stages.push_str(&node_stage(project, &name, npm, digest)?);
-        let _ = writeln!(layers, "COPY --from={name} {PREFIX}/node {PREFIX}/node");
-    }
     if !rust.is_empty() {
         let tag = toolchain.flatten().map(|v| format!("{v}-"));
         let _ = write!(
@@ -653,6 +624,30 @@ fn checks(
         // of whoever runs it.
         let _ = writeln!(layers, "COPY --from=rust{stage} /opt/rust {PREFIX}/rust");
     }
+    if node {
+        let name = format!("node{stage}");
+        stages.push_str(&node_stage(project, &name, npm, digest)?);
+        let _ = writeln!(layers, "COPY --from={name} {PREFIX}/node {PREFIX}/node");
+    }
+    if !pip.is_empty() {
+        let install = format!(
+            "RUN python3 -m venv {PREFIX}/python \\\n \
+              && {PREFIX}/python/bin/pip install --no-cache-dir \\\n      \
+                   {}\n",
+            lines(pip)
+        );
+        // The full image installs into the environment it has: a package
+        // that changes version there is replaced, where a copy laid over it
+        // would leave the files of both.
+        if full {
+            layers.push_str(&install);
+        } else {
+            let venv = stage_package("python3-venv");
+            let _ = write!(stages, "FROM {base} AS python\n{venv}{install}");
+            let _ = writeln!(layers, "COPY --from=python {PREFIX}/python {PREFIX}/python");
+        }
+    }
+    layers.push_str(&copied);
     Ok((stages, layers))
 }
 
@@ -662,12 +657,13 @@ fn checks(
 /// need. Nothing for a manifest that leaves no tool out.
 fn full_stages(
     project: &Project,
+    base: &str,
     digest: &mut impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
     if !project.tools.iter().any(|t| t.full_only) {
         return Ok(String::new());
     }
-    let (stages, layers) = checks(project, true, digest)?;
+    let (stages, layers) = checks(project, base, true, digest)?;
     let script = apt_script(project, false, true)?;
     // The script is every tool's here, as it is for the image that copies
     // the tools directory from this one.
@@ -704,17 +700,17 @@ fn dockerfile(
             archives.add(t, (url, path, bin), &mut digest)?;
         }
     }
-    let (stages, layers) = checks(project, false, &mut digest)?;
-    let mut out = format!(
-        "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n{}{stages}",
-        source_stage(project, &pinned(BUILDER, &mut digest)?)?
-    );
     let base = pinned(
         project.image.base.as_deref().unwrap_or("ubuntu:24.04"),
         &mut digest,
     )?;
+    let (stages, layers) = checks(project, &base, false, &mut digest)?;
+    let mut out = format!(
+        "# Generated by toolkeeper {VERSION} from the project manifest. Do not edit.\n{}{stages}",
+        source_stage(project, &pinned(BUILDER, &mut digest)?)?
+    );
     out.push_str(&share_stages(project, &base, &archives)?);
-    let full = full_stages(project, &mut digest)?;
+    let full = full_stages(project, &base, &mut digest)?;
     // The stage has a name only where another is built on it.
     let name = if full.is_empty() { "" } else { " AS tools" };
     // What needs the build comes first, in the stages above, and the whole

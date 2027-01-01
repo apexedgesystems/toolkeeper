@@ -187,6 +187,10 @@ entry that begins with **Breaking:**.
 - `toolkeeper doctor` asks the tools their versions at the same time, and
   not one after another.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- In the generated image a new version of one tool runs no other kind of
+  tool's installer again, and the large directories come ahead of the
+  single executables.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The clang-tidy check reads C sources, `*.c`, as well.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `[tool.semgrep]` takes `--metrics` in its `args`, which
@@ -204,6 +208,9 @@ entry that begins with **Breaking:**.
 
 - `run --jobs` bounds black and flake8, which each started a process for
   every core in every batch. Give a `jobs` setting of flake8's in `args`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- An executable the generated image copies from a published image belongs
+  to root and is writable by root alone, whatever its own image gives it.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `-p` given to `clippy` checks the package it names, where the whole
   workspace was checked.

@@ -263,7 +263,7 @@ under those terms.
 ## 6. Review and Merge
 
 - Every pull request is reviewed by a maintainer (see
-  [CODEOWNERS](.github/CODEOWNERS)) and must pass all three jobs.
+  [CODEOWNERS](.github/CODEOWNERS)) and must pass all four jobs.
 - Keep a pull request small and on one theme; unrelated changes go in
   separate pull requests.
 - Pull requests are squash-merged, so the branch history does not need to

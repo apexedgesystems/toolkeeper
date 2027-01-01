@@ -1615,11 +1615,11 @@ whole_script toolkeeper.Dockerfile >"$W/apt.sh"
 expect "and it keeps the script that installs its distribution packages, a tool's repository included" 0 "$(code sh -n "$W/apt.sh")" \
 	'^#!/bin/sh # Written by toolkeeper.* set -eu .* packages="ca-certificates git libatomic1 python3-venv" set -- clang-format cppcheck fi .* clang-format) packages="$packages clang-format-21" repos=.* cppcheck) packages="$packages cppcheck" ;; .* llvm-toolchain-..VERSION_CODENAME.-21 main" .* --no-install-recommends $packages set +f rm ' "$(tr -s '\n\\ ' ' ' <"$W/apt.sh")"
 expect "which the image itself is built by running" 0 "$(code grep -e '^RUN sh /opt/toolkeeper/apt.sh ' toolkeeper.Dockerfile)"
-# The Python packages are installed once the distribution's python3 is
-# there and ahead of the copied tools, so a new version of one of those
-# leaves that layer in the build cache.
-expect "and it installs the Python packages after the distribution's and ahead of every copied tool" 0 0 \
-	'^RUN sh RUN python3 COPY --from=mvdan COPY --from=node COPY --from=rust COPY --from=build COPY --from=build ENV USER $' \
+# A new version of one tool runs no installer but its own again: the
+# image's own stage runs apt's alone. A layer is made anew when one ahead of it
+# changes, so the single executables come after the large directories.
+expect "and it runs the distribution's installer alone, and copies the large directories ahead of the single executables" 0 0 \
+	'^RUN sh COPY --from=rust COPY --from=node COPY --from=python COPY --from=mvdan COPY --from=build COPY --from=build ENV USER $' \
 	"$(sed -n '/^# The tools image: /,$p' toolkeeper.Dockerfile | grep -o -e '^RUN [a-z3]*' -e '^COPY --from=[a-z]*' -e '^ENV' -e '^USER' | tr '\n' ' ')"
 expect "and its last instruction names an ordinary user, by number" 0 0 '^USER 1000:1000$' "$(grep -v '^#' toolkeeper.Dockerfile | tail -n 1)"
 # A repository the image names already is left as it is: apt refuses one
@@ -1664,7 +1664,7 @@ cp scan/trivy scan/semgrep
 printf '[tool.trivy]\nversion = "0.77.0"\n[tool.osv-scanner]\nversion = "2.8.1"\n[tool.semgrep]\nversion = "1.190.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
 expect "the image copies trivy and osv-scanner from their images and installs semgrep with pip" 0 $? \
-	"semgrep==1.190.0 COPY --from=ghcr.io/google/osv-scanner:v2.8.1 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 /usr/local/bin/trivy " \
+	"semgrep==1.190.0 .*COPY --from=ghcr.io/google/osv-scanner:v2.8.1 --chown=0:0 --chmod=755 /osv-scanner .*COPY --from=ghcr.io/aquasecurity/trivy:0.77.0 --chown=0:0 --chmod=755 /usr/local/bin/trivy " \
 	"$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 out=$(PATH="$PWD/scan:$PATH" "$TK" doctor --tool semgrep 2>&1)
 expect "semgrep is asked its version without its look for a newer one" 0 $? "found 1.190.0 .* ok " "$out"
@@ -1717,11 +1717,11 @@ bad_manifest "copy on a tool that fixes is refused" "without a fix mode" $'[tool
 # that a Dockerfile reads as more. Each is a TOML string's text.
 printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "shfmt-3"\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
-expect "a copied tool is installed under the executable name the manifest gives" 0 $? '^COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt-3$' "$(cat toolkeeper.Dockerfile)"
+expect "a copied tool is installed under the executable name the manifest gives" 0 $? '^COPY --from=mvdan/shfmt:v3.12.0 --chown=0:0 --chmod=755 /bin/shfmt /opt/toolkeeper/bin/shfmt-3$' "$(cat toolkeeper.Dockerfile)"
 # Without a tag hadolint takes the reference for a stage the file lacks.
 printf '[tool.shfmt]\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
-expect "a copied tool without a version is copied from the tag latest, which a reference without one means" 0 $? '^COPY --from=mvdan/shfmt:latest /bin/shfmt /opt/toolkeeper/bin/shfmt$' "$(cat toolkeeper.Dockerfile)"
+expect "a copied tool without a version is copied from the tag latest, which a reference without one means" 0 $? '^COPY --from=mvdan/shfmt:latest --chown=0:0 --chmod=755 /bin/shfmt /opt/toolkeeper/bin/shfmt$' "$(cat toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 for bad in '../../usr/bin/env' 'shfmt etc' 'shfmt\nUSER root' "\$PATH" '..' ''; do
 	printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "%s"\n' "$bad" >toolkeeper.toml
@@ -1797,7 +1797,7 @@ fresh
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
-expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* clang-format-18\" .* black==24.8.0 " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
+expect "the image example's manifest gives an image on its base, with its tools" 0 $? "FROM ubuntu:24.04 .* black==24.8.0 .* clang-format-18\" " "$(tr -s '\n ' ' ' <toolkeeper.Dockerfile)"
 cp -r "$EXAMPLES/image_demo" demo
 "$TK" image --manifest demo/toolkeeper.toml >/dev/null 2>&1
 expect "and each tool of its pr tier has a file of the example to read, the image's Dockerfile among them" 0 \
@@ -1892,7 +1892,7 @@ expect "and another version than the tool's is unusable, naming the tool's" 2 $?
 sed -i '/^version = /d' own.toml
 "$TK" image --manifest own.toml >/dev/null 2>&1
 expect "and the image holds the tool under its own name, not the shell's its command begins with" 0 $? \
-	'^COPY --from=tamasfe/taplo:latest /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
+	'^COPY --from=tamasfe/taplo:latest --chown=0:0 --chmod=755 /taplo /opt/toolkeeper/bin/taplo$' "$(grep '^COPY --from=tamasfe' toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
 rm -r bad.toml pbin shbin 'p;bin' out err r.json
 
@@ -1987,25 +1987,26 @@ expect "share: an address that names the processor as uname does has its two nam
 	"$(grep -B4 -m1 ' AS cargo-llvm-cov-archive$' toolkeeper.Dockerfile | tr '\n' ' ')"
 rm machine.toml
 "$TK" image >/dev/null
-expect "share: the build mounts the archive and gives a script its architecture, having installed xz for an archive packed with it" 0 0 \
-	"^1 ARG TARGETARCH RUN --mount=type=bind,from=upx-archive,source=/archive,target=/tmp/upx sh /tmp/unpack.sh \"\${TARGETARCH}\" \$" \
-	"$(grep -c '^DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xz-utils$' toolkeeper.Dockerfile) $(grep -A2 '^ARG TARGETARCH$' toolkeeper.Dockerfile | tr -s '\n\\ ' ' ')"
-# That script, run here on an archive made for the case: a directory in
-# place of the image's, and a stand-in for apt-get.
+# A step that changes runs those after it again, so xz comes ahead of what
+# it reads, the unpacking ahead of the script that names the packages.
+expect "share: the archive is mounted where it is unpacked, xz is installed for one packed with it, and the packages' script comes last" 0 0 \
+	"^FROM RUN apt-get RUN --mount=type=bind,from=upx-archive,source=/archive,target=/tmp/archive COPY <<'EOF' /opt/toolkeeper/apt.sh COPY --from=toolkeeper \$" \
+	"$(sed -n '/ AS build-tools$/,/^COPY --from/p' toolkeeper.Dockerfile | grep -o -e '^FROM' -e '^RUN [^ ]*' -e '^COPY <<.*' -e '^COPY --from=[a-z]*' | tr '\n' ' ')"
+# That step, run here on an archive made for the case: a directory in place
+# of the image's, and a stand-in for what names the architecture.
 mkdir -p "$W/unpack/upx-5.1.0-arm64_linux" "$W/unpack/bin"
 printf 'the packer\n' >"$W/unpack/upx-5.1.0-arm64_linux/upx"
 tar -C "$W/unpack" -cf "$W/unpack/archive" upx-5.1.0-arm64_linux
-printf '#!/bin/sh\n' >"$W/unpack/bin/apt-get"
-chmod +x "$W/unpack/bin/apt-get"
-sed -n "/^COPY <<'EOF' \/tmp\/unpack.sh$/,/^EOF$/{//!p}" toolkeeper.Dockerfile | sed -e "s|/tmp/upx|$W/unpack/archive|" -e "s|/opt/toolkeeper|$W/unpack/opt|g" >"$W/unpack/unpack.sh"
-PATH="$W/unpack/bin:$PATH" sh "$W/unpack/unpack.sh" arm64
-expect "share: the script takes the tool's executable out of the archive of that architecture" 0 $? '^the packer -rwxr-xr-x$' \
+stand_in "$W/unpack/bin/dpkg" "" "[ \"\$*\" = --print-architecture ] && echo arm64"
+sed -n '/^RUN --mount=.*upx-archive/,/[^\\]$/p' toolkeeper.Dockerfile | sed -e 1d -e "s|/tmp/archive|$W/unpack/archive|" -e "s|/opt/toolkeeper|$W/unpack/opt|g" >"$W/unpack/step.sh"
+PATH="$W/unpack/bin:$PATH" sh "$W/unpack/step.sh"
+expect "share: the step takes the tool's executable out of the archive of the architecture it runs on" 0 $? '^the packer -rwxr-xr-x$' \
 	"$(cat "$W/unpack/opt/bin/upx") $(stat -c %A "$W/unpack/opt/bin/upx")"
 printf '[tool.shfmt]\nversion = "3.12.0"\n' >toolkeeper.toml
 "$TK" image >/dev/null
 share_script toolkeeper.Dockerfile >"$W/share.sh"
 expect "share: where the build calls no package its script installs nothing, and where no tool is an archive there is none to unpack" 0 "$(code sh "$W/share.sh")" '^0 0$' \
-	"$(grep -c apt-get "$W/share.sh") $(grep -c unpack toolkeeper.Dockerfile)"
+	"$(grep -c apt-get "$W/share.sh") $(grep -c /archive toolkeeper.Dockerfile)"
 rm -r toolkeeper.Dockerfile docker-compose.toolkeeper.yml "$W/share.sh" "$W/whole.sh" "$W/unpack"
 printf '[tool.upx]\n' >toolkeeper.toml
 out=$("$TK" image 2>&1)
@@ -2053,7 +2054,7 @@ expect "the lock file holds a line per image, in the order of their names" 0 "$(
 )"
 expect "the Dockerfile names each image with its digest" 0 0 "^4$" "$(
 	grep -c -e "^FROM $builder@$(digest "$builder") AS toolkeeper-source$" -e "^FROM node:22-bookworm-slim@$(digest node:22-bookworm-slim) AS node$" \
-		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04) AS build-tools$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) /bin/shfmt " toolkeeper.Dockerfile
+		-e "^FROM ubuntu:24.04@$(digest ubuntu:24.04) AS build-tools$" -e "^COPY --from=mvdan/shfmt:v3.12.0@$(digest mvdan/shfmt:v3.12.0) --chown=0:0 --chmod=755 /bin/shfmt " toolkeeper.Dockerfile
 )"
 expect "and is otherwise the Dockerfile without a lock file" 0 "$(code cmp <(sed 's/@sha256:[0-9a-f]*//' toolkeeper.Dockerfile) "$W/tagged")"
 locked=$(tag)
@@ -2188,7 +2189,7 @@ out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use --build-dir bu
 expect "the same words further along a line are none" 0 $? "^include-what-you-use .* pass" "$out"
 "$TK" image >/dev/null
 expect "the image takes clippy with the toolchain, iwyu from the distribution and taplo from its image" 0 $? \
-	"RUN rustup component add clippy .* iwyu\" .*COPY --from=tamasfe/taplo:0.10.0 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+	"RUN rustup component add clippy .* iwyu\" .*COPY --from=tamasfe/taplo:0.10.0 --chown=0:0 --chmod=755 /taplo " "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
 
 # --- a project cargo builds ---------------------------------------------------------
 # Stand-ins for cargo and rustc record the directory they run in, and rustc
@@ -2238,7 +2239,7 @@ expect "cargo: and the installed toolchain is held to it" 0 0 \
 	'^2 ;clippy .* UNUSABLE: installed 1.90.0, wanted 1.89.0$' "$(called run --tool clippy);$(grep '^clippy ' out)"
 "$TK" image >/dev/null
 expect "cargo: the image installs the toolchain the file names, and cargo-audit for the machine it is built for" 0 $? \
-	'FROM rust:1.89.0-slim AS rust .*/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive .* arm64) machine=aarch64 ;; .* /tmp/cargo-audit "cargo-audit-[$]machine-unknown' "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
+	'FROM rust:1.89.0-slim AS rust .*/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive .* -xOf /tmp/archive "cargo-audit-[$](uname -m)-unknown' "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
 printf '[toolchain]\nchannel = "1.89.0"\ncomponents = ["clippy", "llvm-tools-preview"]\n' >tools/rust-toolchain.toml
 "$TK" image >/dev/null
 expect "cargo: and the components it names, each once beside those the tools need" 0 $? \
@@ -4351,15 +4352,15 @@ clang-tidy from LLVM's repository| clang-tidy) packages="$packages clang-tidy-21
 cmake-format and cmake-lint as one package| 'cmakelang[YAML]==0.6.13' 'isort
 isort, a version of two parts widened for pip| 'isort==5.13.*' mypy
 mypy| mypy==1.11.2 pre-commit-hooks
-the syntax checks as one package| pre-commit-hooks==5.0.0 COPY
+the syntax checks as one package| pre-commit-hooks==5.0.0 # What needs
 markdownlint on the node image the manifest names|FROM node:20-bookworm-slim AS node RUN npm install
 markdownlint with the package beside it| markdownlint-cli@0.42.0 markdownlint-rule-x@1.0.0 &&
-shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
-hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
-gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
+shellcheck from its image|COPY --from=koalaman/shellcheck:v0.10.0 --chown=0:0 --chmod=755 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
+hadolint from its image|COPY --from=hadolint/hadolint:v2.14.0 --chown=0:0 --chmod=755 /bin/hadolint /opt/toolkeeper/bin/hadolint
+gitleaks from its image|COPY --from=ghcr.io/gitleaks/gitleaks:v8.30.1 --chown=0:0 --chmod=755 /usr/bin/gitleaks /opt/toolkeeper/bin/gitleaks
 T
 expect "and a package that two tools share, or need, is named once" 0 0 '^1 1 1$' \
-	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(grep -o python3-venv recipe | wc -l)"
+	"$(grep -o cmakelang recipe | wc -l) $(grep -o pre-commit-hooks recipe | wc -l) $(whole_script toolkeeper.Dockerfile | grep -o python3-venv | wc -l)"
 expect "the generated Dockerfile is among hadolint's files" 0 0 '^hadolint	toolkeeper.Dockerfile$' "$("$TK" files --tool hadolint 2>&1)"
 expect "the README's path line for an image that copies the tools is the tools image's own" 0 "$(code grep -F -x -q -e "$(grep '^ENV PATH=' toolkeeper.Dockerfile)" "$README")"
 
@@ -4645,9 +4646,9 @@ part() { # <first line> <line after the last>: that much of the Dockerfile, as o
 	sed -n "/^$1/,/^$2/p" toolkeeper.Dockerfile | tr -s '\n\\ ' ' '
 }
 expect "full image: the tools image holds none of the tools left out of it" 0 0 '^0 1 1$' \
-	"$(part '# The tools image' '# The full image' | grep -c -e trivy -e semgrep) $(part '# The tools image' '# The full image' | grep -c 'pip install --no-cache-dir black==24.8.0 COPY') $(grep -c '^FROM ubuntu:24.04 AS tools$' toolkeeper.Dockerfile)"
+	"$(part '# The tools image' '# The full image' | grep -c -e trivy -e semgrep) $(part 'FROM ubuntu:24.04 AS python' '# What' | grep -c 'pip install --no-cache-dir black==24.8.0 #') $(grep -c '^FROM ubuntu:24.04 AS tools$' toolkeeper.Dockerfile)"
 expect "full image: its stage adds them to the tools image, the Python ones in one environment with that image's, and ends as an ordinary user" 0 0 \
-	'^# The full image: [^#]* FROM tools AS full USER root RUN python3 -m venv /opt/toolkeeper/python && /opt/toolkeeper/python/bin/pip install --no-cache-dir black==24.8.0 semgrep==1.165.0 COPY --from=ghcr.io/aquasecurity/trivy:0.71.0 /usr/local/bin/trivy /opt/toolkeeper/bin/trivy USER 1000:1000 # A build' \
+	'^# The full image: [^#]* FROM tools AS full USER root RUN python3 -m venv /opt/toolkeeper/python && /opt/toolkeeper/python/bin/pip install --no-cache-dir black==24.8.0 semgrep==1.165.0 COPY --from=ghcr.io/aquasecurity/trivy:0.71.0 --chown=0:0 --chmod=755 /usr/local/bin/trivy /opt/toolkeeper/bin/trivy USER 1000:1000 # A build' \
 	"$(part '# The full image' '# A build')"
 expect "full image: the last stage is the tools image" 0 0 '^FROM tools USER 1000:1000 $' "$(tail -n 2 toolkeeper.Dockerfile | tr '\n' ' ')"
 # shellcheck disable=SC2016
@@ -4664,8 +4665,8 @@ expect "full image: a service of its own, in a profile, builds that stage under 
 expect "full image: a distribution package, a node tool and a Rust tool are left out, with what each brings" 0 0 '^0$' \
 	"$(part '# The tools image' 'FROM node:' | grep -c -e cppcheck -e --from=node -e libatomic1 -e --from=rust)"
 expect "full image: and its stage takes them from stages of its own, with a script for every package" 0 0 \
-	'^FROM node:22-bookworm-slim AS node-full .* FROM rust:1.89-slim AS rust-full .* FROM tools AS full USER root COPY .*packages="ca-certificates git libatomic1 python3-venv" set -- clang-format cppcheck .* RUN sh /opt/toolkeeper/apt.sh COPY --from=node-full /opt/toolkeeper/node /opt/toolkeeper/node COPY --from=rust-full /opt/rust /opt/toolkeeper/rust USER ' \
-	"$(part 'FROM node:' '# A build')"
+	'^FROM rust:1.89-slim AS rust-full .* FROM node:22-bookworm-slim AS node-full .* FROM tools AS full USER root COPY .*packages="ca-certificates git libatomic1 python3-venv" set -- clang-format cppcheck .* RUN sh /opt/toolkeeper/apt.sh COPY --from=rust-full /opt/rust /opt/toolkeeper/rust COPY --from=node-full /opt/toolkeeper/node /opt/toolkeeper/node USER ' \
+	"$(part 'FROM rust:1.89-slim AS rust-full' '# A build')"
 cp every.toml toolkeeper.toml
 "$TK" image >/dev/null
 expect "full image: a manifest that leaves no tool out has one service, and no stage beside the tools image's" 0 0 '^0 1$' \

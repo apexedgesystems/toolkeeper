@@ -1521,13 +1521,13 @@ project root written without `.` or `..` and reached through no symlink. A
 project commits both and uses them the same way on a workstation and in CI.
 
 - The Dockerfile installs each catalogue tool by its recipe, but for one
-  that is a file of the [project's own](#a-projects-own-packages). Python tools
-  share one virtual environment, installed ahead of the copied tools so
-  that a new version of one of those leaves it in the build cache. Node
-  tools are installed in a stage on the official node image, and the final
-  image takes that stage's `node` and the packages, not npm. Rust tools
-  bring the toolchain at the wanted version from the official rust image,
-  about 600 MB, and not rustup. Called directly its tools read no
+  that is a file of the [project's own](#a-projects-own-packages). Each
+  installer but apt's runs in a stage of its own, so a new version of one
+  tool runs no installer but its own again. Python tools share one virtual
+  environment. Node tools are installed on the official node image, and the
+  final image takes that stage's `node` and the packages, not npm. Rust
+  tools bring the toolchain at the wanted version from the official rust
+  image, about 600 MB, and not rustup. Called directly its tools read no
   `rust-toolchain.toml`, and no run fetches a toolchain or a component.
 - A package is one word of its install command, quoted where a shell
   reads more than a name, so a `with` package such as `setuptools<81` or
@@ -1804,11 +1804,12 @@ The [examples](#examples) show a job.
 ### Limits
 
 - The lock file pins images and release archives and nothing else. A tool
-  without a version, a `with` package without one and every apt package
-  are installed at whatever their source serves on the day of the build,
-  and no apt, pip or node package is held to a checksum. The archive tool
-  the share's stage installs to read an archive packed with xz is such a
-  package. The image tag therefore says
+  without a version, a `with` package without one, what a pip or node
+  package itself depends on and every apt package are installed at whatever
+  their source serves on the day of the build, and no apt, pip or node
+  package is held to a checksum. An older release of a tool can so stop
+  working with a newer package it depends on; name that package in the
+  tool's `with` at a version that works. The image tag therefore says
   "same recipe", not "same bytes", and a `TOOLKEEPER` build argument
   gives a different image under the same tag.
 - A toolkeeper built from a commit after a release carries that release's
