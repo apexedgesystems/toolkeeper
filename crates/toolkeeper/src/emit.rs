@@ -234,7 +234,8 @@ fn numbered(tool: &str, recipe: &str, version: Option<&str>) -> String {
 /// catalogue's name for it with a version that is numbers between dots, or
 /// one of `[image] packages`. Neither holds what a shell reads as more than
 /// a word, but for the star a wanted version ends in, which is apt's to
-/// match and no pattern for file names.
+/// match and no pattern for file names. A recipe may name two packages,
+/// with a space between them.
 fn apt_script(project: &Project, share: bool, full: bool) -> Result<String, String> {
     let mut whole = BTreeSet::new();
     if !share {
@@ -824,9 +825,8 @@ fn cmake_word(text: &str) -> Result<String, String> {
 /// cache variable, which is the project's to read, and its command in a
 /// global property, which is what the module's functions call. The command
 /// is the path, what the catalogue places ahead of a `config`, and the
-/// manifest's `args`; a `config` is a property of its own as well. Otherwise
-/// the property says why the tool is not usable, and the configure step says
-/// so too.
+/// manifest's `args`. Otherwise the property says why the tool is not usable,
+/// and the configure step says so too.
 ///
 /// An ordinary variable of the cache variable's name hides the entry from
 /// the scope that set it and from every scope below, and nothing written
@@ -851,13 +851,6 @@ fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
             for arg in t.build_args(root) {
                 let _ = write!(command, " {}", word(&arg)?);
             }
-            // The manifest's `config` is a file the tool reads: a target
-            // that is made again when its inputs are newer counts it.
-            let mut config = String::new();
-            if let Some(file) = &t.config {
-                let file = word(&root.join(file).to_string_lossy())?;
-                config = format!("\nset_property(GLOBAL PROPERTY {key}_CONFIG {file})");
-            }
             writeln!(
                 out,
                 "unset({var} CACHE)\n\
@@ -866,7 +859,7 @@ fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
                    remove that set()\")\n\
                  endif()\n\
                  set({var} \"{path}\" CACHE FILEPATH \"found by toolkeeper\" FORCE)\n\
-                 set_property(GLOBAL PROPERTY {key}_COMMAND \"{path}\"{command}){config}",
+                 set_property(GLOBAL PROPERTY {key}_COMMAND \"{path}\"{command})",
                 t.name
             )
         }

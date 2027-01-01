@@ -56,7 +56,11 @@ entry that begins with **Breaking:**.
   target that writes the report; `llvm-cov` is in the catalogue.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_doxygen()`, a CMake function that defines a documentation
-  target from one Doxyfile and the inputs, output and settings of the call.
+  target from the manifest's Doxyfile: one set of pages, or with `PER` one
+  for each library, linked to each other under an index page.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper doxygen` counts Doxygen's warnings, fails on them with
+  `--warnings-as-errors`, and generates only what has changed.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper upx`, `toolkeeper doxygen` and `toolkeeper coverage`, the
   commands those functions run, for a build without CMake.

@@ -4,6 +4,7 @@
 mod api;
 mod build;
 mod builtin;
+mod doxygen;
 mod emit;
 mod flags;
 mod git;
@@ -41,7 +42,7 @@ Commands:
   upx            pack a linked file with the manifest's UPX, or unpack or test
                  a packed one; exit 1 when UPX does not
   doxygen        generate documentation with the manifest's Doxygen; exit 1
-                 when Doxygen fails
+                 when Doxygen fails, or warns under --warnings-as-errors
   coverage       write a coverage report with the manifest's llvm-cov; exit 1
                  when one of LLVM's tools fails
   flags sanitizers [<name>...]
@@ -73,8 +74,8 @@ Options:
   --staged            run, files: give tools only the files staged for commit
   --hook <name>       run: the tier [hooks] gives this git hook, so not with --tier;
                       pre-commit implies --staged
-  --jobs <n>          run: tool processes at once, version queries included
-                      (default: all cores)
+  --jobs <n>          run: tool processes at once, version queries included;
+                      doxygen: Doxygen processes at once (default: all cores)
   --verbose           run: print what a tool given files prints when it passes
                       too, not only when it fails
   --report <file>     run: write the results as JSON
@@ -102,8 +103,12 @@ Options:
   --unpack            upx: write the file as it was before it was packed
   --test              upx: check that the file is packed and unpacks whole, and
                       write nothing
-  --config <file>     doxygen: the Doxyfile the inputs, the output and the
-                      settings are laid over (default: the manifest's `config`)
+  --per <name>        doxygen: one set of pages for each directory under the
+                      inputs that holds an entry of this name, such as README.md
+                      or inc, linked to each other, and an index page over them;
+                      repeatable
+  --warnings-as-errors
+                      doxygen: exit 1 when Doxygen warned
   --profiles <dir>    coverage: the directory searched for .profraw files
   --ignore <regex>    coverage: leave out the source files whose path matches
   --mcdc              coverage: show MC/DC in the annotated sources
@@ -162,7 +167,8 @@ struct Opts {
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
     /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`, `--link`,
-    /// `--rust`, `--stats`, `--zero`, `--clear`, `--allow-findings`.
+    /// `--rust`, `--stats`, `--zero`, `--clear`, `--allow-findings`,
+    /// `--warnings-as-errors`.
     switches: Vec<String>,
     hook: Option<String>,
     on_finding: Option<OnFinding>,
@@ -177,7 +183,7 @@ struct Opts {
     /// What a build's operation reads and writes.
     inputs: Vec<PathBuf>,
     output: Option<PathBuf>,
-    config: Option<PathBuf>,
+    per: Vec<String>,
     profiles: Option<PathBuf>,
     ignore: Option<String>,
     cuda: Option<PathBuf>,
@@ -200,9 +206,8 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--jobs" | "--on-finding" | "--report" | "--summary" | "--verbose" => {
-            &["run"]
-        }
+        "--fix" | "--hook" | "--on-finding" | "--report" | "--summary" | "--verbose" => &["run"],
+        "--jobs" => &["run", "doxygen"],
         "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
@@ -213,7 +218,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--input" => &["upx", "doxygen"],
         "--output" => &["upx", "doxygen", "coverage", "sbom"],
         "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
-        "--config" => &["doxygen"],
+        "--per" | "--warnings-as-errors" => &["doxygen"],
         "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
         "--link" | "--rust" => &["flags"],
         "--stats" | "--zero" => &["ccache", "sccache"],
@@ -236,7 +241,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     if !COMMANDS.contains(&o.command.as_str()) {
         return Err(format!("unknown command `{}`", o.command));
     }
-    // Every option but `--tool` and `--input` is given once. A second value
+    // Every option but `--tool`, `--input` and `--per` is given once. A second value
     // would replace the first without a word, and a run asked for two tiers
     // would check one.
     let mut given = Vec::new();
@@ -261,10 +266,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             o.tools.push(flag);
             continue;
         }
-        if flag != "--tool" && flag != "--input" {
+        if !["--tool", "--input", "--per"].contains(&flag.as_str()) {
             if given.contains(&flag) {
                 return Err(format!(
-                    "{flag} is given twice; only --tool and --input may be"
+                    "{flag} is given twice; only --tool, --input and --per may be"
                 ));
             }
             given.push(flag.clone());
@@ -294,14 +299,30 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             }
             "--input" => o.inputs.push(value()?.into()),
             "--output" => o.output = Some(value()?.into()),
-            "--config" => o.config = Some(value()?.into()),
+            "--per" => o.per.push(value()?),
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
             "--cuda" => o.cuda = Some(value()?.into()),
             "--cuda-arch" => o.cuda_arch = Some(value()?),
-            "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
-            | "--allow-unpacked" | "--catalogue" | "--unpack" | "--test" | "--mcdc" | "--quiet"
-            | "--link" | "--rust" | "--stats" | "--zero" | "--clear" | "--allow-findings" => {
+            "--fix"
+            | "--staged"
+            | "--verbose"
+            | "--check"
+            | "--lock"
+            | "--image"
+            | "--allow-unpacked"
+            | "--catalogue"
+            | "--unpack"
+            | "--test"
+            | "--mcdc"
+            | "--quiet"
+            | "--link"
+            | "--rust"
+            | "--stats"
+            | "--zero"
+            | "--clear"
+            | "--allow-findings"
+            | "--warnings-as-errors" => {
                 o.switches.push(flag);
             }
             other => return Err(format!("unknown option `{other}`")),
@@ -345,6 +366,12 @@ fn together(o: &Opts, given: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// How many tool processes run at once: `--jobs`, or one for each core.
+fn jobs(o: &Opts) -> usize {
+    o.jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
 /// Print `text` on standard output.
@@ -609,9 +636,7 @@ fn run_tools(
             }
         ))
     };
-    let jobs = o
-        .jobs
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let jobs = jobs(&o);
     let mut ctx = run::Ctx {
         root,
         on_finding: o.on_finding,
@@ -707,8 +732,20 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
         }
         "doxygen" => {
             let output = o.output.as_deref().ok_or("doxygen needs --output")?;
-            let config = o.config.as_deref();
-            build::doxygen(project, root, config, &o.inputs, output, &o.extra)
+            if !o.per.is_empty() && o.inputs.is_empty() {
+                return Err(
+                    "--per looks under the directories --input names: none is given".into(),
+                );
+            }
+            let ask = doxygen::Ask {
+                inputs: &o.inputs,
+                per: &o.per,
+                output,
+                settings: &o.extra,
+                strict: o.on("--warnings-as-errors"),
+                jobs: jobs(o),
+            };
+            doxygen::doxygen(project, root, &ask)
         }
         "command" => {
             let name = o.tools.first().ok_or("command needs the name of a tool")?;

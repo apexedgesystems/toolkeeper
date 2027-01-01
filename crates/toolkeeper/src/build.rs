@@ -3,7 +3,6 @@
 //! `args` it gives the tool. The tool's output is the build's.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -38,7 +37,11 @@ pub struct Cover<'a> {
 
 /// The manifest's tool `name` and its executable, or why a build cannot
 /// call it here.
-fn tool<'a>(project: &'a Project, name: &str, root: &Path) -> Result<(&'a Tool, PathBuf), String> {
+pub fn tool<'a>(
+    project: &'a Project,
+    name: &str,
+    root: &Path,
+) -> Result<(&'a Tool, PathBuf), String> {
     let tool = project
         .tools
         .iter()
@@ -50,8 +53,8 @@ fn tool<'a>(project: &'a Project, name: &str, root: &Path) -> Result<(&'a Tool, 
 
 /// `path` from the directory toolkeeper was started in. The tools are given
 /// absolute paths: one that began with `-` would be read as an option, and
-/// Doxygen is started in another directory.
-fn absolute(path: &Path) -> Result<PathBuf, String> {
+/// Doxygen is started in the project root.
+pub fn absolute(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -72,21 +75,8 @@ fn ran(command: &mut Command, quiet: bool) -> Result<bool, String> {
 }
 
 /// What went wrong with the file or directory at `path`.
-fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
+pub fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
     move |e| format!("{}: {e}", path.display())
-}
-
-/// `path` as one quoted value of a Doxygen configuration, where a quote or
-/// a backslash would end the value early or carry it on.
-fn quoted(path: &Path) -> Result<String, String> {
-    let text = path.to_string_lossy();
-    if text.contains(['"', '\\', '\n', '\r']) {
-        return Err(format!(
-            "{text:?} holds a quote, backslash or line break, which a Doxygen configuration \
-             cannot carry"
-        ));
-    }
-    Ok(format!("\"{text}\""))
 }
 
 /// Every `.profraw` file under `dir`, through no symlinked directory.
@@ -245,93 +235,6 @@ pub fn sbom(project: &Project, root: &Path, output: &Path, args: &[String]) -> R
         .arg(".")
         .current_dir(root);
     Ok(u8::from(!ran(&mut command, false)?))
-}
-
-/// Generate documentation with Doxygen into the directory `output`. The
-/// configuration is `config`, or the manifest's, and over it are laid the
-/// `inputs`, the output directory and each of `settings`, a `KEY=value` in
-/// Doxygen's own syntax: what comes later in a configuration replaces what
-/// came before. Doxygen is started in the configuration file's directory,
-/// where that file's relative paths lead, and reads the whole from standard
-/// input, so no file is written beside the project's.
-///
-/// An input that is not there is an error here: Doxygen itself only warns,
-/// and goes on to document what is left.
-pub fn doxygen(
-    project: &Project,
-    root: &Path,
-    config: Option<&Path>,
-    inputs: &[PathBuf],
-    output: &Path,
-    settings: &[String],
-) -> Result<u8, String> {
-    let (tool, bin) = tool(project, "doxygen", root)?;
-    let config = match (config, &tool.config) {
-        (Some(config), _) => Some(absolute(config)?),
-        (None, Some(config)) => Some(root.join(config)),
-        (None, None) => None,
-    };
-    let mut text = String::new();
-    if let Some(config) = &config {
-        if !config.is_file() {
-            return Err(format!("{}: not a file", config.display()));
-        }
-        let _ = writeln!(text, "@INCLUDE = {}", quoted(config)?);
-    }
-    if !inputs.is_empty() {
-        text.push_str("INPUT =");
-        for input in inputs {
-            let input = absolute(input)?;
-            if !input.exists() {
-                return Err(format!("--input {}: nothing is there", input.display()));
-            }
-            let _ = write!(text, " {}", quoted(&input)?);
-        }
-        text.push('\n');
-    }
-    let output = absolute(output)?;
-    std::fs::create_dir_all(&output).map_err(at(&output))?;
-    let _ = writeln!(text, "OUTPUT_DIRECTORY = {}", quoted(&output)?);
-    for setting in settings {
-        // A setting's name, as Doxygen writes them: `EXTRACT_ALL`, `SQLITE3_OUTPUT`.
-        let key = |k: &str| {
-            k.starts_with(|c: char| c.is_ascii_uppercase())
-                && k.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        };
-        // `KEY+=value` adds to a list where `KEY=value` replaces it.
-        let parts = setting.split_once('=').map(|(k, value)| {
-            let (k, sign) = k.strip_suffix('+').map_or((k, "="), |k| (k, "+="));
-            (k, sign, value)
-        });
-        match parts {
-            Some((k, sign, value)) if key(k) && !value.contains('\n') && !value.ends_with('\\') => {
-                let _ = writeln!(text, "{k} {sign} {value}");
-            }
-            _ => {
-                return Err(format!(
-                    "`{setting}` is not a Doxygen setting: KEY=value or KEY+=value, on one line"
-                ));
-            }
-        }
-    }
-    let mut command = Command::new(bin);
-    command
-        .args(tool.build_args(root))
-        .arg("-")
-        .stdin(Stdio::piped());
-    if let Some(dir) = config.as_deref().and_then(Path::parent) {
-        command.current_dir(dir);
-    }
-    let mut child = command.spawn().map_err(|e| format!("doxygen: {e}"))?;
-    // A Doxygen that stops before it has read everything fails by its status.
-    let _ = child
-        .stdin
-        .take()
-        .expect("the input was piped")
-        .write_all(text.as_bytes());
-    let status = child.wait().map_err(|e| format!("doxygen: {e}"))?;
-    Ok(u8::from(!status.success()))
 }
 
 /// Write a coverage report into the directory `output` from the profiles

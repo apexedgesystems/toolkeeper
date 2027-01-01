@@ -1134,7 +1134,7 @@ expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." 
 # A second value would replace the first: of two tiers the failing one would
 # not run, and the passing one would be the whole result.
 out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
-expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool and --input may be$" "$out"
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool, --input and --per may be$" "$out"
 for o in --manifest --root --build-dir --hook --jobs --report --summary; do
 	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
 	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
@@ -1699,7 +1699,7 @@ expect "make: no target for a provided tool" 0 $? '^\.PHONY: check-all check-fix
 "$TK" image >/dev/null 2>&1
 # shellcheck disable=SC2016
 expect "the share installs each provided tool that is a package, asking apt for the wanted version, and the tools image none" 0 $? \
-	'^ ccache) packages="$packages ccache" ;; doxygen) packages="$packages doxygen=1.9\*" ;; 0$' \
+	'^ ccache) packages="$packages ccache" ;; doxygen) packages="$packages graphviz doxygen=1.9\*" ;; 0$' \
 	"$(share_script toolkeeper.Dockerfile | grep -e ' ccache) ' -e ' doxygen) ' | tr -s '\n ' ' ')$(whole_script toolkeeper.Dockerfile | grep -c -e ccache -e doxygen)"
 bad_manifest "a provided tool in a tier is refused" "tool .upx. is provided to the build, not run: it takes no .tiers." $'[tiers]\ng = "x"\n[tool.upx]\ntiers = ["g"]'
 printf '[tool.upx]\nbin = "pbin/upx"\n' >bad.toml
@@ -2654,56 +2654,99 @@ expect "hidden: where the manifest names no upx, one -D names is the project's t
 # --- the doxygen command and toolkeeper_doxygen(), with a stand-in for Doxygen ----------
 # The stand-in records where it was started, its arguments and what it
 # read from standard input, beside itself, writes a page into the output
-# directory that names, and fails while a file named refuse is beside it.
+# directory that names and the tag file it is asked for, says what a file
+# named say beside it holds, and fails while one named refuse is there.
 P="$W/doxygen"
 rm -rf "$P"
-mkdir -p "$P/docs" "$P/other" "$P/src"
+mkdir -p "$P/docs" "$P/src"
 cd "$P" || {
 	echo "check.sh: could not enter $P" >&2
 	exit 2
 }
 cat >doxygen <<'S'
 #!/bin/sh
-echo "started in $PWD with $*" >>"$0.calls"
-while IFS= read -r line; do
-	printf '%s\n' "$line" >>"$0.calls"
-	case $line in
-	'OUTPUT_DIRECTORY = "'*)
-		dir=${line#*\"}
-		echo page >"${dir%\"}/index.html"
-		;;
-	esac
-done
+config=$(cat)
+{
+	echo "started in $PWD with $*"
+	printf '%s\n' "$config"
+} >"$0.$$"
+cat "$0.$$" >>"$0.calls"
+rm "$0.$$"
+value() { printf '%s\n' "$config" | sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" | tail -n 1; }
+echo page >"$(value OUTPUT_DIRECTORY)/index.html"
+tags=$(value GENERATE_TAGFILE)
+[ -z "$tags" ] || printf '  <compound kind="namespace">\n    <name>%s</name>\n  </compound>\n' shared "$(value PROJECT_NAME)" >"$tags"
+case $config in
+*"WARNINGS = NO"*) ;;
+*) [ ! -e "$0.say" ] || cat "$0.say" >&2 ;;
+esac
 [ ! -e "$0.refuse" ]
 S
 chmod +x doxygen
-printf 'PROJECT_NAME = demo\n' >docs/Doxyfile
-cp docs/Doxyfile other/Doxyfile
+printf 'PROJECT_NAME = demo\nHTML_EXTRA_STYLESHEET = docs/theme.css\n' >docs/Doxyfile
+printf 'body {}\n' >docs/theme.css
 printf '/** @file */\n' >src/a.h
 printf '[tool.doxygen]\nbin = "%s/doxygen"\nconfig = "docs/Doxyfile"\nargs = ["-q"]\n' "$P" >toolkeeper.toml
 runs() { grep -c '^started in ' doxygen.calls 2>/dev/null; }
-out=$("$TK" doxygen --output out --input src --input src/a.h -- GENERATE_LATEX=NO 'PROJECT_BRIEF="two words"' TAGFILES+=a.tag=../a SQLITE3_OUTPUT=db 2>&1)
-expect "doxygen: Doxygen is started in the Doxyfile's directory, with the manifest's args, to read standard input" 0 $? "^started in $P/docs with -q -$" "$(head -n 1 doxygen.calls)"
+out=$(cd src && "$TK" doxygen --manifest ../toolkeeper.toml --output "$P/out" --input . --input a.h -- GENERATE_LATEX=NO 'PROJECT_BRIEF="two words"' TAGFILES+=a.tag=../a SQLITE3_OUTPUT=db 2>&1)
+expect "doxygen: Doxygen is started in the project root, with the manifest's args, to read standard input" 0 $? "^started in $P with -q -$" "$(head -n 1 doxygen.calls)"
 expect "doxygen: which holds the manifest's Doxyfile, and laid over it the inputs, the output directory and each setting" 0 "$(
 	code cmp <(tail -n +2 doxygen.calls) <(printf '%s\n' "@INCLUDE = \"$P/docs/Doxyfile\"" "INPUT = \"$P/src\" \"$P/src/a.h\"" "OUTPUT_DIRECTORY = \"$P/out\"" \
 		'GENERATE_LATEX = NO' 'PROJECT_BRIEF = "two words"' 'TAGFILES += a.tag=../a' 'SQLITE3_OUTPUT = db')
 )"
 expect "doxygen: the output directory is made" 0 "$(code test -d out)"
+rm -r out
+# A run with nothing changed generates nothing, and each thing the pages are
+# made from is a change: an input, a file the Doxyfile names, a setting.
 : >doxygen.calls
-out=$("$TK" doxygen --output out --config other/Doxyfile 2>&1)
-expect "doxygen: --config names another Doxyfile than the manifest's, and with no input the Doxyfile's own stand" 0 $? \
-	"^started in $P/other with -q - @INCLUDE = \"$P/other/Doxyfile\" OUTPUT_DIRECTORY = \"$P/out\" $" "$(tr '\n' ' ' <doxygen.calls)"
+generate() { "$TK" doxygen --output out --input src "$@" 2>&1; }
+out=$(generate && generate)
+expect "doxygen: with nothing changed since the last run Doxygen is not started" 0 $? '^1$' "$(runs)"
+printf '/** @file more */\n' >src/a.h
+out=$(generate && generate)
+expect "doxygen: a header that changed generates again" 0 $? '^2$' "$(runs)"
+mkdir src/deep
+printf '/** @file */\n' >src/deep/b.h
+out=$(generate && generate)
+expect "doxygen: and so does a file that is new" 0 $? '^3$' "$(runs)"
+printf 'body { margin: 0 }\n' >docs/theme.css
+out=$(generate && generate)
+expect "doxygen: and a style sheet the Doxyfile names" 0 $? '^4$' "$(runs)"
+printf 'QUIET = YES\n' >>docs/Doxyfile
+out=$(generate && generate)
+expect "doxygen: and the Doxyfile" 0 $? '^5$' "$(runs)"
+out=$(generate -- QUIET=NO && generate -- QUIET=NO)
+expect "doxygen: and another setting" 0 $? '^6$' "$(runs)"
+touch doxygen.refuse
+printf '/** @file again */\n' >src/a.h
+generate >/dev/null
+expect "doxygen: a Doxygen that fails is exit status 1" 1 $? '^7$' "$(runs)"
+rm doxygen.refuse
+out=$(generate)
+expect "doxygen: and the next run generates, having no finished one to compare with" 0 $? '^8$' "$(runs)"
+rm -r out src/deep
+"$TK" doxygen --output out >/dev/null 2>&1
+"$TK" doxygen --output out >/dev/null 2>&1
+expect "doxygen: with no input the Doxyfile's own are read, and each run generates" 0 $? '^10$' "$(runs)"
+# Warnings: a file and a line, or neither, and lines that carry one on.
+printf '%s\n' "$P/src/a.h:3: warning: no such thing" '  a line that carries it on' 'warning: a setting' "$P/src/a.h:9: error: worse" >doxygen.say
+out=$(generate)
+expect "doxygen: what Doxygen warns of is shown and counted, and is no failure" 0 $? "a.h:3: warning: no such thing   a line .* 1 generated, 0 failed, 3 warning(s): $P/out$" "$(printf '%s' "$out" | tr '\n' ' ')"
 : >doxygen.calls
-printf '[tool.doxygen]\nbin = "%s/doxygen"\n' "$P" >bare.toml
-out=$(cd src && "$TK" doxygen --manifest ../bare.toml --output ../out --input a.h 2>&1)
-expect "doxygen: without a Doxyfile it is started where toolkeeper was, with Doxygen's own settings under what is laid over" 0 $? \
-	"^started in $P/src with - INPUT = \"$P/src/a.h\" OUTPUT_DIRECTORY = \"$P/src/../out\" $" "$(tr '\n' ' ' <doxygen.calls)"
+out=$(generate --warnings-as-errors)
+expect "doxygen: with --warnings-as-errors it fails, for pages that are up to date as well" 1 $? "^0 1 0 generated, 0 failed, 3 warning(s): $P/out$" \
+	"$(runs) $(printf '%s\n' "$out" | grep -c 'a.h:3: warning: ') $(printf '%s\n' "$out" | sed -n 's/^doxygen: 1 set(s) of pages, //p')"
+rm doxygen.say
+rm -r out
+out=$(generate --warnings-as-errors)
+expect "doxygen: and without a warning it passes" 0 $? ', 0 warning(s): ' "$out"
 : >doxygen.calls
 out=$("$TK" doxygen --input src 2>&1)
 expect "doxygen: no output directory is refused" 2 $? '^toolkeeper: doxygen needs --output$' "$out"
 out=$("$TK" doxygen --output out --input src --input nosuch 2>&1)
 expect "doxygen: an input that is not there is refused, where Doxygen would warn and document the rest" 2 $? "^toolkeeper: --input $P/nosuch: nothing is there$" "$out"
-out=$("$TK" doxygen --output out --config nosuch 2>&1)
+sed 's:docs/Doxyfile:nosuch:' toolkeeper.toml >odd.toml
+out=$("$TK" doxygen --manifest odd.toml --output out 2>&1)
 expect "doxygen: a Doxyfile that is no file is refused" 2 $? "^toolkeeper: $P/nosuch: not a file$" "$out"
 out=$("$TK" doxygen --output 'o"ut' 2>&1)
 expect "doxygen: a path with a quote, which would end its value in the configuration, is refused" 2 $? \
@@ -2712,17 +2755,63 @@ for bad in 'lower=1' 'NOSIGN' '=1' '3D=1' 'KEY =1' "KEY=carried on\\" $'KEY=two\
 	out=$("$TK" doxygen --output out -- "$bad" 2>&1)
 	expect "doxygen: the setting \`${bad//$'\n'/\\n}\` is refused" 2 $? ' is not a Doxygen setting: KEY=value or KEY+=value, on one line$' "$out"
 done
-expect "doxygen: and Doxygen was started for none of those" 0 0 '^0$' "$(runs)"
-touch doxygen.refuse
-"$TK" doxygen --output out >/dev/null 2>&1
-expect "doxygen: a Doxygen that fails is exit status 1" 1 $?
-rm doxygen.refuse
-printf '[tool.quick]\nrun = "true"\n' >none.toml
-out=$("$TK" doxygen --manifest none.toml --output out 2>&1)
+printf '[tool.quick]\nrun = "true"\n' >odd.toml
+out=$("$TK" doxygen --manifest odd.toml --output out 2>&1)
 expect "doxygen: a manifest that names no Doxygen has none to run" 2 $? '^toolkeeper: the manifest has no .tool.doxygen.$' "$out"
-rm -r out bare.toml none.toml
-# The function: a target that runs each time it is built, or with DEPENDS
-# when one of them is newer than its last run.
+rm -rf out odd.toml
+# One set of pages for each library: two beside each other, one of them
+# header-only, and one nested in the first.
+mkdir -p src/one/inc src/one/nested/inc src/two/inc
+printf '# One\n' >src/one/README.md
+printf '/** @file */\n' | tee src/one/inc/one.h src/one/nested/inc/n.h >src/two/inc/two.h
+out=$("$TK" doxygen --output out --input src --per inc --jobs 2 2>&1)
+expect "doxygen: --per makes a set of each directory that holds the name, and an index page over them" 0 $? "^doxygen: 3 set(s) of pages, 3 generated, 0 failed, 0 warning(s): $P/out/index.html$" "$out"
+expect "doxygen: each set is read twice, first for its tag file alone" 0 0 '^6 3 3$' \
+	"$(runs) $(grep -c '^GENERATE_HTML = NO$' doxygen.calls) $(sed -n '/^started/h; /^GENERATE_HTML/{s/.*= //;p}' doxygen.calls | head -n 3 | grep -c NO)"
+of() { sed -n "\|^PROJECT_NAME = \"$2\"\$|,/^started/p" doxygen.calls | grep -v ^started | tail -n "$1" | tr '\n' ' '; }
+expect "doxygen: a set's pages have its directory as input without the sets nested in it, its README as main page and the others' tag files" 0 0 \
+	"^PROJECT_NAME = \"src/one\" INPUT = \"$P/src/one\" EXCLUDE += \"$P/src/one/nested\" USE_MDFILE_AS_MAINPAGE = \"$P/src/one/README.md\" OUTPUT_DIRECTORY = \"$P/out/src/one\" HTML_OUTPUT = html GENERATE_HTML = YES GENERATE_TAGFILE = TAGFILES += \"$P/out/src/one/nested/doxygen.links=../../../src/one/nested/html\" TAGFILES += \"$P/out/src/two/doxygen.links=../../../src/two/html\" \$" \
+	"$(of 10 src/one)"
+expect "doxygen: what the others link by leaves out a scope that more than one set holds" 0 0 '^<name>src/two</name> $' \
+	"$(grep -o '<name>.*' out/src/two/doxygen.links | tr '\n' ' ')"
+expect "doxygen: the index page names the project and links to each set, a nested one by what it adds" 0 0 \
+	'^<title>demo</title> src/one/html/index.html">src/one< src/one/nested/html/index.html">nested< src/two/html/index.html">src/two< $' \
+	"$(grep -o -e '<title>.*' -e 'src/[^>]*>[^<]*<' out/index.html | tr '\n' ' ')"
+: >doxygen.calls
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: with nothing changed no set is generated" 0 $? '^0 3 set(s) of pages, 0 generated' "$(runs) ${out#doxygen: }"
+printf '/** @file changed */\n' >src/two/inc/two.h
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: a header that changed generates its own set, and no other while its tags are the same" 0 $? '^2 3 set(s) of pages, 1 generated' "$(runs) ${out#doxygen: }"
+: >doxygen.calls
+sed -i 's/echo page/echo another page/' doxygen
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: another Doxygen generates every set" 0 $? '^6 3 set(s) of pages, 3 generated' "$(runs) ${out#doxygen: }"
+printf 'warning: from a set\n' >doxygen.say
+: >doxygen.calls
+touch docs/Doxyfile
+out=$("$TK" doxygen --output out --input src --per inc --warnings-as-errors 2>&1)
+expect "doxygen: the warnings of all sets are counted together" 1 $? ', 3 warning(s): ' "$out"
+rm doxygen.say
+touch doxygen.refuse docs/Doxyfile
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: a set Doxygen fails on is named" 1 $? '^toolkeeper: doxygen failed on src/one$' "$out"
+rm doxygen.refuse
+: >doxygen.calls
+out=$("$TK" doxygen --output out --input src --per README.md --per inc 2>&1)
+expect "doxygen: a directory that holds two of the names is one set" 0 $? '^doxygen: 3 set(s)' "$out"
+: >doxygen.calls
+out=$("$TK" doxygen --output out --per inc 2>&1)
+expect "doxygen: --per without an input has nowhere to look" 2 $? '^toolkeeper: --per looks under the directories --input names: none is given$' "$out"
+out=$("$TK" doxygen --output out --input src --per nosuch 2>&1)
+expect "doxygen: --per a name no directory holds is refused" 2 $? '^toolkeeper: no directory under the inputs holds nosuch$' "$out"
+out=$("$TK" doxygen --output src/out --input src --per inc 2>&1)
+expect "doxygen: an output inside an input, whose pages the next run would read, is refused" 2 $? "^toolkeeper: --output $P/src/out is inside --input $P/src$" "$out"
+out=$("$TK" doxygen --output out --input src/a.h --per inc 2>&1)
+expect "doxygen: with --per an input that is no directory is refused" 2 $? "^toolkeeper: --input $P/src/a.h: with --per an input is a directory of the project$" "$out"
+expect "doxygen: and Doxygen was started for none of those" 0 0 '^0$' "$(runs)"
+rm -rf out src/out src/one src/two
+# The function: a target that runs the command.
 doxygen_project() { # <the calls under test>
 	cat >CMakeLists.txt <<T
 cmake_minimum_required(VERSION 3.24)
@@ -2747,94 +2836,32 @@ doxygen_build() { # <target>...: configure, and build each target
 doxygen_project 'toolkeeper_doxygen(docs INPUT src)'
 out=$(doxygen_build docs)
 expect "doxygen: the target generates into its name under the binary directory, from the manifest's Doxyfile and the INPUT given" 0 $? \
-	"^started in $P/docs with -q - @INCLUDE = \"$P/docs/Doxyfile\" INPUT = \"$P/src\" OUTPUT_DIRECTORY = \"$P/build/docs\" $" "$(tr '\n' ' ' <doxygen.calls)"
+	"^started in $P with -q - @INCLUDE = \"$P/docs/Doxyfile\" INPUT = \"$P/src\" OUTPUT_DIRECTORY = \"$P/build/docs\" $" "$(tr '\n' ' ' <doxygen.calls)"
 out=$(doxygen_build docs)
-expect "doxygen: and again each time it is built" 0 $? '^runs=2$' "$out"
+expect "doxygen: and with nothing changed not again" 0 $? '^runs=1$' "$out"
 expect "doxygen: what it generates is under that directory" 0 "$(code test -f build/docs/index.html)"
 out=$(cmake --build build --target clean 2>&1)
 expect "doxygen: and the build's clean removes it" 0 $? '^left=$' "left=$(ls build/docs 2>/dev/null)"
 : >doxygen.calls
-doxygen_project 'toolkeeper_doxygen(api DOXYFILE other/Doxyfile INPUT src/a.h OUTPUT site/api SET GENERATE_LATEX=NO "PROJECT_BRIEF=\"two words\"" DEPENDS src/a.h)'
+mkdir -p lib/one/inc
+printf 'toolkeeper_doxygen(api INPUT one PER inc README.md OUTPUT site/api SET GENERATE_LATEX=NO "PROJECT_BRIEF=\\"two words\\"")\n' >lib/CMakeLists.txt
+doxygen_project 'add_subdirectory(lib)'
 out=$(doxygen_build api)
-expect "doxygen: DOXYFILE, OUTPUT and each SET reach Doxygen" 0 $? \
-	"^started in $P/other with -q - @INCLUDE = \"$P/other/Doxyfile\" INPUT = \"$P/src/a.h\" OUTPUT_DIRECTORY = \"$P/build/site/api\" GENERATE_LATEX = NO PROJECT_BRIEF = \"two words\" $" "$(tr '\n' ' ' <doxygen.calls)"
-out=$(doxygen_build api)
-expect "doxygen: with DEPENDS a build with nothing newer generates nothing" 0 $? '^runs=1$' "$out"
-sleep 1
-touch src/a.h
-out=$(doxygen_build api)
-expect "doxygen: one of them that is newer generates again" 0 $? '^runs=2$' "$out"
-sleep 1
-touch other/Doxyfile
-out=$(doxygen_build api)
-expect "doxygen: and so does a newer Doxyfile" 0 $? '^runs=3$' "$out"
-# Two sets of documentation, the second linking into the first: it is
-# generated after the first, and again whenever the first was.
-: >doxygen.calls
-doxygen_project 'toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)
-toolkeeper_doxygen(second INPUT src DEPENDS first)'
-rm -rf build
-out=$(doxygen_build second)
-expect "doxygen: a target that DEPENDS on another is generated after it" 0 $? "^$P/build/first $P/build/second \$" \
-	"$(sed -n 's/^OUTPUT_DIRECTORY = "\(.*\)"$/\1/p' doxygen.calls | tr '\n' ' ')"
-out=$(doxygen_build second)
-expect "doxygen: with nothing newer neither runs" 0 $? '^runs=2$' "$out"
-expect "doxygen: what such a run is counted by is kept with the build's own files, and the binary directory gains no file" 0 0 '^0 2$' \
-	"$(find build -maxdepth 1 -name '*.stamp' | wc -l) $(find build/CMakeFiles -maxdepth 1 -name '*.stamp' | wc -l)"
-sleep 1
-touch src/a.h
-out=$(doxygen_build second)
-expect "doxygen: and when the first is generated again, so is the second" 0 $? '^runs=4$' "$out"
-touch doxygen.refuse
-sleep 1
-touch src/a.h
-out=$(doxygen_build first)
-expect "doxygen: a Doxygen that fails fails the build" 1 "$(($? != 0))" '^runs=5$' "$out"
+expect "doxygen: INPUT from the directory of the call, PER, OUTPUT and each SET reach Doxygen" 0 $? \
+	"@INCLUDE = \"$P/docs/Doxyfile\" GENERATE_LATEX = NO PROJECT_BRIEF = \"two words\" PROJECT_NAME = \"lib/one\" INPUT = \"$P/lib/one\" OUTPUT_DIRECTORY = \"$P/build/lib/site/api/lib/one\" " "$(tr '\n' ' ' <doxygen.calls)"
+rm -r lib
+printf 'warning: one\n' >doxygen.say
+doxygen_project 'toolkeeper_doxygen(docs INPUT src)
+toolkeeper_doxygen(strict INPUT src WARNINGS_AS_ERRORS)'
+out=$(doxygen_build docs)
+expect "doxygen: a target whose Doxygen warns is built" 0 $? ', 1 warning(s): ' "$out"
+out=$(doxygen_build strict)
+expect "doxygen: and with WARNINGS_AS_ERRORS it fails the build" 1 "$(($? != 0))" ', 1 warning(s): ' "$out"
+rm doxygen.say
+touch doxygen.refuse src/a.h
+out=$(doxygen_build docs)
+expect "doxygen: a Doxygen that fails fails the build" 1 "$(($? != 0))" ', 1 failed, ' "$out"
 rm doxygen.refuse
-out=$(doxygen_build first)
-expect "doxygen: and the next build generates again, having no finished run to count" 0 $? '^runs=6$' "$out"
-sleep 1
-touch docs/Doxyfile
-out=$(doxygen_build first)
-expect "doxygen: the manifest's Doxyfile counts as one the call names does, and newer it generates again" 0 $? '^runs=7$' "$out"
-# The first in another directory of the project than the second.
-mkdir below
-printf 'toolkeeper_doxygen(second INPUT ../src DEPENDS first)\n' >below/CMakeLists.txt
-doxygen_project 'toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)
-add_subdirectory(below)'
-rm -rf build
-: >doxygen.calls
-out=$(doxygen_build second)
-expect "doxygen: one made in another directory is generated after it as well" 0 $? "^$P/build/first $P/build/below/second \$" \
-	"$(sed -n 's/^OUTPUT_DIRECTORY = "\(.*\)"$/\1/p' doxygen.calls | tr '\n' ' ')"
-sleep 1
-touch src/a.h
-out=$(doxygen_build second)
-expect "doxygen: and again when the first was" 0 $? '^runs=4$' "$out"
-rm -r below
-# The second declared before the first it depends on.
-doxygen_project 'toolkeeper_doxygen(second INPUT src DEPENDS first)
-toolkeeper_doxygen(first INPUT src DEPENDS src/a.h)'
-rm -rf build
-: >doxygen.calls
-out=$(doxygen_build second)
-sleep 1
-touch src/a.h
-out=$(doxygen_build second)
-expect "doxygen: a target declared before the one it DEPENDS on is generated again when that one is" 0 $? '^runs=4$' "$out"
-# A file named as a target could be: it is a file where no target has the name.
-printf 'notes\n' >notes.txt
-doxygen_project 'toolkeeper_doxygen(third INPUT src DEPENDS notes.txt)'
-rm -rf build
-: >doxygen.calls
-out=$(doxygen_build third)
-out=$(doxygen_build third)
-expect "doxygen: a file among DEPENDS that is named without a directory counts as a file: nothing newer, no run" 0 $? '^runs=1$' "$out"
-sleep 1
-touch notes.txt
-out=$(doxygen_build third)
-expect "doxygen: and newer than the last run, it generates again" 0 $? '^runs=2$' "$out"
-rm notes.txt
 doxygen_refused() { # <label> <reason pattern> <the call under test>
 	local out
 	doxygen_project "$3"
@@ -2857,14 +2884,8 @@ T
 rm -rf build
 out=$(doxygen_build docs)
 expect "doxygen: under a fragment written with --root, the manifest's Doxyfile is the one under that root" 0 $? \
-	"^started in $P/docs with -q - @INCLUDE = \"$P/docs/Doxyfile\" " "$(tr '\n' ' ' <doxygen.calls)"
+	"^started in $P with -q - @INCLUDE = \"$P/docs/Doxyfile\" " "$(tr '\n' ' ' <doxygen.calls)"
 rm -r cfg rooted.cmake
-# The fragment names the manifest's Doxyfile, as one word of a list.
-printf '[tool.doxygen]\nbin = "%s/doxygen"\nconfig = "do;cs/Doxyfile"\n' "$P" >odd.toml
-"$TK" cmake --manifest odd.toml >out 2>err
-expect "doxygen: a manifest's Doxyfile whose path would be two words of the fragment is refused, and no fragment is written" 2 $? \
-	'^0 toolkeeper: tool .doxygen.: .* fragment cannot carry$' "$(wc -c <out) $(cat err)"
-rm out err odd.toml
 doxygen_refused "OUTPUT without a directory is refused" 'toolkeeper_doxygen(docs) takes .*: OUTPUT has no value' 'toolkeeper_doxygen(docs OUTPUT)'
 doxygen_refused "a word no keyword takes is refused" 'toolkeeper_doxygen(docs) takes .*: src' 'toolkeeper_doxygen(docs src)'
 mkdir old

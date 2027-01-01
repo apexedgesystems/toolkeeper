@@ -16,7 +16,7 @@ const COMMANDS: [(&str, &str); 7] = [
     ),
     (
         "doxygen",
-        "doxygen --output <dir> [--config <file>] [--input <path>]... [-- <KEY=value>...]",
+        "doxygen --output <dir> [--input <path>]... [--per <name>]... [--warnings-as-errors] [--jobs <n>] [-- <KEY=value>...]",
     ),
     (
         "llvm-cov",
