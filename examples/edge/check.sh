@@ -4821,7 +4821,7 @@ expect "--path: it belongs to run and files" 2 $? '^toolkeeper: --path does not 
 
 fresh
 mkdir tools
-printf '[tool.shellcheck]\n[tool.shfmt]\n[tool.black]\n' >s.toml
+printf '[tool.shellcheck]\n[tool.shfmt]\n[tool.black]\n[tool.mypy]\n[tool.check-json]\n' >s.toml
 printf '#!/bin/sh\n' >named.sh
 printf '#!/bin/sh\n' >run-me
 printf '#! /usr/bin/env -S bash -e\n' >tools/env-bash
@@ -4834,10 +4834,14 @@ expect "scripts: a shell tool is given each executable file whose first line nam
 	'^named.sh run-me tools/env-bash $' "$(printf '%s\n' "$out" | names)"
 out=$("$TK" files --manifest s.toml --tool shfmt 2>&1)
 expect "scripts: the formatter the same" 0 $? '^named.sh run-me tools/env-bash $' "$(printf '%s\n' "$out" | names)"
-out=$("$TK" files --manifest s.toml --tool black 2>&1)
+printf 'x = 1\n' >named.py
+out=$("$TK" files --manifest s.toml --tool black --tool mypy 2>&1)
+expect "scripts: a Python tool is given those whose first line names Python" 0 $? '^black named.py;black py-script;mypy named.py;mypy py-script;$' "$(printf '%s\n' "$out" | tr '\t' ' ' | tr '\n' ';')"
+out=$("$TK" files --manifest s.toml --tool check-json 2>&1)
 expect "scripts: a tool the catalogue gives no interpreters takes files by name alone" 0 $? '^ $' "$(printf '%s\n' "$out" | names)"
 out=$("$TK" files --manifest s.toml --tool shellcheck --path tools 2>&1)
 expect "scripts: under --path, those under it" 0 $? '^tools/env-bash $' "$(printf '%s\n' "$out" | names)"
+rm named.py
 printf '[tool.shellcheck]\nexclude = ["tools/**"]\n' >s.toml
 out=$("$TK" files --manifest s.toml 2>&1)
 expect "scripts: the tool's exclude leaves a script out as any file" 0 $? '^named.sh run-me $' "$(printf '%s\n' "$out" | names)"

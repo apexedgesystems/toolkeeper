@@ -141,6 +141,7 @@ image_path = "/bin/shellcheck"
 # out by --jobs already.
 [black]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["--check", "--diff", "--quiet", "{files}"]
 fix   = ["--quiet", "{files}"]
 env   = { BLACK_NUM_WORKERS = "1" }
@@ -149,6 +150,7 @@ pip   = "black=={version}"
 
 [isort]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["--check-only", "--diff", "{files}"]
 fix   = ["{files}"]
 config_args = ["--settings-path", "{config}"]
@@ -157,12 +159,14 @@ pip   = "isort=={version}"
 # --jobs=1: left to itself it starts a process for each core, as black does.
 [flake8]
 files = ["*.py"]
+shebang = ["python", "python3"]
 check = ["--jobs=1", "{files}"]
 config_args = ["--config", "{config}"]
 pip   = "flake8=={version}"
 
 [mypy]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["{files}"]
 config_args = ["--config-file", "{config}"]
 serial = true
@@ -172,6 +176,7 @@ pip   = "mypy=={version}"
 # may take either. --config is read ahead of the subcommand as well as after.
 [ruff]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["check", "--quiet", "{files}"]
 fix   = ["check", "--fix", "--quiet", "{files}"]
 config_args = ["--config", "{config}"]
@@ -181,6 +186,7 @@ pip   = "ruff=={version}"
 [ruff-format]
 bin   = "ruff"
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["format", "--diff", "--quiet", "{files}"]
 fix   = ["format", "--quiet", "{files}"]
 config_args = ["--config", "{config}"]
@@ -221,7 +227,7 @@ config_args = ["--config", "{config}"]
 npm   = "prettier@{version}"
 
 [markdownlint]
-files = ["*.md"]
+files = ["*.md", "*.markdown"]
 check = ["{files}"]
 fix   = ["--fix", "{files}"]
 config_args = ["--config", "{config}"]
@@ -378,6 +384,7 @@ pip   = "pre-commit-hooks=={version}"
 
 [check-docstring-first]
 files = ["*.py"]
+shebang = ["python", "python3"]
 check = ["{files}"]
 version_args = []
 pip   = "pre-commit-hooks=={version}"

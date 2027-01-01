@@ -136,9 +136,10 @@ entry that begins with **Breaking:**.
   fix mode, after the fixers, where it skipped it: one call fixes what can
   be fixed and exits 1 on what is left.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
-- **Breaking:** shellcheck and shfmt are also given each executable file
-  whose first line names a shell, such as a script without an extension.
-  Give the tool `files` or `exclude` to leave one out.
+- **Breaking:** The shell and Python tools are also given each executable
+  file whose first line names their interpreter, such as a script without
+  an extension, and markdownlint reads `*.markdown`. Give the tool `files`
+  or `exclude` to leave one out.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `cppcheck` is given every file in one process, which finds a
   class defined twice whatever `--jobs` is, and reads `*.c` and `*.tpp` files
