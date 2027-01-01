@@ -128,11 +128,14 @@ check = ["{files}"]
 image = "koalaman/shellcheck:v{version}"
 image_path = "/bin/shellcheck"
 
-# --diff names each file it would change; --quiet alone says nothing.
+# --diff names each file it would change; --quiet alone says nothing. Given
+# two files or more, it starts a process for each core: the files are shared
+# out by --jobs already.
 [black]
 files = ["*.py", "*.pyi"]
 check = ["--check", "--diff", "--quiet", "{files}"]
 fix   = ["--quiet", "{files}"]
+env   = { BLACK_NUM_WORKERS = "1" }
 config_args = ["--config", "{config}"]
 pip   = "black=={version}"
 
@@ -143,9 +146,10 @@ fix   = ["{files}"]
 config_args = ["--settings-path", "{config}"]
 pip   = "isort=={version}"
 
+# --jobs=1: left to itself it starts a process for each core, as black does.
 [flake8]
 files = ["*.py"]
-check = ["{files}"]
+check = ["--jobs=1", "{files}"]
 config_args = ["--config", "{config}"]
 pip   = "flake8=={version}"
 

@@ -464,6 +464,12 @@ which no manifest names: toolkeeper gives a build the flags for it.
   project's own Python dependencies. A second version there is ahead on
   the path in an active virtual environment, and the tool is then
   `unusable` for its version.
+- black and flake8 run one process for each of toolkeeper's batches, in
+  place of one for each core, so `--jobs` bounds them. A `jobs` setting of
+  flake8's belongs in `args`; one in `.flake8` is not read.
+- `prettier` is given every file, as a plugin may format any, and takes
+  several milliseconds over each one it then skips. Where the project has
+  many such files, name those it formats: `files = ["*.md", "*.json", "*.yml"]`.
 - `mypy` sees the project's sources and the stub packages of `with`; an
   import of anything else is missing to it, which its setting
   `ignore_missing_imports` allows. To check against the project's own

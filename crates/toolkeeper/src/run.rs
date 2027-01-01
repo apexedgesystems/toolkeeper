@@ -662,7 +662,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
 }
 
 /// Starts `work` on a thread of its own within `s`, or gives the system's
-/// reason for granting none. Both callers then do the work themselves.
+/// reason for granting none. Each caller then does the work itself.
 fn start_thread<'scope, T: Send + 'scope>(
     s: &'scope std::thread::Scope<'scope, '_>,
     work: impl FnOnce() -> T + Send + 'scope,
@@ -734,6 +734,26 @@ fn compiled(root: &Path, build_dir: &Path, files: Vec<String>) -> Result<Vec<Str
 }
 
 /* ----------------------------- API ----------------------------- */
+
+/// What `work` gives for each of `items`, in their order, every one on a
+/// thread of its own. An item the system grants no thread is worked on here.
+pub fn at_once<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|s| {
+        let work = &work;
+        let started: Vec<_> = items
+            .iter()
+            .map(|item| start_thread(s, move || work(item)))
+            .collect();
+        let ended = items
+            .iter()
+            .zip(started)
+            .map(|(item, thread)| match thread {
+                Ok(thread) => thread.join().expect("no item's thread panics"),
+                Err(_) => work(item),
+            });
+        ended.collect()
+    })
+}
 
 /// Write `bytes` to `stream`, which a failure's message calls `name`. A
 /// reader that has gone, such as `head`, is no failure. Any other is, and
@@ -1103,7 +1123,7 @@ pub fn files(
 mod tests {
     use std::cell::Cell;
 
-    use super::{Ctx, package_name, run, version_in, version_ok};
+    use super::{Ctx, at_once, package_name, run, version_in, version_ok};
     use crate::manifest::Project;
 
     thread_local! {
@@ -1180,6 +1200,17 @@ mod tests {
         let once =
             |log: &str| -> Vec<String> { (1..=12).map(|i| format!("{log} f{i:02}.txt")).collect() };
         assert_eq!(refused.0, [once("one.log"), once("two.log")].concat());
+    }
+
+    /// @test What is worked on at once comes back in the order asked, where
+    /// the system grants threads and where it grants none.
+    #[test]
+    fn at_once_keeps_the_order_with_threads_and_without() {
+        let double = || at_once(&[1, 2, 3], |n| n * 2);
+        assert_eq!(double(), [2, 4, 6]);
+        REFUSED.set(Some(0));
+        assert_eq!(double(), [2, 4, 6]);
+        assert_eq!(REFUSED.take(), Some(3));
     }
 
     /// @test A tool is given its files only where it has some and the

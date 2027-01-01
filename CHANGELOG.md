@@ -179,6 +179,9 @@ entry that begins with **Breaking:**.
 - A refused command line says what to do instead: the commands an option
   belongs to, or the calls for a tool that is no command.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper doctor` asks the tools their versions at the same time, and
+  not one after another.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The clang-tidy check reads C sources, `*.c`, as well.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `[tool.semgrep]` takes `--metrics` in its `args`, which
@@ -194,6 +197,9 @@ entry that begins with **Breaking:**.
 
 ### Fixed
 
+- `run --jobs` bounds black and flake8, which each started a process for
+  every core in every batch. Give a `jobs` setting of flake8's in `args`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `-p` given to `clippy` checks the package it names, where the whole
   workspace was checked.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))

@@ -4438,7 +4438,7 @@ shfmt||-d a.sh|-w a.sh
 shellcheck||a.sh|
 black|c|--config cfg --check --diff --quiet a.py|--config cfg --quiet a.py
 isort|c|--settings-path cfg --check-only --diff a.py|--settings-path cfg a.py
-flake8|c|--config cfg a.py|
+flake8|c|--config cfg --jobs=1 a.py|
 mypy|c|--config-file cfg a.py|
 ruff|c|--config cfg check --quiet a.py|--config cfg check --fix --quiet a.py
 prettier|c|--config cfg --check --ignore-unknown @A|--config cfg --write --ignore-unknown --log-level warn @A
@@ -4452,6 +4452,12 @@ check-yaml||a.yaml|
 check-docstring-first||a.py|
 rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
 T
+
+# black and flake8 each start a process for each core when given several
+# files. flake8's option is in the table above; black is told by a variable.
+stand_in "$CAT/black" "black 24.8.0" "echo \"workers \$BLACK_NUM_WORKERS\"; exit 1"
+expect "catalogue: black starts one worker, so --jobs bounds its processes" 1 \
+	"$(code env PATH="$CAT:$PATH" "$TK" run --tool black)" '^workers 1$' "$(PATH="$CAT:$PATH" "$TK" run --tool black 2>/dev/null)"
 
 # ruff's formatter is the same executable under an entry of its own, and one
 # package of the image with the linter.

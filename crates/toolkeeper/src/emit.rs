@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::manifest::{OnFinding, Project, Recipe, Tool};
-use crate::run::{installed, version_ok, which};
+use crate::run::{at_once, installed, version_ok, which};
 
 /* ----------------------------- Constants ----------------------------- */
 
@@ -976,50 +976,53 @@ pub fn list(tools: &[&Tool]) -> String {
     out
 }
 
+/// The line [`doctor`] gives `t`, its name padded to `width`, and whether the
+/// tool is usable.
+fn examined(t: &Tool, width: usize, root: &Path, build_dir: Option<&Path>) -> (String, bool) {
+    let wanted = t.version.as_deref();
+    // Missing is the tool, or the program its own command begins with.
+    let starts = |w| which(w, root).is_some();
+    let starts = t.wrapper.as_deref().is_none_or(starts);
+    let path = t.locate(root).filter(|_| starts);
+    // A project command with no wanted version has no version to report:
+    // its first word is a shell or a build tool.
+    let probed = wanted.is_some() || t.recipe != Recipe::Project;
+    let found = path
+        .as_deref()
+        .filter(|_| probed)
+        .and_then(|p| t.installed_version(p, root));
+    let no_db =
+        t.needs_compile_db && build_dir.is_some_and(|d| !d.join("compile_commands.json").is_file());
+    let verdict = match (&path, wanted, found.as_deref()) {
+        (None, _, _) => "MISSING",
+        _ if !t.workdir(root).is_dir() => "NO DIRECTORY",
+        (Some(_), Some(w), Some(f)) if !version_ok(w, f) => "WRONG VERSION",
+        (Some(_), Some(_), None) => "VERSION UNKNOWN",
+        (Some(p), _, _) if t.lacks(p).is_some() => "LACKS A PACKAGE",
+        _ if no_db => "NO COMPILE DB",
+        _ => "ok",
+    };
+    let line = format!(
+        "{:<width$}  wanted {:<8}  found {:<10}  {:<15}  {}\n",
+        t.name,
+        wanted.unwrap_or("any"),
+        found.as_deref().unwrap_or("-"),
+        verdict,
+        path.as_deref()
+            .map_or_else(|| "-".into(), |p| p.display().to_string())
+    );
+    (line, verdict == "ok")
+}
+
 /// Check that each tool is installed at the wanted version, and when a
 /// build directory is given, that it holds the compile database a tool
-/// needs. Returns the report and whether every tool is usable.
+/// needs. Returns the report and whether every tool is usable. The tools are
+/// asked at the same time, since each answers in a process of its own.
 pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String, bool) {
     let width = tools.iter().map(|t| t.name.len()).max().unwrap_or(0);
-    let mut out = String::new();
-    let mut healthy = true;
-    for t in tools {
-        let wanted = t.version.as_deref();
-        // Missing is the tool, or the program its own command begins with.
-        let starts = |w| which(w, root).is_some();
-        let starts = t.wrapper.as_deref().is_none_or(starts);
-        let path = t.locate(root).filter(|_| starts);
-        // A project command with no wanted version has no version to report:
-        // its first word is a shell or a build tool.
-        let probed = wanted.is_some() || t.recipe != Recipe::Project;
-        let found = path
-            .as_deref()
-            .filter(|_| probed)
-            .and_then(|p| t.installed_version(p, root));
-        let no_db = t.needs_compile_db
-            && build_dir.is_some_and(|d| !d.join("compile_commands.json").is_file());
-        let verdict = match (&path, wanted, found.as_deref()) {
-            (None, _, _) => "MISSING",
-            _ if !t.workdir(root).is_dir() => "NO DIRECTORY",
-            (Some(_), Some(w), Some(f)) if !version_ok(w, f) => "WRONG VERSION",
-            (Some(_), Some(_), None) => "VERSION UNKNOWN",
-            (Some(p), _, _) if t.lacks(p).is_some() => "LACKS A PACKAGE",
-            _ if no_db => "NO COMPILE DB",
-            _ => "ok",
-        };
-        healthy &= verdict == "ok";
-        let _ = writeln!(
-            out,
-            "{:<width$}  wanted {:<8}  found {:<10}  {:<15}  {}",
-            t.name,
-            wanted.unwrap_or("any"),
-            found.as_deref().unwrap_or("-"),
-            verdict,
-            path.as_deref()
-                .map_or_else(|| "-".into(), |p| p.display().to_string())
-        );
-    }
-    (out, healthy)
+    let lines = at_once(tools, |t| examined(t, width, root, build_dir));
+    let healthy = lines.iter().all(|(_, usable)| *usable);
+    (lines.into_iter().map(|(line, _)| line).collect(), healthy)
 }
 
 /// A CMake fragment that defines one target per tool that has a check and
