@@ -65,7 +65,8 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_coverage()` and `toolkeeper_coverage_report()`, CMake
   functions that build with Clang's coverage instrumentation and define a
-  target that writes the report; `llvm-cov` is in the catalogue.
+  target that writes the report and, with `FLOORS`, fails on a figure under
+  one; `llvm-cov` is in the catalogue.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_doxygen()`, a CMake function that defines a documentation
   target from the manifest's Doxyfile: one set of pages, or with `PER` one

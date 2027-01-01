@@ -2921,7 +2921,12 @@ rm "$0.$$"
 value() { printf '%s\n' "$config" | sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" | tail -n 1; }
 echo page >"$(value OUTPUT_DIRECTORY)/index.html"
 tags=$(value GENERATE_TAGFILE)
-[ -z "$tags" ] || printf '  <compound kind="namespace">\n    <name>%s</name>\n  </compound>\n' shared "$(value PROJECT_NAME)" >"$tags"
+name=$(value PROJECT_NAME)
+if [ -n "$tags" ]; then
+	: >"$tags"
+	grep -qx "$name" "$0.without" 2>/dev/null ||
+		printf '  <compound kind="namespace">\n    <name>%s</name>\n  </compound>\n' shared "$name" >"$tags"
+fi
 case $config in
 *"WARNINGS = NO"*) ;;
 *) [ ! -e "$0.say" ] || cat "$0.say" >&2 ;;
@@ -3046,6 +3051,17 @@ rm doxygen.refuse
 : >doxygen.calls
 out=$("$TK" doxygen --output out --input src --per README.md --per inc 2>&1)
 expect "doxygen: a directory that holds two of the names is one set" 0 $? '^doxygen: 3 set(s)' "$out"
+echo src/one/nested >doxygen.without
+: >doxygen.calls
+touch docs/Doxyfile
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: a directory of which Doxygen documents nothing, as the Doxyfile may say, is no set" 0 $? '^5 0 2 set(s) of pages, 2 generated' \
+	"$(runs) $(grep -c nested out/index.html) ${out#doxygen: }"
+printf 'src/one\nsrc/one/nested\nsrc/two\n' >doxygen.without
+touch docs/Doxyfile
+out=$("$TK" doxygen --output out --input src --per inc 2>&1)
+expect "doxygen: and a Doxyfile that leaves out every one is refused" 2 $? '^toolkeeper: the Doxyfile leaves out every file under the inputs$' "$out"
+rm doxygen.without
 : >doxygen.calls
 out=$("$TK" doxygen --output out --per inc 2>&1)
 expect "doxygen: --per without an input has nowhere to look" 2 $? '^toolkeeper: --per looks under the directories --input names: none is given$' "$out"
@@ -3433,6 +3449,13 @@ expect "coverage: an interface or object library among OBJECTS has no file and i
 # shellcheck disable=SC2016
 expect "coverage: GROUPS gives the figures of a target's source directory, and of a directory, a row each" 0 0 \
 	'^| `.` | - | - | - | - | - | | `/src` | 57.50% | 100.00% | - | 60.00% | - | $' "$(printf '%s\n' "$out" | grep '^| `' | tr '\n' ' ')"
+: >llvm/calls
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app FLOORS lines=50 functions=100)'
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+expect "coverage: figures at or over the FLOORS pass" 0 $? '^| ' "$out"
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app FLOORS lines=99 functions=100)'
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+expect "coverage: and one under its floor fails the target and is named" 1 "$(($? != 0))" 'lines.* 99' "$(printf '%s\n' "$out" | grep '^toolkeeper: ')"
 coverage_refused "a report of no objects is refused" 'toolkeeper: toolkeeper_coverage_report(report) takes the instrumented targets after OBJECTS' Clang 'toolkeeper_coverage_report(report)'
 coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report OBJECTS): OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
 printf '[tool.quick]\nrun = "true"\n' >toolkeeper.toml

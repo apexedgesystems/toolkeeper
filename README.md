@@ -902,6 +902,18 @@ The executable is then built by cargo into the project's build directory
 at configure time, unless `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
+A library that other projects fetch and build looks for toolkeeper in its own
+build alone, and makes the calls where it was found:
+
+```cmake
+if(PROJECT_IS_TOP_LEVEL)
+  find_package(Toolkeeper)
+endif()
+if(Toolkeeper_FOUND)
+  toolkeeper_init()
+endif()
+```
+
 A whole project, [examples/cmake_demo](examples/cmake_demo), with each tool
 its build has a use for:
 
@@ -969,17 +981,17 @@ file for each tool a build calls (`ToolkeeperUpx.cmake`,
 loads it alone, and the comment above a function in its file is that
 function's reference.
 
-| Function                                                                                                                                                 | Result                                                       |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                     | The check targets, and where the manifest's tools are.       |
-| `toolkeeper_ccache([REQUIRED])`                                                                                                                          | The compiler is started through ccache.                      |
-| `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                            | clang-tidy runs beside each compile.                         |
-| `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                          | clang-tidy runs on a target's CUDA sources.                  |
-| `toolkeeper_sanitizers([<name>...])`                                                                                                                     | The targets are built with the compiler's sanitizers.        |
-| `toolkeeper_coverage([<target>...] [MCDC] [REQUIRED])`                                                                                                   | The targets are built with Clang's coverage instrumentation. |
-| `toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [REQUIRED])` | A target that writes the coverage report.                    |
-| `toolkeeper_doxygen(<name> [INPUT <path>...] [PER <name>...] [OUTPUT <dir>] [SET <KEY=value>...] [WARNINGS_AS_ERRORS] [REQUIRED])`                       | A target that generates documentation.                       |
-| `toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED])`                          | The target's file is packed with UPX at each link.           |
+| Function                                                                                                                                                                              | Result                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                                                  | The check targets, and where the manifest's tools are.       |
+| `toolkeeper_ccache([REQUIRED])`                                                                                                                                                       | The compiler is started through ccache.                      |
+| `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                                                         | clang-tidy runs beside each compile.                         |
+| `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                                                       | clang-tidy runs on a target's CUDA sources.                  |
+| `toolkeeper_sanitizers([<name>...])`                                                                                                                                                  | The targets are built with the compiler's sanitizers.        |
+| `toolkeeper_coverage([<target>...] [MCDC] [REQUIRED])`                                                                                                                                | The targets are built with Clang's coverage instrumentation. |
+| `toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [FLOORS <metric=percent>...] [REQUIRED])` | A target that writes the coverage report.                    |
+| `toolkeeper_doxygen(<name> [INPUT <path>...] [PER <name>...] [OUTPUT <dir>] [SET <KEY=value>...] [WARNINGS_AS_ERRORS] [REQUIRED])`                                                    | A target that generates documentation.                       |
+| `toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED])`                                                       | The target's file is packed with UPX at each link.           |
 
 What holds for each of them:
 
@@ -1173,7 +1185,8 @@ what follows holds for both.
   `<output>/index.html` lists the sets. A library needs no call of its
   own, nor compiled sources: a header-only one is a directory as any other.
 - What a library holds and its documentation leaves out, such as its tests,
-  the Doxyfile names: `EXCLUDE_PATTERNS = */test/*`.
+  the Doxyfile names: `EXCLUDE_PATTERNS = */test/*`. With `PER` a directory
+  the Doxyfile leaves out whole is no set.
 - Documentation is generated again when something it is made from has
   changed: a file under its `INPUT`, the Doxyfile, a file that the Doxyfile
   or a `SET` names, such as a style sheet, a setting, or Doxygen itself.
@@ -1382,7 +1395,8 @@ toolkeeper coverage --input coverage/lcov.info --floor lines=80
   files in none of them are the last row, so the rows add up to the whole.
   A relative path, in the file as on the command line, is taken from the
   current directory. `GROUPS` of `toolkeeper_coverage_report()` does this for
-  the source directories of targets.
+  the source directories of targets, and its `FLOORS lines=80 regions=75`
+  holds the report's figures to floors.
 - Without `--floor` the figures are only printed. `--summary <file>`
   appends the table to a file, which is what a CI job summary takes: one
   call for each language puts them under each other.

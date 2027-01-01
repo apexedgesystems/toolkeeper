@@ -65,6 +65,9 @@ struct Call<'a> {
 const TAGS: &str = "doxygen.tag";
 const LINKS: &str = "doxygen.links";
 
+/// What begins each thing a tag file holds.
+const COMPOUND: &str = "  <compound kind=\"";
+
 /// What a set's first pass leaves out: it writes the tag file alone, and
 /// cannot resolve a link into a set that has none yet.
 const TAGS_ONLY: &str = "GENERATE_HTML = NO\nGENERATE_LATEX = NO\nGENERATE_XML = NO\n\
@@ -371,7 +374,6 @@ fn tags(call: &Call, set: &Set, config: &str, output: &Path) -> Result<bool, Str
 /// The name of each scope a tag file holds, a namespace, a class or the
 /// like, and the file without those of `shared`.
 fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
-    const OPEN: &str = "  <compound kind=\"";
     const CLOSE: &str = "  </compound>\n";
     // What goes by its path or its page's name is one set's alone.
     let scope = |part: &str| {
@@ -380,7 +382,7 @@ fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
             .any(|k| part.starts_with(k))
     };
     let (mut names, mut kept) = (Vec::new(), String::new());
-    let mut parts = tags.split(OPEN);
+    let mut parts = tags.split(COMPOUND);
     kept += parts.next().unwrap_or_default();
     for part in parts {
         let (body, rest) = part.split_once(CLOSE).unwrap_or((part, ""));
@@ -390,7 +392,7 @@ fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
             names.push(name.to_owned());
         }
         if !scope(part) || !shared.iter().any(|s| s == name) {
-            let _ = write!(kept, "{OPEN}{body}{CLOSE}");
+            let _ = write!(kept, "{COMPOUND}{body}{CLOSE}");
         }
         kept += rest;
     }
@@ -542,7 +544,7 @@ pub fn doxygen(project: &Project, root: &Path, ask: &Ask) -> Result<u8, String> 
         (vec![pages(&call, &set, &config, &output, &[])?], output)
     } else {
         let output = output.canonicalize().map_err(at(&output))?;
-        let sets = sets(ask, root, &output)?;
+        let mut sets = sets(ask, root, &output)?;
         let config = |set: &Set| -> Result<String, String> {
             let mut text = call.include.clone() + &call.settings;
             let dir = output.join(&set.name);
@@ -563,6 +565,15 @@ pub fn doxygen(project: &Project, root: &Path, ask: &Ask) -> Result<u8, String> 
         })?;
         if tagged.contains(&false) {
             return Ok(1);
+        }
+        // The Doxyfile may leave out all that a directory holds, such as its
+        // tests: a set Doxygen found nothing in has no pages.
+        sets.retain(|set| {
+            std::fs::read(output.join(&set.name).join(TAGS))
+                .is_ok_and(|text| String::from_utf8_lossy(&text).contains(COMPOUND))
+        });
+        if sets.is_empty() {
+            return Err("the Doxyfile leaves out every file under the inputs".to_owned());
         }
         links(&sets, &output)?;
         let made = each(&sets, ask.jobs, |set| {
