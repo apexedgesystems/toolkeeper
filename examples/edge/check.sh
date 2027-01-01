@@ -2119,9 +2119,21 @@ cd "$P" || {
 }
 cp "$TK" opt/bin/toolkeeper
 out=$(opt/bin/toolkeeper cmake --package opt/lib/cmake/Toolkeeper 2>&1)
-expect "package: cmake --package writes the package's three files, where no manifest is" 0 $? \
-	'^wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfig.cmake wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfigVersion.cmake wrote opt/lib/cmake/Toolkeeper/Toolkeeper.cmake$' "$(printf '%s' "$out" | tr '\n' ' ')"
-expect "package: the module among them is the one of this source" 0 "$(code cmp opt/lib/cmake/Toolkeeper/Toolkeeper.cmake "$EXAMPLES/../cmake/Toolkeeper.cmake")"
+rc=$?
+parts=(Toolkeeper ToolkeeperUpx ToolkeeperCcache ToolkeeperClangTidy ToolkeeperSanitizers ToolkeeperCoverage ToolkeeperDoxygen)
+want="wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfig.cmake wrote opt/lib/cmake/Toolkeeper/ToolkeeperConfigVersion.cmake"
+for part in "${parts[@]}"; do
+	want="$want wrote opt/lib/cmake/Toolkeeper/$part.cmake"
+done
+expect "package: cmake --package writes the configuration, its version and the module's files, where no manifest is" 0 $rc \
+	"^$want\$" "$(printf '%s' "$out" | tr '\n' ' ')"
+same=0
+for part in "${parts[@]}"; do
+	cmp -s "opt/lib/cmake/Toolkeeper/$part.cmake" "$EXAMPLES/../cmake/$part.cmake" || same=1
+done
+expect "package: the module's files among them are the ones of this source" 0 "$same"
+expect "package: and every file of this source's module is among them" \
+	"$(find "$EXAMPLES/../cmake" -name 'Toolkeeper*.cmake' | wc -l)" "${#parts[@]}"
 for more in "--prefix x-" "--manifest toolkeeper.toml" "--root ."; do
 	read -r -a words <<<"$more"
 	out=$(opt/bin/toolkeeper cmake --package out "${words[@]}" 2>&1)

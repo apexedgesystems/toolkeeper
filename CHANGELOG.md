@@ -87,6 +87,10 @@ entry that begins with **Breaking:**.
   each stay one word of a CMake list: a semicolon or line break, more of
   one square bracket than of the other, or a backslash at the end.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The CMake module is `Toolkeeper.cmake` and one file beside it for each
+  tool a build calls, which it includes: a project that copied the one
+  file copies the `cmake` directory.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ## [0.2.0] - 2026-12-29
 

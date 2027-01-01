@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn the_readme_says_what_a_project_calls_for_each_tool() {
         let readme = include_str!("../../../README.md");
-        let module = include_str!("../../../cmake/Toolkeeper.cmake");
+        let module: String = crate::emit::MODULE.iter().map(|(_, text)| *text).collect();
         let (catalogue, _) = catalogue_project();
         let section = readme.split("### Catalogue\n").nth(1).unwrap();
         let section = section.split("\n### ").next().unwrap();

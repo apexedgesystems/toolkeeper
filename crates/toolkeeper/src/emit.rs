@@ -36,9 +36,40 @@ const NODE: &str = "22-bookworm-slim";
 /// for them. An image for another has no stage to take the archive from.
 const ARCHS: [&str; 2] = ["amd64", "arm64"];
 
-/// The CMake module: the functions a project calls. The package holds this
-/// file, and a project that fetches the repository reads it there.
-const MODULE: &str = include_str!("../../../cmake/Toolkeeper.cmake");
+/// The CMake module: the functions a project calls, as file name and text.
+/// The first file includes the others, one for each tool a build calls. The
+/// package holds them all, and a project that fetches the repository reads
+/// them there.
+pub const MODULE: [(&str, &str); 7] = [
+    (
+        "Toolkeeper.cmake",
+        include_str!("../../../cmake/Toolkeeper.cmake"),
+    ),
+    (
+        "ToolkeeperUpx.cmake",
+        include_str!("../../../cmake/ToolkeeperUpx.cmake"),
+    ),
+    (
+        "ToolkeeperCcache.cmake",
+        include_str!("../../../cmake/ToolkeeperCcache.cmake"),
+    ),
+    (
+        "ToolkeeperClangTidy.cmake",
+        include_str!("../../../cmake/ToolkeeperClangTidy.cmake"),
+    ),
+    (
+        "ToolkeeperSanitizers.cmake",
+        include_str!("../../../cmake/ToolkeeperSanitizers.cmake"),
+    ),
+    (
+        "ToolkeeperCoverage.cmake",
+        include_str!("../../../cmake/ToolkeeperCoverage.cmake"),
+    ),
+    (
+        "ToolkeeperDoxygen.cmake",
+        include_str!("../../../cmake/ToolkeeperDoxygen.cmake"),
+    ),
+];
 
 /* ----------------------------- Helpers ----------------------------- */
 
@@ -896,10 +927,11 @@ pub fn cmake(
 }
 
 /// The files of the CMake package that `find_package(Toolkeeper)` reads, as
-/// name and content: the module, the configuration file that includes it and
-/// names `exe` as the executable its targets call, and the version that
-/// configuration answers for, which is any at or below this one.
-pub fn cmake_package(exe: &Path) -> Result<[(&'static str, String); 3], String> {
+/// name and content: the configuration file that includes the module and
+/// names `exe` as the executable its targets call, the version that
+/// configuration answers for, which is any at or below this one, and the
+/// module's files.
+pub fn cmake_package(exe: &Path) -> Result<Vec<(&'static str, String)>, String> {
     fits(exe)?;
     let config = format!(
         "# Written by toolkeeper {VERSION}. Do not edit.\n\
@@ -924,11 +956,16 @@ pub fn cmake_package(exe: &Path) -> Result<[(&'static str, String); 3], String> 
            endif()\n\
          endif()\n"
     );
-    Ok([
+    let mut files = vec![
         ("ToolkeeperConfig.cmake", config),
         ("ToolkeeperConfigVersion.cmake", version),
-        ("Toolkeeper.cmake", MODULE.to_owned()),
-    ])
+    ];
+    files.extend(
+        MODULE
+            .iter()
+            .map(|(name, text)| (*name, (*text).to_owned())),
+    );
+    Ok(files)
 }
 
 /// A make fragment that defines one target per tool and per tier. It names

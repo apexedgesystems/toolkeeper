@@ -601,8 +601,8 @@ toolkeeper_init()
 ```
 
 `find_package(Toolkeeper)` reads the package that
-`toolkeeper cmake --package <dir>` writes: the module, and a configuration
-that names the executable which wrote it as the one the targets call. The
+`toolkeeper cmake --package <dir>` writes: the module's files, and a
+configuration that names the executable which wrote it as the one the targets call. The
 [image](#image) holds it in `/opt/toolkeeper/lib/cmake/Toolkeeper`, and an
 [installed](#install) toolkeeper writes it beside itself; CMake finds
 either through the `bin` directory on the path. The package answers for
@@ -628,7 +628,13 @@ at configure time, unless `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
 Either way the project has the functions below, and keeps no wrapper of
-its own around a tool:
+its own around a tool. The module is `Toolkeeper.cmake` and, beside it, one
+file for each tool a build calls (`ToolkeeperUpx.cmake`,
+`ToolkeeperCcache.cmake`, `ToolkeeperClangTidy.cmake`,
+`ToolkeeperSanitizers.cmake`, `ToolkeeperCoverage.cmake`,
+`ToolkeeperDoxygen.cmake`): the first includes the others, so a project
+loads it alone, and the comment above a function in its file is that
+function's reference.
 
 | Function                                                                                                                                      | Result                                                       |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
