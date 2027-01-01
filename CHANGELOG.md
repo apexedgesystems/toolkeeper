@@ -50,6 +50,9 @@ entry that begins with **Breaking:**.
 - A Rust tool takes its version from the project's `rust-toolchain.toml`,
   and the image installs the components that file names.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `copy` in a tool's table, which runs a scanner that reads a directory
+  whole on the project's files alone, or at a commit on the staged ones.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `dir` in a tool's table, the directory a tool that runs once runs in.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and

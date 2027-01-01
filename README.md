@@ -302,6 +302,7 @@ The keys of a `[tool.<name>]` table:
 | `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                             | None.                                                                  |
 | `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                                 | The catalogue's; none for a project tool.                              |
 | `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                           | The project root.                                                      |
+| `copy`       | `true`: a tool that runs once does so in a temporary copy of its `files`, every project file by default, and not in the tree.                            | `false`                                                                |
 | `exclude`    | Globs of files this tool is not given.                                                                                                                   | None.                                                                  |
 | `run`        | The command, executable first: a list, or one string split on whitespace.                                                                                | The catalogue's; required for any other name.                          |
 | `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                                | The catalogue's; else the tool has no fix mode.                        |
@@ -453,7 +454,9 @@ which no manifest names: toolkeeper gives a build the flags for it.
 - `gitleaks` scans the project root as `.`, so a finding names its file
   from the root and an allowlist path in its config is written the same
   way: `^config\.toml$`. It reads every file there, those git ignores
-  too, such as build output and fetched dependencies.
+  too, such as build output and fetched dependencies. With `copy = true`
+  it reads the [project's files](#files-and-results) alone, and in a hook
+  the staged ones.
 - `clang-tidy` fails on what its configuration treats as an error, which
   is `WarningsAsErrors` in the project's `.clang-tidy`, and on a file that
   does not compile. A warning beside those is advice: the tool passes, and
@@ -562,7 +565,8 @@ its own output says why.
   that knows `--skip-version-check`: 0.65.0 does, 0.58.1 does not.
   `args = ["--scanners", "vuln,secret,misconfig", "--skip-dirs", "build"]`
   adds the configuration checks and leaves a directory out. Trivy reads
-  `.trivyignore` and `trivy.yaml` in the project root by itself.
+  `.trivyignore` and `trivy.yaml` in the project root by itself. With
+  `copy = true` it reads the project's files alone.
 - `osv-scanner` reads the lock files git does not ignore and asks
   `api.osv.dev` about their packages at every run. A project with no lock
   file is a status other than 0 too.
@@ -597,10 +601,17 @@ bin   = "node_modules/.bin/tsc"
 tiers = ["pr"]
 
 [tool.unit-tests]
-run   = ["npm", "test"]
+run   = ["node_modules/.bin/vitest", "run"]
 tiers = ["pr"]
 ```
 
+- For a package in a directory such as `web/`, each path begins with it:
+  `bin = "web/node_modules/.bin/eslint"`, and for `tsc` also
+  `args = ["-p", "web"]`. prettier, and eslint from version 10, find the
+  configuration beside the files they are given. A command of the
+  project's own takes `dir = "web"`, and its path is still from the root:
+  `run = ["web/node_modules/.bin/vitest", "run"]`. An npm script there
+  names the manifest: `toolkeeper run --manifest ../toolkeeper.toml --tier pr`.
 - The catalogue still gives each its files and its commands, and the calls
   are those of any tool: `toolkeeper run --tier pr`, or an npm script that
   holds it.
@@ -608,7 +619,8 @@ tiers = ["pr"]
   the project's own, whatever put it there: `.venv/bin/black` is one too.
   The [image](#image) installs nothing for such a tool, and `with` is
   refused beside it. For a node tool the image holds the `node` that
-  `[image] node` names, to run it.
+  `[image] node` names, to run it, and not npm, which a command that
+  begins with `npm` needs.
 - toolkeeper does not install the packages. Before the project's own
   `npm ci` the tools are `unusable`, and the run exits 2.
 
@@ -1875,6 +1887,8 @@ The [examples](#examples) show a job.
 - Files are chosen by name: a script without an extension is not given to
   the tools for its language. The batch size is not a setting.
 - A tool's usage error is counted as findings.
+- A `copy` directory is left among the system's temporary files when
+  toolkeeper is ended by a signal.
 - No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and,
   outside the [image](#image)'s service, leaves the tools it started
   running; an interrupt from the terminal reaches them all. A signal sent

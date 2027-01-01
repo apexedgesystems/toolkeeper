@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::git;
-use crate::manifest::{OnFinding, Project, Recipe, Tool};
+use crate::manifest::{OnFinding, Place, Project, Recipe, Tool};
 use crate::report::{Entry, Report};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -225,9 +225,16 @@ pub fn names_package(args: &[String]) -> bool {
 }
 
 /// The arguments of one invocation of `tool` over `files`: `template` with
-/// its placeholders filled in and the run's extra arguments added, at
-/// `{args}`, else ahead of the first file list or, without one, at the end.
-fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
+/// its placeholders filled in, `{root}` with `root`, and the run's extra
+/// arguments added, at `{args}`, else ahead of the first file list or,
+/// without one, at the end.
+fn expand(
+    template: &[String],
+    tool: &Tool,
+    ctx: &Ctx,
+    root: &Path,
+    files: &[String],
+) -> Vec<String> {
     let build = ctx
         .build_dir
         .as_deref()
@@ -240,9 +247,9 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
     let some = names_package(template) || names_package(extra);
     // A tool that runs elsewhere than in the root is given its config by a
     // path that leads there from anywhere.
-    let config = tool.config.as_deref().map(|c| match tool.dir {
-        Some(_) => ctx.root.join(c).to_string_lossy().into_owned(),
-        None => c.to_owned(),
+    let config = tool.config.as_deref().map(|c| match tool.place {
+        Place::Dir(_) | Place::Copy => ctx.root.join(c).to_string_lossy().into_owned(),
+        Place::Root => c.to_owned(),
     });
     let config = config.unwrap_or_default();
     let placed = template.iter().any(|a| a == "{args}");
@@ -268,7 +275,7 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         } else {
             args.push(
                 a.replace("{build_dir}", &build)
-                    .replace("{root}", &ctx.root.to_string_lossy())
+                    .replace("{root}", &root.to_string_lossy())
                     .replace("{config}", &config),
             );
         }
@@ -425,7 +432,7 @@ fn run_batches(
             let out = slots.hold(|| {
                 output(
                     Command::new(bin)
-                        .args(expand(template, tool, ctx, batch))
+                        .args(expand(template, tool, ctx, &ctx.root, batch))
                         .envs(&tool.env)
                         .current_dir(&ctx.root)
                         .stdin(Stdio::null()),
@@ -536,7 +543,31 @@ fn run_declared(
     Ok((worst, shown))
 }
 
-/// Run a tool that takes no file list, once, in its directory. Its output
+/// A temporary directory that holds a copy of some of the project's files,
+/// removed when it goes out of scope.
+struct Copied(PathBuf);
+
+impl Copied {
+    fn new(root: &Path, files: &[String]) -> Result<Self, String> {
+        use crate::build::{at, scratch};
+        let copied = Self(scratch()?);
+        for file in files {
+            let to = copied.0.join(file);
+            let dir = to.parent().unwrap_or(&copied.0);
+            std::fs::create_dir_all(dir).map_err(at(dir))?;
+            std::fs::copy(root.join(file), &to).map_err(at(Path::new(file)))?;
+        }
+        Ok(copied)
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run a tool that takes no file list, once, in `dir`. Its output
 /// goes to the terminal as it is produced. With `ctx.capture` it is also
 /// kept: both streams go into one pipe, so their order is the tool's.
 /// Returns an error when the tool could not be started, or is a built-in
@@ -545,6 +576,7 @@ fn run_whole(
     bin: &Path,
     tool: &Tool,
     args: &[String],
+    dir: &Path,
     ctx: &Ctx,
 ) -> Result<(Outcome, Vec<u8>), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", bin.display());
@@ -552,7 +584,7 @@ fn run_whole(
         let status = Command::new(bin)
             .args(args)
             .envs(&tool.env)
-            .current_dir(tool.workdir(&ctx.root))
+            .current_dir(dir)
             .stdin(Stdio::null())
             .status()
             .map_err(failed)?;
@@ -564,7 +596,7 @@ fn run_whole(
     let mut child = Command::new(bin)
         .args(args)
         .envs(&tool.env)
-        .current_dir(tool.workdir(&ctx.root))
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(failed)?)
         .stderr(writer)
@@ -653,7 +685,15 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
             None => run_batches(&bin, template, tool, ctx, slots, &matched),
         }
     } else {
-        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
+        let copied = (tool.place == Place::Copy).then(|| Copied::new(&ctx.root, &matched));
+        match copied.transpose() {
+            Ok(copied) => {
+                let root = copied.as_ref().map_or(&*ctx.root, |copied| &copied.0);
+                let args = expand(template, tool, ctx, root, &[]);
+                run_whole(&bin, tool, &args, &tool.workdir(root), ctx)
+            }
+            Err(why) => Err(why),
+        }
     };
     match ran {
         Ok((outcome, output)) => done(outcome, matched.len(), output),
@@ -872,7 +912,9 @@ fn missing(bin: &str) -> String {
 /// wanted, or why there is none here. It is what a build calls.
 pub fn installed(tool: &Tool, root: &Path) -> Result<PathBuf, String> {
     let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
-    if let Some(dir) = tool.dir.as_deref().filter(|d| !root.join(d).is_dir()) {
+    if let Place::Dir(dir) = &tool.place
+        && !root.join(dir).is_dir()
+    {
         return Err(format!("its `dir` {dir} is not a directory here"));
     }
     if let Some(wanted) = tool.version.as_deref() {

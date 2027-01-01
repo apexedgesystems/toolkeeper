@@ -1677,6 +1677,41 @@ printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
 out=$(PATH="$PWD/scan:$PATH" "$TK" run 2>&1 | head -n 1)
 expect "gitleaks is given the root as ., so its paths and its config's path rules are taken from the root" 0 0 \
 	'^gitleaks --config g.toml dir --no-banner --redact \.$' "$out"
+fresh
+mkdir web
+out=$(cd web && "$TK" run --tier commit 2>&1)
+expect "started below the manifest, toolkeeper says how to name it" 2 $? "^toolkeeper: toolkeeper.toml: No such file .* name it with --manifest$" "$out"
+# --- copy: a tool that reads a directory whole is given the project's files ---
+fresh
+mkdir -p bin build sub tmp
+# shellcheck disable=SC2016 # the stand-in's own shell expands it
+stand_in bin/gitleaks 8.30.1 'echo "$*" in $(find . -type f | LC_ALL=C sort | tr "\n" " "); grep -rl SECRET . && exit 1; exit 0'
+printf 'build/\nbin/\ntmp/\n' >.gitignore
+echo SECRET >build/out.txt
+echo new >'sub/a file.txt'
+printf '[tool.gitleaks]\nconfig = "g.toml"\n' >toolkeeper.toml
+out=$(TMPDIR=$PWD/tmp PATH="$PWD/bin:$PATH" "$TK" run 2>&1)
+expect "setup: without copy a scanner of directories reads what git ignores" 1 $? '^./build/out.txt$' "$out"
+echo 'copy = true' >>toolkeeper.toml
+out=$(TMPDIR=$PWD/tmp PATH="$PWD/bin:$PATH" "$TK" run 2>&1)
+expect "with copy it reads the project's files alone, an untracked one too, and the config where it is" 0 $? \
+	"^--config $PWD/g.toml dir --no-banner --redact \. in ./.gitignore ./a.txt ./sub/a file.txt ./toolkeeper.toml$" "$out"
+expect "the table counts the files copied" 0 0 '^gitleaks *4 files .* pass$' "$out"
+echo SECRET >>a.txt
+git add a.txt
+out=$(TMPDIR=$PWD/tmp PATH="$PWD/bin:$PATH" "$TK" run --staged 2>&1)
+expect "with --staged it reads the staged files alone, and a finding names the project's path" 1 $? '^./a.txt$' "$out"
+expect "and only those" 0 0 ' in ./a.txt$' "$out"
+echo 'exclude = ["a.txt"]' >>toolkeeper.toml
+out=$(TMPDIR=$PWD/tmp PATH="$PWD/bin:$PATH" "$TK" run 2>&1)
+expect "a file the tool excludes is not copied" 0 $? ' in ./.gitignore ./sub/a file.txt ./toolkeeper.toml$' "$out"
+expect "no copy is left behind, after findings either" 0 0 '^0$' "$(find tmp -mindepth 1 | wc -l)"
+# shellcheck disable=SC2016 # the manifest's shell expands it
+printf '[tool.x]\nrun = ["sh", "-c", "cat $1/a.txt", "-", "{root}"]\ncopy = true\n' >toolkeeper.toml
+out=$(TMPDIR=$PWD/tmp "$TK" run --tool x 2>&1)
+expect "{root} is the copy" 0 $? '^SECRET$' "$out"
+bad_manifest "copy on a tool that is given its files is refused" "copy. is for a tool that runs once" $'[tool.black]\ncopy = true'
+bad_manifest "copy on a tool that fixes is refused" "without a fix mode" $'[tool.cargo-fmt]\ncopy = true'
 # A copied tool lands under the name of its executable, which the manifest
 # may give: a file name, and nothing that leaves the tools directory or
 # that a Dockerfile reads as more. Each is a TOML string's text.

@@ -85,13 +85,15 @@ fn profiles(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// A new directory for the system's temporary files, this process's own.
-fn scratch() -> Result<PathBuf, String> {
+/// A new directory among the system's temporary files, this process's own
+/// and closed to other users: it may hold the project's files.
+pub fn scratch() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt as _;
     let (base, pid) = (std::env::temp_dir(), std::process::id());
     // Another container that shares the directory may hold this number.
     for n in 0.. {
         let dir = base.join(format!("toolkeeper-{pid}-{n}"));
-        match std::fs::create_dir(&dir) {
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(at(&dir)(e)),

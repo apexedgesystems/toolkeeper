@@ -132,6 +132,8 @@ struct ToolEntry {
     needs: Option<Need>,
     /// The directory the tool runs in, for one that runs once.
     dir: Option<String>,
+    /// Run the tool in a directory that holds a copy of its files alone.
+    copy: bool,
 }
 
 /// One catalogue entry.
@@ -233,6 +235,18 @@ impl ToolDef {
     }
 }
 
+/// Where a tool runs.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// In the project root.
+    Root,
+    /// In this directory under it.
+    Dir(String),
+    /// In a temporary directory that holds a copy of the tool's files and
+    /// nothing else, for a tool that reads a directory whole.
+    Copy,
+}
+
 /// A tool ready to run: the manifest entry laid over its catalogue entry.
 #[derive(Debug)]
 pub struct Tool {
@@ -263,8 +277,7 @@ pub struct Tool {
     pub config: Option<String>,
     /// Variables the tool is started with, over the run's own environment.
     pub env: BTreeMap<String, String>,
-    /// The directory under the root the tool runs in; the root when `None`.
-    pub dir: Option<String>,
+    pub place: Place,
     /// What a build's call of the tool begins with, placeholders
     /// unexpanded: what the catalogue places first when the manifest sets
     /// `config`, then the manifest's `args`. `None`: no build calls the
@@ -320,7 +333,10 @@ impl Tool {
     /// The directory the tool runs in, and is asked its version in: under
     /// rustup the directory selects the toolchain.
     pub fn workdir(&self, root: &Path) -> PathBuf {
-        root.join(self.dir.as_deref().unwrap_or_default())
+        match &self.place {
+            Place::Dir(dir) => root.join(dir),
+            Place::Root | Place::Copy => root.to_path_buf(),
+        }
     }
 
     /// What a build's call of the tool begins with, `{config}` being the
@@ -429,6 +445,30 @@ fn place(command: &mut Vec<String>, lead: &[String], args: &[String]) {
     command.splice(0..0, lead.iter().cloned());
 }
 
+/// Where a tool runs whose entry holds `dir` and `copy`. `once`: a run
+/// starts it once, without a file list; `fixes`: it has a fix mode, and what
+/// that changes in a copy would be lost.
+fn place_of(
+    name: &str,
+    dir: Option<String>,
+    copy: bool,
+    once: bool,
+    fixes: bool,
+) -> Result<Place, String> {
+    match dir {
+        None if !copy => Ok(Place::Root),
+        None if once && !fixes => Ok(Place::Copy),
+        Some(dir) if once && !copy => Ok(Place::Dir(dir)),
+        _ if copy => Err(format!(
+            "tool `{name}`: `copy` is for a tool that runs once, in the project root and without \
+             a fix mode"
+        )),
+        _ => Err(format!(
+            "tool `{name}`: `dir` is for a tool that runs once, without a file list"
+        )),
+    }
+}
+
 /// The manifest entry `entry` laid over its catalogue entry, or made a
 /// project tool when the catalogue has none of that name.
 fn resolve(
@@ -499,10 +539,20 @@ fn resolve(
     } else {
         Vec::new()
     };
-    let files = entry.files.unwrap_or(def.files);
+    let mut files = entry.files.unwrap_or(def.files);
+    if entry.copy && files.is_empty() {
+        files = vec!["*".to_owned()];
+    }
     for command in check.iter_mut().chain(fix.as_mut()) {
         place(command, &lead, &entry.args);
     }
+
+    // Files are given by their path from the root, and a tool no run calls
+    // has no directory to be in.
+    let given = |c: &Option<Vec<String>>| c.iter().flatten().any(|a| a == "{files}");
+    let batched = !files.is_empty() && (given(&check) || given(&fix));
+    let once = check.is_some() && !batched;
+    let place = place_of(&name, entry.dir, entry.copy, once, fix.is_some())?;
 
     // A pattern that is no glob is the manifest's error, whichever command
     // reads it.
@@ -525,7 +575,7 @@ fn resolve(
         fix,
         config: entry.config,
         env: def.env,
-        dir: entry.dir,
+        place,
         build,
         needs_compile_db: entry.needs.or(def.needs).is_some(),
         serial: def.serial,
@@ -548,14 +598,6 @@ fn agree(tool: &Tool) -> Result<(), String> {
     if tool.check.is_none() && !tool.tiers.is_empty() {
         return Err(format!(
             "tool `{name}` is provided to the build, not run: it takes no `tiers`"
-        ));
-    }
-    // Files are given by their path from the root, and a tool no run calls
-    // has no directory to be in.
-    let batched = tool.batched(false) || tool.batched(true);
-    if tool.dir.is_some() && (batched || tool.check.is_none()) {
-        return Err(format!(
-            "tool `{name}`: `dir` is for a tool that runs once, without a file list"
         ));
     }
     if !tool.with.is_empty() && !matches!(tool.recipe, Recipe::Pip(_) | Recipe::Npm(_)) {

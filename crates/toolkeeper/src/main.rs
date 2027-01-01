@@ -899,7 +899,9 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
         .map(std::path::absolute)
         .transpose()
         .map_err(|e| format!("--build-dir: {e}"))?;
-    let manifest = canonical(&o.manifest)?;
+    let manifest = canonical(&o.manifest).map_err(|e| {
+        format!("{e}; start in the directory that holds the manifest, or name it with --manifest")
+    })?;
     let mut project = Project::load(&manifest)?;
     let root = match &o.root {
         Some(r) => canonical(r)?,
