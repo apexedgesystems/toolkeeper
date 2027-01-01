@@ -20,9 +20,10 @@ targets, and writes the Dockerfile for an image that holds the tools.
 The tools a build calls, a compiler cache, a packer, a documentation
 generator, are usually wrapped once more in each project's build files.
 Here the manifest names them as it names the checks, the generated
-Dockerfile installs them where the project is built, and a build calls
-each through one function of the [CMake](#cmake) module, the same in every
-project, which then keeps no wrapper of its own.
+Dockerfile installs them where the project is built, and a build of any
+kind calls each through a [command](#build-commands) of toolkeeper's, or in
+CMake through a [function](#cmake) that runs it. The project then keeps no
+wrapper of its own.
 
 The version is 0.x: the manifest keys and the command line may still
 change, and every breaking change is marked in the
@@ -92,13 +93,12 @@ Runs the selected tools and prints one line per tool.
 toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 ```
 
-| Option                  | Description                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------- |
-| `--fix`                 | Apply each tool's fix mode instead of checking (optional).                                          |
-| `--hook <name>`         | Run the tier `[hooks]` gives this git hook, so not with `--tier`; `pre-commit` implies `--staged`.  |
-| `--on-finding <policy>` | `fail` or `report`, for every tool of this run, in place of the manifest's `on_finding` (optional). |
-| `--report <file>`       | Write the results as JSON (optional).                                                               |
-| `--verbose`             | Print what a tool given files prints when it passes as well (optional).                             |
+| Option            | Description                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------- |
+| `--fix`           | Apply each tool's fix mode instead of checking (optional).                                         |
+| `--hook <name>`   | Run the tier `[hooks]` gives this git hook, so not with `--tier`; `pre-commit` implies `--staged`. |
+| `--report <file>` | Write the results as JSON (optional).                                                              |
+| `--verbose`       | Print what a tool given files prints when it passes as well (optional).                            |
 
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
@@ -127,7 +127,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | Command         | Synopsis                                                                                                                                                    | Result                                                                                                               |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `list`          | `toolkeeper list [--tier <name>] [--tool <name>]...`                                                                                                        | Prints the selected tools: version, policy, catalogue, custom or provided, tiers.                                    |
-| `list`          | `toolkeeper list --catalogue`                                                                                                                               | Prints the commands a project calls for each catalogue tool, as `tool<TAB>command`. It reads no manifest.            |
+| `list`          | `toolkeeper list --catalogue`                                                                                                                               | Prints what a project calls for each catalogue tool and its compiler, as `tool<TAB>command`. It reads no manifest.   |
 | `files`         | `toolkeeper files [--tier <name>] [--tool <name>]... [--staged]`                                                                                            | Prints the files each selected tool is given, as `tool<TAB>path`.                                                    |
 | `doctor`        | `toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]`                                                                                  | Prints each selected tool's path and installed version against the wanted one.                                       |
 | `install-hooks` | `toolkeeper install-hooks [--image]`                                                                                                                        | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                              |
@@ -142,16 +142,20 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `coverage`      | `toolkeeper coverage --input <file> [--floor <metric=percent>]... [--group <dir>]... [--summary <file>]`                                                    | Prints the figures of a report another tool wrote, in any language.                                                  |
 | `coverage`      | `toolkeeper coverage --clean --profiles <dir>`                                                                                                              | Removes the profiles earlier runs left.                                                                              |
 | `flags`         | `toolkeeper flags sanitizers [<name>...] [--link] [--rust]`                                                                                                 | Prints the flags of a [sanitizer build](#sanitizer-builds), one to a line. It reads no manifest.                     |
-| `flags`         | `toolkeeper flags coverage [--mcdc] [--link]`                                                                                                               | Prints the compile flags for Clang's coverage instrumentation, or the link's, one on a line. It reads no manifest.   |
+| `flags`         | `toolkeeper flags coverage [--mcdc] [--link]`                                                                                                               | Prints the flags of a build with Clang's [coverage](#coverage) instrumentation, one to a line. It reads no manifest. |
 | `command`       | `toolkeeper command <tool>`                                                                                                                                 | Prints the command line of a [build tool](#build-tools), one word a line.                                            |
 | `ccache`        | `toolkeeper ccache --stats \| --zero \| --clear`                                                                                                            | Prints or zeroes the statistics of the manifest's ccache, or empties its cache.                                      |
 | `sccache`       | `toolkeeper sccache --stats \| --zero`                                                                                                                      | The same for sccache, which has no option to empty its cache.                                                        |
-| `clang-tidy`    | `toolkeeper clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--allow-findings] -- <source>... [-- <args>]`                                                      | Runs the manifest's clang-tidy on the sources named, without a compile database.                                     |
+| `clang-tidy`    | `toolkeeper clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--on-finding <policy>] -- <source>... [-- <args>]`                                                 | Runs the manifest's clang-tidy on the sources named, without a compile database.                                     |
 | `sbom`          | `toolkeeper sbom --output <file> [-- <args>]`                                                                                                               | Writes a CycloneDX bill of materials of the project with the manifest's Trivy.                                       |
 
 `upx` and the commands after it are for a build;
 [Build commands](#build-commands) says what each does, and
-[Coverage figures](#coverage-figures) what `coverage` does with figures.
+[Coverage figures](#coverage-figures) what `coverage` does with figures. A
+command named after a tool has the tool do something; `command <tool>` runs
+nothing and prints how a build starts the tool itself; `coverage` and `sbom`
+are named after what they write. `toolkeeper list --catalogue` prints the
+ones that serve each tool.
 
 ### Options
 
@@ -170,7 +174,7 @@ The options of `run` alone are in its table.
 | `--check`                  | `image`                                                   | Write nothing; exit 1 when a file is missing or stale (optional).                                                                                                                                                                                                                                                                                                                         |
 | `--lock`                   | `image`                                                   | First ask the registries for the digest of each image the Dockerfile names, fetch each release archive for its checksum, and write the [lock file](#image) (optional).                                                                                                                                                                                                                    |
 | `--image`                  | `install-hooks`                                           | The hooks run their tier in the tools image (optional).                                                                                                                                                                                                                                                                                                                                   |
-| `--catalogue`              | `list`                                                    | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not; given alone.                                                                                                                                                                                                                                                                        |
+| `--catalogue`              | `list`                                                    | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not, and for its compiler's flags; given alone.                                                                                                                                                                                                                                          |
 | `--package <dir>`          | `cmake`                                                   | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                                                                                                                                                                  |
 | `--summary <file>`         | `run`, `coverage`                                         | Append the results as Markdown, for a CI job summary (optional).                                                                                                                                                                                                                                                                                                                          |
 | `--input <path>`           | `upx`, `doxygen`, `coverage`                              | `upx`: the one file it takes. `doxygen`: a file or directory it reads; repeatable (optional). `coverage`: the figures to read in place of writing a report, an LCOV file or a `summary.json`.                                                                                                                                                                                             |
@@ -185,12 +189,12 @@ The options of `run` alone are in its table.
 | `--ignore <regex>`         | `coverage`                                                | Leave out the source files whose path matches (optional).                                                                                                                                                                                                                                                                                                                                 |
 | `--link`                   | `flags`                                                   | Print the flags of the link, in place of the compile's (optional).                                                                                                                                                                                                                                                                                                                        |
 | `--rust`                   | `flags`                                                   | Print the flags of rustc, for `RUSTFLAGS`, in place of a C or C++ compiler's (optional).                                                                                                                                                                                                                                                                                                  |
-| `--stats`                  | `ccache`, `sccache`                                       | Print the cache's statistics (optional).                                                                                                                                                                                                                                                                                                                                                  |
-| `--zero`                   | `ccache`, `sccache`                                       | Set the statistics to zero (optional).                                                                                                                                                                                                                                                                                                                                                    |
-| `--clear`                  | `ccache`                                                  | Empty the cache (optional).                                                                                                                                                                                                                                                                                                                                                               |
+| `--stats`                  | `ccache`, `sccache`                                       | Print the cache's statistics.                                                                                                                                                                                                                                                                                                                                                             |
+| `--zero`                   | `ccache`, `sccache`                                       | Set the statistics to zero.                                                                                                                                                                                                                                                                                                                                                               |
+| `--clear`                  | `ccache`                                                  | Empty the cache.                                                                                                                                                                                                                                                                                                                                                                          |
 | `--cuda <dir>`             | `clang-tidy`                                              | The sources are CUDA, and `<dir>` is the toolkit (optional).                                                                                                                                                                                                                                                                                                                              |
 | `--cuda-arch <n>`          | `clang-tidy`                                              | The GPU architecture `--cuda` compiles for, `89` or `sm_89` (default: Clang's).                                                                                                                                                                                                                                                                                                           |
-| `--allow-findings`         | `clang-tidy`                                              | What clang-tidy reports is printed and is no error (optional).                                                                                                                                                                                                                                                                                                                            |
+| `--on-finding <policy>`    | `run`, `clang-tidy`                                       | `fail` or `report`, for every tool of this run, in place of the manifest's `on_finding` (optional).                                                                                                                                                                                                                                                                                       |
 | `--mcdc`                   | `flags`                                                   | `coverage`: record modified condition/decision coverage as well (optional).                                                                                                                                                                                                                                                                                                               |
 | `--clean`                  | `coverage`                                                | Remove the `.profraw` files under `--profiles`, and do no more (optional).                                                                                                                                                                                                                                                                                                                |
 | `--floor <metric=percent>` | `coverage`                                                | The least that may be covered of `lines`, `functions`, `branches`, `regions` or `mcdc`; repeatable (optional).                                                                                                                                                                                                                                                                            |
@@ -204,8 +208,9 @@ started in. Paths in the manifest, such as a `run` of `./check.sh` or a
 `--tier` and `--tool` together select the tools that are in both. An option
 is refused with a command whose result it does not change: `run --check`
 and `image --tool x` are errors. So is any option but `--tool`,
-`--input`, `--per`, `--floor` and `--group` given twice: two tiers are two runs. The command comes first,
-and an option ahead of it is refused.
+`--input`, `--per`, `--floor` and `--group` given twice: two tiers are two
+runs. An option's value is the word after it. The command comes first, and
+an option ahead of it is refused.
 
 ---
 
@@ -214,7 +219,7 @@ and an option ahead of it is refused.
 | Code | Meaning                                                                                                                                                                                                                                                        |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                   |
-| 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; or the tool a [build command](#build-commands) ran failed.                                                                                                               |
+| 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; the tool a [build command](#build-commands) ran failed, or warned under `--warnings-as-errors`; or a coverage figure is under its `--floor`.                             |
 | 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
 
 A run in which every selected tool was `skipped` for want of matching
@@ -336,7 +341,8 @@ The keys of a `[tool.<name>]` table:
 The [catalogue](crates/toolkeeper/src/catalogue.toml) holds the tools
 below. A row is what a project has once its manifest names the tool: what
 it calls, the files the tool is given unless the manifest says otherwise,
-and what the image installs.
+and what the image installs. The last row is the project's own compiler,
+which no manifest names: toolkeeper gives a build the flags for it.
 
 | Tool                      | A project calls                                                                                                            | Files                                                                            | The image installs                                                                                                                                                                                                                          |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -389,14 +395,14 @@ and what the image installs.
 | `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`, `toolkeeper command doxygen`                                                 |                                                                                  | apt `graphviz doxygen={given}*`                                                                                                                                                                                                             |
 | `ccache`                  | `toolkeeper_ccache()`, `toolkeeper ccache`, `toolkeeper command ccache`                                                    |                                                                                  | apt `ccache={given}*`                                                                                                                                                                                                                       |
 | `sccache`                 | `toolkeeper sccache`, `toolkeeper command sccache`                                                                         |                                                                                  | apt `sccache={given}*`                                                                                                                                                                                                                      |
-| `llvm-cov`                | `toolkeeper_coverage()`, `toolkeeper_coverage_report()`, `toolkeeper coverage`, `toolkeeper command llvm-cov`              |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                                                                                                   |
+| `llvm-cov`                | `toolkeeper_coverage_report()`, `toolkeeper coverage`, `toolkeeper command llvm-cov`                                       |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                                                                                                   |
+| `compiler`                | `toolkeeper_sanitizers()`, `toolkeeper_coverage()`, `toolkeeper flags sanitizers`, `toolkeeper flags coverage`             |                                                                                  | nothing                                                                                                                                                                                                                                     |
 
 - `check` and `fix` are what [`run`](#run) does with the tool, and so what
   the `check-` targets of the [CMake](#cmake) and [make](#make) fragments,
   a [git hook](#git-hooks) and the [action](#github-actions) do.
 - `toolkeeper list --catalogue` prints the commands among these from the
-  executable itself, each with its options, and `-` for a tool that has
-  none and that a build calls through a CMake function alone.
+  executable itself, each with its options.
 - A name that ends in `()` is a function of the [CMake](#cmake) module, and
   one that begins with `toolkeeper` a [command](#build-commands), for a
   build of any kind.
@@ -1128,10 +1134,10 @@ toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)
 - A target that is not an executable or a shared or module library the
   project builds is refused when configuring.
 
-#### Build commands
+### Build commands
 
-The functions that act when the project is built run toolkeeper, and a
-build without CMake runs the same commands:
+The [CMake](#cmake) functions that act when the project is built run
+toolkeeper, and a build without CMake runs the same commands:
 
 ```bash
 toolkeeper upx --input build/app --output dist/app -- --best
@@ -1202,7 +1208,7 @@ RUSTC_WRAPPER=$(toolkeeper command sccache) cargo build --release
   profile does the workspace's own, and none that is linked, such as an
   executable or a procedural macro.
 
-##### clang-tidy on named sources
+#### clang-tidy on named sources
 
 `toolkeeper run --tool clang-tidy` takes the sources from the manifest and
 their compile commands from a build's compile database. `toolkeeper
@@ -1218,7 +1224,7 @@ tidy: $(wildcard src/*.c)
 
 - The manifest's `config` and `args` go ahead, and `--quiet`, as in a run.
 - A failure, which a finding treated as an error is, exits 1. With
-  `--allow-findings`, or `on_finding = "report"` in the manifest, it is
+  `--on-finding report`, or `on_finding = "report"` in the manifest, it is
   printed and the command exits 0.
 - With `--cuda <toolkit>` the sources are CUDA ones, and the compiler's
   arguments, which are Clang's and not nvcc's, follow those that make Clang

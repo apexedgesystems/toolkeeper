@@ -77,7 +77,7 @@ function(toolkeeper_clang_tidy_cuda _target)
     list(APPEND _command --cuda-arch "${CMAKE_MATCH_1}")
   endif()
   if(_arg_REPORT)
-    list(APPEND _command --allow-findings)
+    list(APPEND _command --on-finding report)
   endif()
 
   set(_std "$<IF:$<BOOL:$<TARGET_PROPERTY:${_target},CUDA_STANDARD>>,$<TARGET_PROPERTY:${_target},CUDA_STANDARD>,$<TARGET_PROPERTY:${_target},CXX_STANDARD>>")

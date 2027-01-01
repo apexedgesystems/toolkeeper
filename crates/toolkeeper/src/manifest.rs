@@ -763,10 +763,10 @@ mod tests {
     }
 
     /// @test The README's catalogue table has a row for each catalogue
-    /// entry and no other. A row says a run checks, or fixes, with the tool
-    /// exactly when the catalogue gives it the command, and every tool has
-    /// something a project calls: a tool without a check names a command
-    /// of toolkeeper's. Each function of that module has a row in the
+    /// entry, one for the compiler and no other. A row says a run checks, or
+    /// fixes, with the tool exactly when the catalogue gives it the command,
+    /// and every tool has something a project calls: a tool without a check
+    /// names a command of toolkeeper's. Each function of that module has a row in the
     /// README that gives its call as the module's comment does.
     #[test]
     fn the_readme_says_what_a_project_calls_for_each_tool() {
@@ -782,6 +782,7 @@ mod tests {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
             rows.insert(cells[1].trim_matches('`'), cells[2]);
         }
+        assert!(rows.remove("compiler").is_some());
         let named: Vec<&str> = catalogue.keys().map(String::as_str).collect();
         assert_eq!(rows.keys().copied().collect::<Vec<_>>(), named);
         for (name, def) in &catalogue {

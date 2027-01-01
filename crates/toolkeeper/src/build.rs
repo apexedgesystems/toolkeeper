@@ -370,8 +370,8 @@ pub fn coverage(
 }
 
 /// Run clang-tidy with `args`, its own command line: options, sources and,
-/// after a `--`, the compiler's arguments. With `allow`, or where the
-/// manifest has the tool's findings reported, its failure is none here.
+/// after a `--`, the compiler's arguments. Its failure is none here where
+/// findings are reported, by `on_finding` or else by the manifest.
 ///
 /// With `cuda`, a toolkit's directory and the GPU architecture, the sources
 /// are CUDA ones and the compiler's arguments begin with what makes Clang
@@ -386,7 +386,7 @@ pub fn clang_tidy(
     project: &Project,
     root: &Path,
     cuda: Option<(&Path, Option<&str>)>,
-    allow: bool,
+    on_finding: Option<OnFinding>,
     args: &[String],
 ) -> Result<u8, String> {
     let (tool, bin) = tool(project, "clang-tidy", root)?;
@@ -423,7 +423,6 @@ pub fn clang_tidy(
             passed?
         }
     };
-    Ok(u8::from(
-        !(passed || allow || tool.on_finding == OnFinding::Report),
-    ))
+    let reported = on_finding.unwrap_or(tool.on_finding) == OnFinding::Report;
+    Ok(u8::from(!(passed || reported)))
 }

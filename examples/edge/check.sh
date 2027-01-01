@@ -120,7 +120,7 @@ expect "extra arguments with two tools are refused" 2 $? "exactly one --tool" "$
 out=$("$TK" run --tool trailing-whitespace -- x 2>&1)
 expect "extra arguments to a built-in check are refused" 2 $? "no extra arguments" "$out"
 out=$("$TK" list -- x 2>&1)
-expect "-- outside run is refused" 2 $? "^toolkeeper: -- does not apply to .list.$" "$out"
+expect "-- outside run is refused" 2 $? "^toolkeeper: -- does not apply to .list., but to .[a-z]" "$out"
 
 # --- empty selections and bad names ------------------------------------------
 fresh
@@ -159,7 +159,9 @@ out=$("$TK" nosuch 2>&1)
 expect "an unknown command is named" 2 $? "unknown command .nosuch." "$out"
 mkdir -p "$W/nomanifest"
 out=$(cd "$W/nomanifest" && "$TK" nosuch --fix 2>&1)
-expect "and where there is no manifest, and ahead of its options" 2 $? "^toolkeeper: unknown command .nosuch.$" "$out"
+expect "and where there is no manifest, and ahead of its options" 2 $? "^toolkeeper: unknown command .nosuch.; .toolkeeper --help. lists them$" "$out"
+out=$("$TK" taplo --fix 2>&1)
+expect "a tool that is no command is answered with the calls for it" 2 $? "^toolkeeper: unknown command .taplo.; for that tool call .toolkeeper run --tool taplo. or .toolkeeper run --tool taplo --fix.$" "$out"
 out=$("$TK" --manifest toolkeeper.toml list 2>&1)
 expect "an option ahead of the command is refused, and says the command comes first" 2 $? "^toolkeeper: the command comes first, ahead of .--manifest.$" "$out"
 for h in --help -h; do
@@ -209,7 +211,7 @@ printf '[tool.gone]\nrun = ["no\\nsuch|program"]\n' >m12.toml
 expect "a reason with a line break and a bar stays in its cell of the summary's table" 0 0 \
 	'^| gone | unusable: .no such\\|program. is not installed, or not executable | 0 | [0-9.]* |$' "$(cat out/s6.md)"
 out=$("$TK" list --report x.json 2>&1)
-expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list.$" "$out"
+expect "--report outside run is refused" 2 $? "^toolkeeper: --report does not apply to .list., but to .[a-z]" "$out"
 # A run that stops before its tools start writes both files all the same:
 # neither is left saying what an earlier run found.
 fresh
@@ -1069,17 +1071,17 @@ mkdir build
 printf '[]\n' >build/compile_commands.json
 printf '[tiers]\ng = "x"\n[tool.db]\nrun = ["test", "-f", "{build_dir}/compile_commands.json"]\nneeds = "compile-db"\ntiers = ["g"]\n[tool.local]\nrun = "true"\ntiers = ["g"]\n' >m4.toml
 out=$("$TK" run --manifest m4.toml --tool local --check 2>&1)
-expect "an option for another command is refused" 2 $? "^toolkeeper: --check does not apply to .run.$" "$out"
+expect "an option for another command is refused" 2 $? "^toolkeeper: --check does not apply to .run., but to .[a-z]" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --prefix x- 2>&1)
-expect "so is one that takes a value" 2 $? "^toolkeeper: --prefix does not apply to .run.$" "$out"
+expect "so is one that takes a value" 2 $? "^toolkeeper: --prefix does not apply to .run., but to .[a-z]" "$out"
 out=$("$TK" doctor --manifest m4.toml --jobs 3 2>&1)
-expect "and --jobs outside run" 2 $? "^toolkeeper: --jobs does not apply to .doctor.$" "$out"
+expect "and --jobs outside run" 2 $? "^toolkeeper: --jobs does not apply to .doctor., but to .[a-z]" "$out"
 out=$("$TK" files --manifest m4.toml --hook pre-commit 2>&1)
-expect "and --hook outside run" 2 $? "^toolkeeper: --hook does not apply to .files.$" "$out"
+expect "and --hook outside run" 2 $? "^toolkeeper: --hook does not apply to .files., but to .[a-z]" "$out"
 for o in --fix --verbose --staged "--summary s.md" --image --lock; do
 	# shellcheck disable=SC2086
 	out=$("$TK" list --manifest m4.toml $o 2>&1)
-	expect "list refuses ${o%% *}" 2 $? "^toolkeeper: ${o%% *} does not apply to .list.$" "$out"
+	expect "list refuses ${o%% *}" 2 $? "^toolkeeper: ${o%% *} does not apply to .list., but to .[a-z]" "$out"
 done
 out=$("$TK" cmake --manifest m4.toml --prefix x- 2>&1)
 # shellcheck disable=SC2016
@@ -1089,8 +1091,8 @@ expect "cmake takes --prefix, and its targets select by tool and by tier" 0 $? \
 mkdir bare
 out=$(cd bare && "$TK" list --catalogue 2>&1)
 expect "list --catalogue prints the commands of each catalogue tool without a manifest" 0 $? \
-	'^black:toolkeeper run --tool black;black:toolkeeper run --tool black --fix;ccache:toolkeeper ccache --stats | --zero | --clear;ccache:toolkeeper command ccache;upx:toolkeeper upx --input <file> .*;upx:toolkeeper command upx;$' \
-	"$(printf '%s\n' "$out" | grep -e '^black	' -e '^ccache	' -e '^upx	' | tr '\t\n' ':;')"
+	'^black:toolkeeper run --tool black;black:toolkeeper run --tool black --fix;ccache:toolkeeper ccache --stats | --zero | --clear;ccache:toolkeeper command ccache;upx:toolkeeper upx --input <file> .*;upx:toolkeeper command upx;compiler:toolkeeper flags sanitizers .*;compiler:toolkeeper flags coverage .*;$' \
+	"$(printf '%s\n' "$out" | grep -e '^black	' -e '^ccache	' -e '^upx	' -e '^compiler	' | tr '\t\n' ':;')"
 for o in "--manifest m4.toml" "--tool db" "--tier g"; do
 	# shellcheck disable=SC2086
 	out=$("$TK" list --catalogue $o 2>&1)
@@ -1103,13 +1105,13 @@ expect "list --tool shows the selected tool" 0 $? "^local " "$out"
 expect "and not the other" 0 0 '^0$' "$(printf '%s' "$out" | grep -c '^db ')"
 for c in cmake make image install-hooks remove-hooks; do
 	out=$("$TK" $c --manifest m4.toml --tool local 2>&1)
-	expect "$c refuses --tool" 2 $? "^toolkeeper: --tool does not apply to .$c.$" "$out"
+	expect "$c refuses --tool" 2 $? "^toolkeeper: --tool does not apply to .$c., but to .[a-z]" "$out"
 done
 out=$("$TK" cmake --manifest m4.toml --tier g 2>&1)
-expect "cmake refuses --tier" 2 $? "^toolkeeper: --tier does not apply to .cmake.$" "$out"
+expect "cmake refuses --tier" 2 $? "^toolkeeper: --tier does not apply to .cmake., but to .[a-z]" "$out"
 for c in cmake list; do
 	out=$("$TK" $c --manifest m4.toml --build-dir build 2>&1)
-	expect "$c refuses --build-dir" 2 $? "^toolkeeper: --build-dir does not apply to .$c.$" "$out"
+	expect "$c refuses --build-dir" 2 $? "^toolkeeper: --build-dir does not apply to .$c., but to .[a-z]" "$out"
 done
 out=$("$TK" doctor --manifest m4.toml --tool db 2>&1)
 expect "doctor without --build-dir does not look for the compile database" 0 $? "^db .* ok " "$out"
@@ -1131,6 +1133,8 @@ out=$("$TK" run --manifest mend.toml 2>&1)
 expect "and the check of that tool, which does not, runs" 0 $? "pass" "$out"
 out=$("$TK" run --manifest m4.toml --tool local --nosuch 2>&1)
 expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." "$out"
+out=$("$TK" upx app 2>&1)
+expect "a word that no option takes is not called one" 2 $? "^toolkeeper: .upx. does not take the word .app.; " "$out"
 # A second value would replace the first: of two tiers the failing one would
 # not run, and the passing one would be the whole result.
 out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
@@ -1688,7 +1692,7 @@ expect "a run that names no tier runs the check and skips each provided tool, in
 out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tier g 2>&1)
 expect "a run of a tier does not name them" 0 $? '^1 0$' "$(printf '%s' "$out" | grep -c '^quick .*pass') $(printf '%s' "$out" | grep -c -e '^ran ' -e '^upx ' -e '^ccache ' -e '^doxygen ')"
 out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
-expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tools are selected$' "$out"
+expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tool selected has a check; .toolkeeper list --catalogue. prints what a build calls$' "$out"
 out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
 expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
 	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_CCACHE_UNUSABLE \".ccache. is not installed, or not executable\") message(STATUS \"toolkeeper: ccache is not usable here: .ccache. is not installed, or not executable\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_DOXYGEN_UNUSABLE \"installed 1.10.0, wanted 1.9\") message(STATUS \"toolkeeper: doxygen is not usable here: installed 1.10.0, wanted 1.9\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE) set_property(GLOBAL PROPERTY TOOLKEEPER_UPX_COMMAND \"$PWD/pbin/upx\")$" "$(printf '%s' "$out" | tr '\n' ' ')"
@@ -2382,7 +2386,7 @@ for more in "--prefix x-" "--manifest toolkeeper.toml" "--root ."; do
 		'^toolkeeper: --package reads no manifest and writes no fragment; give it alone$' "$out$(ls out 2>/dev/null)"
 done
 out=$(opt/bin/toolkeeper make --package out 2>&1)
-expect "package: the make fragment has none" 2 $? '^toolkeeper: --package does not apply to .make.$' "$out"
+expect "package: the make fragment has none" 2 $? '^toolkeeper: --package does not apply to .make., but to .[a-z]' "$out"
 printf '[tool.quick]\nrun = "true"\n' >project/toolkeeper.toml
 package_project() { # <what follows the package name in find_package()>
 	cat >project/CMakeLists.txt <<T
@@ -3502,10 +3506,11 @@ expect "clang-tidy: and they are there where the call has none of its own" 0 0 \
 	"^0 $lead k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda $after\$" "$(tidied --cuda cuda -- k.cu)"
 touch clang-tidy.refuse
 expect "clang-tidy: the command exits 1 on a failure, and has shown it" 0 0 '^1 .* a finding of clang-tidy$' "$(tidied -- app.c --) $(cat out)"
-expect "clang-tidy: with --allow-findings it is shown and is no error" 0 0 '^0 .* a finding of clang-tidy$' "$(tidied --allow-findings -- app.c --) $(cat out)"
+expect "clang-tidy: with --on-finding report it is shown and is no error" 0 0 '^0 .* a finding of clang-tidy$' "$(tidied --on-finding report -- app.c --) $(cat out)"
 cp toolkeeper.toml kept.toml
 printf 'on_finding = "report"\n' >>toolkeeper.toml
 expect "clang-tidy: nor is it where the manifest has findings reported" 0 0 '^0 .* a finding of clang-tidy$' "$(tidied -- app.c --) $(cat out)"
+expect "clang-tidy: unless the call has them fail" 0 0 '^1 .* a finding of clang-tidy$' "$(tidied --on-finding fail -- app.c --) $(cat out)"
 mv kept.toml toolkeeper.toml
 rm clang-tidy.refuse
 expect "clang-tidy: the command without a source is refused" 0 0 '^2  toolkeeper: clang-tidy takes its sources after .--.: none is given$' "$(tidied) $(cat out)"
@@ -3620,9 +3625,9 @@ for o in --stats --zero; do "$TK" sccache $o || echo "failed $o" >>sccache.calls
 expect "ccache, sccache: statistics, zeroing and clearing are each one call of the tool, without the manifest's args" 0 0 \
 	'^--show-stats --zero-stats --clear --show-stats --zero-stats [.]$' "$(cat ccache.calls sccache.calls | tr '\n' ' ')."
 out=$("$TK" sccache --clear 2>&1)
-expect "sccache: it has no way to empty its cache, so --clear is refused" 2 $? '^toolkeeper: --clear does not apply to .sccache.$' "$out"
+expect "sccache: it has no way to empty its cache, so --clear is refused" 2 $? '^toolkeeper: --clear does not apply to .sccache., but to .[a-z]' "$out"
 out=$("$TK" ccache --stats --zero 2>&1)
-expect "ccache: two things at once are refused" 2 $? '^toolkeeper: ccache does one thing at a time: give one option$' "$out"
+expect "ccache: two things at once are refused" 2 $? '^toolkeeper: ccache takes one of --stats, --zero and --clear$' "$out"
 touch ccache.refuse
 "$TK" ccache --stats
 expect "ccache: a ccache that fails is exit 1" 1 $?
@@ -3638,11 +3643,11 @@ rm -f app
 out=$(make 2>&1)
 expect "ccache: and the Makefile compiles without it" 0 "$(code ./app)" '^cc -o app app.c$' "$out"
 out=$("$TK" command sccache 2>&1)
-expect "command: a tool the manifest does not name is refused" 2 $? '^toolkeeper: tool .sccache. is not in the manifest$' "$out"
+expect "command: a tool the manifest does not name is refused" 2 $? '^toolkeeper: the manifest has no .tool.sccache.$' "$out"
 out=$("$TK" command 2>&1)
-expect "command: so is a call without a tool" 2 $? '^toolkeeper: command needs the name of a tool$' "$out"
+expect "command: so is a call without a tool" 2 $? '^toolkeeper: command takes one tool: ' "$out"
 out=$("$TK" command ccache ccache 2>&1)
-expect "command: and one with two" 2 $? '^toolkeeper: command takes one tool$' "$out"
+expect "command: and one with two" 2 $? '^toolkeeper: command takes one tool: ' "$out"
 printf '[tool.own]\nrun = "true"\n[tool.clang-tidy]\nbin = "%s/ccache"\nconfig = "tidy.yaml"\n' "$PWD" >toolkeeper.toml
 out=$("$TK" command clang-tidy 2>&1)
 expect "command: a check that a build calls too is given the manifest's config" 0 $? "^$PWD/ccache;--config-file=$PWD/tidy.yaml$" "$(printf '%s' "$out" | tr '\n' ';')"

@@ -14,7 +14,8 @@ entry that begins with **Breaking:**.
 ### Added
 
 - `toolkeeper list --catalogue`, which prints the commands a project calls
-  for each catalogue tool and reads no manifest.
+  for each catalogue tool and for its compiler's flags, and reads no
+  manifest.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper flags sanitizers`, a command that prints the flags of a
   sanitizer build for a C or C++ compiler, or for rustc with `--rust`;
@@ -35,8 +36,9 @@ entry that begins with **Breaking:**.
   in the Dockerfile's stage `full`, which the compose service
   `toolkeeper-full` runs; the action's `service` input chooses it.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
-- `run --on-finding <policy>`, which makes the findings of one run fail it
-  or only be reported, whatever the manifest says.
+- `--on-finding <policy>` of `toolkeeper run` and `toolkeeper clang-tidy`,
+  which makes the findings of one run fail it or only be reported, whatever
+  the manifest says.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper sbom --output <file>`, which writes a CycloneDX bill of
   materials of the project with the manifest's Trivy.
@@ -173,6 +175,9 @@ entry that begins with **Breaking:**.
   `config` path for clang-tidy, ccache, doxygen, llvm-cov or upx would not
   each stay one word of a CMake list: a semicolon or line break, more of
   one square bracket than of the other, or a backslash at the end.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A refused command line says what to do instead: the commands an option
+  belongs to, or the calls for a tool that is no command.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The clang-tidy check reads C sources, `*.c`, as well.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))

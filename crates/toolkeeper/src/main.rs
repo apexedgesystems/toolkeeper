@@ -31,7 +31,8 @@ toolkeeper --version
 Commands:
   run            run the selected tools; exit 1 when a tool has findings it
                  fails on, 2 when a tool cannot run
-  list           show the selected tools: version, policy, source, tiers
+  list           show the selected tools: version, policy, source, tiers; with
+                 --catalogue, what to call for each tool toolkeeper knows
   files          print the files each selected tool is given, as tool<TAB>path
   doctor         check each selected tool is installed at the wanted version,
                  and with --build-dir that the compile database it needs is
@@ -54,8 +55,8 @@ Commands:
                  manifest
   flags coverage print the flags that have Clang record coverage, one to a
                  line; it reads no manifest
-  command        command <tool>: print the command line of a tool the build
-                 calls, one word a line, as for ccache ahead of a compiler
+  command <tool> print the command line of a tool the build starts itself, one
+                 word a line, as for ccache ahead of a compiler
   ccache         act on the cache of the manifest's ccache: --stats, --zero or
                  --clear; exit 1 when ccache fails
   sccache        the same for sccache, which has no --clear
@@ -74,8 +75,8 @@ Options:
   --tool <name>       run, list, files, doctor: select one tool; repeatable
   --fix               run: apply each tool's fix mode instead of checking
   --on-finding <policy>
-                      run: fail or report, for every tool of this run, in place
-                      of the manifest's on_finding
+                      run, clang-tidy: fail or report, for every tool of this
+                      run, in place of the manifest's on_finding
   --staged            run, files: give tools only the files staged for commit
   --hook <name>       run: the tier [hooks] gives this git hook, so not with --tier;
                       pre-commit implies --staged
@@ -89,8 +90,8 @@ Options:
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - or . (default: check-)
   --catalogue         list: print the commands a project calls for each tool of the
-                      catalogue, as tool<TAB>command; it reads no manifest, so
-                      it is given alone
+                      catalogue, and for its compiler's flags, as
+                      tool<TAB>command; it reads no manifest, so it is given alone
   --package <dir>     cmake: write the package find_package(Toolkeeper) reads into
                       <dir> and no fragment; it reads no manifest, so it is
                       given alone
@@ -130,7 +131,6 @@ Options:
   --cuda <dir>        clang-tidy: the sources are CUDA, and <dir> is the toolkit
   --cuda-arch <n>     clang-tidy: the GPU architecture --cuda compiles for, 89 or
                       sm_89 (default: Clang's)
-  --allow-findings    clang-tidy: what it reports is printed and is no error
   --floor <metric=percent>
                       coverage: the least that may be covered of lines,
                       functions, branches, regions or mcdc; repeatable
@@ -140,7 +140,7 @@ Options:
                       upx: arguments for UPX; doxygen: settings, each KEY=value;
                       coverage: the instrumented executables and libraries;
                       clang-tidy: its own command line, which is options, sources
-                      and after another -- the compiler's arguments
+                      and after another -- the compiler's arguments;
                       sbom: arguments for Trivy
 ";
 
@@ -180,15 +180,11 @@ struct Opts {
     build_dir: Option<PathBuf>,
     tier: Option<String>,
     tools: Vec<String>,
-    /// The options given that take no value: `--fix`, `--staged`,
-    /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
-    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--link`, `--rust`,
-    /// `--stats`, `--zero`, `--clear`, `--clean`, `--allow-findings`,
-    /// `--warnings-as-errors`.
+    /// The options given that take no value, as written.
     switches: Vec<String>,
     hook: Option<String>,
     on_finding: Option<OnFinding>,
-    /// What follows `--`, or the words of `flags`: its subject and names.
+    /// What follows `--`, or the words of `flags` and `command`.
     extra: Vec<String>,
     report: Option<PathBuf>,
     summary: Option<PathBuf>,
@@ -224,7 +220,8 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--on-finding" | "--report" | "--verbose" => &["run"],
+        "--fix" | "--hook" | "--report" | "--verbose" => &["run"],
+        "--on-finding" => &["run", "clang-tidy"],
         "--summary" => &["run", "coverage"],
         "--jobs" => &["run", "doxygen"],
         "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
@@ -242,8 +239,21 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--mcdc" | "--link" | "--rust" => &["flags"],
         "--stats" | "--zero" => &["ccache", "sccache"],
         "--clear" => &["ccache"],
-        "--cuda" | "--cuda-arch" | "--allow-findings" => &["clang-tidy"],
+        "--cuda" | "--cuda-arch" => &["clang-tidy"],
         _ => &[],
+    }
+}
+
+/// Why `command` is refused, and what to call in its place: few tools of the
+/// catalogue have a command of their own name.
+fn unknown_command(command: &str) -> String {
+    let calls = Project::catalogue().map(|p| api::calls(&p.tools, command));
+    match calls {
+        Ok(calls) if !calls.is_empty() => format!(
+            "unknown command `{command}`; for that tool call `{}`",
+            calls.join("` or `")
+        ),
+        _ => format!("unknown command `{command}`; `toolkeeper --help` lists them"),
     }
 }
 
@@ -258,41 +268,42 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         return Err(format!("the command comes first, ahead of `{}`", o.command));
     }
     if !COMMANDS.contains(&o.command.as_str()) {
-        return Err(format!("unknown command `{}`", o.command));
+        return Err(unknown_command(&o.command));
     }
     // Every option but those of `REPEATED` is given once. A second value
     // would replace the first without a word, and a run asked for two tiers
     // would check one.
     let mut given = Vec::new();
     while let Some(flag) = args.next() {
-        if o.command == "flags" && !flag.starts_with('-') {
+        if !flag.starts_with('-') {
+            if !["flags", "command"].contains(&o.command.as_str()) {
+                return Err(format!(
+                    "`{}` does not take the word `{flag}`; `toolkeeper --help` lists its options",
+                    o.command
+                ));
+            }
             o.extra.push(flag);
             continue;
         }
         let commands = commands_of(&flag);
         if !commands.is_empty() && !commands.contains(&o.command.as_str()) {
-            return Err(format!("{flag} does not apply to `{}`", o.command));
+            return Err(format!(
+                "{flag} does not apply to `{}`, but to `{}`",
+                o.command,
+                commands.join("`, `")
+            ));
         }
         if flag == "--" {
             o.extra = args.collect();
             break;
         }
-        // The one word that is no option: the tool `command` is asked for.
-        if o.command == "command" && !flag.starts_with('-') {
-            if !o.tools.is_empty() {
-                return Err("command takes one tool".to_owned());
-            }
-            o.tools.push(flag);
-            continue;
-        }
-        if !REPEATED.contains(&flag.as_str()) {
-            if given.contains(&flag) {
-                return Err(format!(
-                    "{flag} is given twice; only {} may be",
-                    REPEATED.join(", ")
-                ));
-            }
+        if !given.contains(&flag) {
             given.push(flag.clone());
+        } else if !REPEATED.contains(&flag.as_str()) {
+            return Err(format!(
+                "{flag} is given twice; only {} may be",
+                REPEATED.join(", ")
+            ));
         }
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
@@ -326,28 +337,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--group" => o.groups.push(value()?.into()),
             "--cuda" => o.cuda = Some(value()?.into()),
             "--cuda-arch" => o.cuda_arch = Some(value()?),
-            "--fix"
-            | "--staged"
-            | "--verbose"
-            | "--check"
-            | "--lock"
-            | "--image"
-            | "--allow-unpacked"
-            | "--catalogue"
-            | "--unpack"
-            | "--test"
-            | "--mcdc"
-            | "--link"
-            | "--rust"
-            | "--stats"
-            | "--zero"
-            | "--clear"
-            | "--clean"
-            | "--allow-findings"
-            | "--warnings-as-errors" => {
-                o.switches.push(flag);
+            // An option that belongs to a command and takes no value.
+            _ if !commands.is_empty() => o.switches.push(flag),
+            other => {
+                return Err(format!(
+                    "unknown option `{other}`; `toolkeeper --help` lists them, and a value is a word of its own"
+                ));
             }
-            other => return Err(format!("unknown option `{other}`")),
         }
     }
     together(&o, &given)?;
@@ -369,7 +365,7 @@ fn together(o: &Opts, given: &[String]) -> Result<(), String> {
     if o.package.is_some() && given.len() > 1 {
         return Err("--package reads no manifest and writes no fragment; give it alone".to_owned());
     }
-    if o.on("--catalogue") && (given.len() > 1 || !o.tools.is_empty()) {
+    if o.on("--catalogue") && given.len() > 1 {
         return Err("--catalogue reads no manifest; give it alone".to_owned());
     }
     if o.command == "flags" && given.iter().any(|g| g == "--manifest" || g == "--root") {
@@ -615,8 +611,14 @@ fn run_tools(
 ) -> Result<u8, String> {
     // A run of nothing would pass, and a gate that checks nothing must not
     // look like one that passed. Provided tools are never run.
+    if tools.is_empty() {
+        return Err("no tools are selected; `toolkeeper list` shows each tool's tiers".to_owned());
+    }
     if tools.iter().all(|t| t.check.is_none()) {
-        return Err("no tools are selected".to_owned());
+        return Err(
+            "no tool selected has a check; `toolkeeper list --catalogue` prints what a build calls"
+                .to_owned(),
+        );
     }
     if !o.extra.is_empty() && o.tools.len() != 1 {
         return Err("arguments after `--` need exactly one --tool".to_owned());
@@ -817,15 +819,17 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
             doxygen::doxygen(project, root, &ask)
         }
         "command" => {
-            let name = o.tools.first().ok_or("command needs the name of a tool")?;
+            let [name] = o.extra.as_slice() else {
+                return Err("command takes one tool: `toolkeeper command <tool>`".to_owned());
+            };
             build::command(project, root, name)
         }
         "ccache" | "sccache" => match o.switches.as_slice() {
             [action] => build::cache(project, root, &o.command, action),
-            _ => Err(format!(
-                "{} does one thing at a time: give one option",
-                o.command
-            )),
+            _ if o.command == "ccache" => {
+                Err("ccache takes one of --stats, --zero and --clear".to_owned())
+            }
+            _ => Err("sccache takes one of --stats and --zero".to_owned()),
         },
         "clang-tidy" => {
             let arch = o.cuda_arch.as_deref();
@@ -834,13 +838,14 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
                 (None, Some(_)) => return Err("--cuda-arch needs --cuda".to_owned()),
                 (None, None) => None,
             };
-            build::clang_tidy(project, root, cuda, o.on("--allow-findings"), &o.extra)
+            build::clang_tidy(project, root, cuda, o.on_finding, &o.extra)
         }
         "sbom" => {
             let output = o.output.as_deref().ok_or("sbom needs --output")?;
             build::sbom(project, root, output, &o.extra)
         }
-        _ => coverage(o, project, root),
+        "coverage" => coverage(o, project, root),
+        other => Err(unknown_command(other)),
     }
 }
 
@@ -957,12 +962,8 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             hook::install(&project, &manifest, &root, o.on("--image"))?,
             0,
         ),
-        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" | "clang-tidy"
-        | "sbom" => {
-            return build_command(&o, &project, &root);
-        }
         "remove-hooks" => (hook::remove(&root)?, 0),
-        other => return Err(format!("unknown command `{other}`")),
+        _ => return build_command(&o, &project, &root),
     };
     show(&text);
     Ok(code)

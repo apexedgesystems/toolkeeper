@@ -7,9 +7,13 @@ use crate::manifest::Tool;
 
 /* ----------------------------- Constants ----------------------------- */
 
-/// The commands beside `run` that call a tool: the tool, and the command
-/// with its options as the README writes them.
-const COMMANDS: [(&str, &str); 9] = [
+/// The name the flags a build asks for are listed under: they are the
+/// project's own compiler's, which is no tool of a manifest.
+const COMPILER: &str = "compiler";
+
+/// The commands beside `run` and `command` that serve a tool: the tool, and
+/// the command with its options as the README writes them.
+const COMMANDS: [(&str, &str); 11] = [
     (
         "upx",
         "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
@@ -31,41 +35,46 @@ const COMMANDS: [(&str, &str); 9] = [
     ("llvm-cov", "coverage --clean --profiles <dir>"),
     (
         "clang-tidy",
-        "clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--allow-findings] -- <source>... \
+        "clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--on-finding <policy>] -- <source>... \
          [-- <args>]",
     ),
     ("ccache", "ccache --stats | --zero | --clear"),
     ("trivy", "sbom --output <file> [-- <args>]"),
     ("sccache", "sccache --stats | --zero"),
+    (COMPILER, "flags sanitizers [<name>...] [--link] [--rust]"),
+    (COMPILER, "flags coverage [--mcdc] [--link]"),
 ];
 
 /* ----------------------------- API ----------------------------- */
 
-/// The commands a project calls for each of `tools`, one a line, as
-/// `tool<TAB>command`: a run of the tool to check and to fix, the commands
-/// of its own, and for a tool a build calls the command that prints its
-/// command line. A tool with none has `-` in their place.
+/// The commands a project calls for `name`, one of `tools` or the compiler:
+/// a run of the tool to check and to fix, the commands of its own, and for a
+/// tool a build calls the command that prints its command line. None for
+/// another name.
+pub fn calls(tools: &[Tool], name: &str) -> Vec<String> {
+    let tool = tools.iter().find(|t| t.name == name);
+    let mut calls = Vec::new();
+    if tool.is_some_and(|t| t.check.is_some()) {
+        calls.push(format!("toolkeeper run --tool {name}"));
+    }
+    if tool.is_some_and(|t| t.fix.is_some()) {
+        calls.push(format!("toolkeeper run --tool {name} --fix"));
+    }
+    let own = COMMANDS.iter().filter(|(of, _)| *of == name);
+    calls.extend(own.map(|(_, command)| format!("toolkeeper {command}")));
+    // What a build puts into a command of its own.
+    if tool.is_some_and(|t| t.build.is_some()) {
+        calls.push(format!("toolkeeper command {name}"));
+    }
+    calls
+}
+
+/// The `calls` of each of `tools`, and then of the compiler, one a line, as
+/// `tool<TAB>command`.
 pub fn commands(tools: &[Tool]) -> String {
     let mut out = String::new();
-    for tool in tools {
-        let name = &tool.name;
-        let mut calls = Vec::new();
-        if tool.check.is_some() {
-            calls.push(format!("toolkeeper run --tool {name}"));
-        }
-        if tool.fix.is_some() {
-            calls.push(format!("toolkeeper run --tool {name} --fix"));
-        }
-        let own = COMMANDS.iter().filter(|(of, _)| of == name);
-        calls.extend(own.map(|(_, command)| format!("toolkeeper {command}")));
-        // What a build puts into a command of its own.
-        if tool.build.is_some() {
-            calls.push(format!("toolkeeper command {name}"));
-        }
-        if calls.is_empty() {
-            calls.push("-".to_owned());
-        }
-        for call in calls {
+    for name in tools.iter().map(|t| t.name.as_str()).chain([COMPILER]) {
+        for call in calls(tools, name) {
             let _ = writeln!(out, "{name}\t{call}");
         }
     }
@@ -76,13 +85,9 @@ pub fn commands(tools: &[Tool]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMANDS, commands};
+    use super::{COMMANDS, COMPILER, calls};
     use crate::manifest::Project;
     use std::collections::BTreeSet;
-
-    /// The tools the executable has no command for: known gaps, one line
-    /// each. The line goes when the tool has its command.
-    const NO_COMMAND: [&str; 0] = [];
 
     /// The options of a tool or a compiler that the CMake module writes
     /// itself: known gaps, by file. A word goes when the function takes it
@@ -154,31 +159,25 @@ mod tests {
 
     /// @test The README's catalogue table names for each tool the commands
     /// the executable lists for it: `check` and `fix` for a run of the
-    /// tool, and each other by its first word. Each of those is a command
-    /// of the executable, and the README gives it with the same options.
+    /// tool, and each other by its first word. Every tool has one. Each of
+    /// those is a command of the executable, and the README gives it with the
+    /// same options.
     #[test]
     fn the_readme_names_the_commands_the_executable_lists() {
         let readme = include_str!("../../../README.md");
         let table = readme.split("\n### Catalogue\n").nth(1).unwrap();
-        let listing = commands(&Project::catalogue().unwrap().tools);
-        let mut none = Vec::new();
-        for tool in Project::catalogue().unwrap().tools {
-            let name = &tool.name;
-            let mut listed: Vec<String> = listing
-                .lines()
-                .filter_map(|l| l.strip_prefix(&format!("{name}\t")))
-                .filter(|call| *call != "-")
+        let tools = Project::catalogue().unwrap().tools;
+        for name in tools.iter().map(|t| t.name.as_str()).chain([COMPILER]) {
+            let mut listed: Vec<String> = calls(&tools, name)
+                .iter()
                 .map(|call| match call.strip_prefix("toolkeeper run --tool ") {
                     Some(run) if run.ends_with(" --fix") => "fix".to_owned(),
                     Some(_) => "check".to_owned(),
-                    // A command by its name, and `command` with its tool.
+                    // A command by its name, with the word it takes first.
                     None => {
-                        let words = if call.starts_with("toolkeeper command ") {
-                            3
-                        } else {
-                            2
-                        };
-                        call.split(' ').take(words).collect::<Vec<_>>().join(" ")
+                        let words: Vec<&str> = call.split(' ').collect();
+                        let named = ["command", "flags"].contains(&words[1]);
+                        words[..if named { 3 } else { 2 }].join(" ")
                     }
                 })
                 .collect();
@@ -193,15 +192,12 @@ mod tests {
                 .filter(|call| !call.ends_with("()"))
                 .collect();
             assert_eq!(named, listed, "{name}");
-            if listed.is_empty() {
-                none.push(name.clone());
-            }
+            assert!(!listed.is_empty(), "{name}");
         }
-        assert_eq!(none, NO_COMMAND);
         // A bar inside a cell of the table is written with a backslash.
         let cells = readme.replace("\\|", "|");
         for (tool, command) in COMMANDS {
-            assert!(listing.contains(&format!("{tool}\ttoolkeeper {command}\n")));
+            assert!(calls(&tools, tool).contains(&format!("toolkeeper {command}")));
             assert!(crate::COMMANDS.contains(&command.split(' ').next().unwrap()));
             assert!(
                 cells.contains(&format!("| `toolkeeper {command}`")),
