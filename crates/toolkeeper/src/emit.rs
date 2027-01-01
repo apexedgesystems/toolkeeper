@@ -1324,15 +1324,11 @@ mod tests {
         let told: serde_json::Value = serde_json::from_str(&declarations()).unwrap();
         let told = told["parse"]["additional_commands"].as_object().unwrap();
         let module: String = MODULE.iter().map(|(_, text)| *text).collect();
-        let (_, shared) = module
-            .split_once("\nmacro(_toolkeeper_beside_compile ")
-            .unwrap();
         let mut functions = 0;
         for part in module.split("\nfunction(toolkeeper_").skip(1) {
             let body = part.split("\nendfunction()").next().unwrap();
             let name = body.split([' ', ')']).next().unwrap();
-            let beside = body.contains("\n  _toolkeeper_beside_compile(");
-            let wanted = parsed(if beside { shared } else { body });
+            let wanted = parsed(body);
             let entry = &told[&format!("toolkeeper_{name}")];
             let flags = entry["flags"].as_array().unwrap().iter();
             let mut flags: Vec<_> = flags.map(|f| f.as_str().unwrap()).collect();

@@ -89,26 +89,25 @@ mod tests {
     use crate::manifest::Project;
     use std::collections::BTreeSet;
 
-    /// The options of a tool or a compiler that the CMake module writes
-    /// itself: known gaps, by file. A word goes when the function takes it
-    /// from the executable.
-    const IN_CMAKE: [(&str, &str); 5] = [
+    /// The options of a compiler that the CMake module writes itself, by
+    /// file: how the include directories, definitions, language standard and
+    /// sysroot CMake holds for a target stand on a command line. CMake
+    /// writes them for a compile of its own and has no form of them to hand
+    /// on, and a Makefile has them in its flags already. None is a tool's.
+    const IN_CMAKE: [(&str, &str); 4] = [
         ("ToolkeeperClangTidy.cmake", "--sysroot"),
         ("ToolkeeperClangTidy.cmake", "-D"),
         ("ToolkeeperClangTidy.cmake", "-I"),
-        ("ToolkeeperClangTidy.cmake", "-isystem"),
         ("ToolkeeperClangTidy.cmake", "-std"),
     ];
 
     /// The options in the module that are no tool's: cargo's, which builds
-    /// toolkeeper, the shell's and CMake's own.
-    const NOT_A_TOOLS: [(&str, &str); 6] = [
+    /// toolkeeper.
+    const NOT_A_TOOLS: [(&str, &str); 4] = [
         ("Toolkeeper.cmake", "--locked"),
         ("Toolkeeper.cmake", "--manifest-path"),
         ("Toolkeeper.cmake", "--release"),
         ("Toolkeeper.cmake", "--target-dir"),
-        ("ToolkeeperClangTidy.cmake", "-c"),
-        ("ToolkeeperDoxygen.cmake", "-E"),
     ];
 
     /// The options written in the CMake `text`, outside its comments: each
@@ -148,10 +147,12 @@ mod tests {
             .lines()
             .any(|l| l.split_whitespace().next() == Some(option));
         let of = crate::commands_of(option);
-        // A command the text runs itself, or through the module's helper
-        // that is named after it.
+        // A command the text runs itself, or through one of the module's
+        // helpers: the one that is given it, or the one named after it.
         let runs = |command: &&str| {
-            text.contains(&format!("}}\" {command} "))
+            ["}\" ", "_toolkeeper_call("]
+                .iter()
+                .any(|lead| text.contains(&format!("{lead}{command} ")))
                 || text.contains(&format!("_toolkeeper_{command}("))
         };
         listed && (of.is_empty() || of.iter().any(runs))

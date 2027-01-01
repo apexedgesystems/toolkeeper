@@ -334,6 +334,19 @@ fn count(said: &str) -> usize {
     said.lines().filter(|line| begins(line)).count()
 }
 
+/// Whether `product` is there and was made `from` what the file `record`
+/// holds. Where it is not the record is taken away: with none the next run
+/// generates again, whatever stops this one.
+fn up_to_date(product: &Path, record: &Path, from: &str) -> Result<bool, String> {
+    if product.is_file() && std::fs::read_to_string(record).is_ok_and(|old| old == from) {
+        return Ok(true);
+    }
+    if record.exists() {
+        std::fs::remove_file(record).map_err(at(record))?;
+    }
+    Ok(false)
+}
+
 /// Write a set's tag file, when what it is made from has changed.
 fn tags(call: &Call, set: &Set, config: &str, output: &Path) -> Result<bool, String> {
     let dir = output.join(&set.name);
@@ -342,11 +355,8 @@ fn tags(call: &Call, set: &Set, config: &str, output: &Path) -> Result<bool, Str
     let config = format!("{config}{TAGS_ONLY}GENERATE_TAGFILE = {}\n", quoted(&path)?);
     let record = dir.join("doxygen.tag.from");
     let from = recipe(call, &config, set, &[])?;
-    if path.is_file() && std::fs::read_to_string(&record).is_ok_and(|old| old == from) {
+    if up_to_date(&path, &record, &from)? {
         return Ok(true);
-    }
-    if record.exists() {
-        std::fs::remove_file(&record).map_err(at(&record))?;
     }
     let (ok, said) = run(call, &config, false)?;
     if !ok {
@@ -391,8 +401,9 @@ fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
 /// scopes that more than one set holds, such as the project's namespace or a
 /// class two programs each define. Doxygen takes a scope it finds in a tag
 /// file to be documented there alone: a set would have no page for its own,
-/// and the sets' links would lead to pages none of them has. A file that comes out the same is left as it was, so
-/// the sets that read it have nothing new.
+/// and the sets' links would lead to pages none of them has. A file that
+/// comes out the same is left as it was, so the sets that read it have
+/// nothing new.
 fn links(sets: &[Set], output: &Path) -> Result<(), String> {
     let mut texts = Vec::new();
     for set in sets {
@@ -436,19 +447,12 @@ fn pages(
     std::fs::create_dir_all(dir).map_err(at(dir))?;
     let (record, heard) = (dir.join("doxygen.from"), dir.join("doxygen.warnings"));
     let from = recipe(call, config, set, tags)?;
-    if !set.inputs.is_empty()
-        && std::fs::read_to_string(&record).is_ok_and(|old| old == from)
-        && let Ok(said) = std::fs::read_to_string(&heard)
-    {
+    if !set.inputs.is_empty() && up_to_date(&heard, &record, &from)? {
         return Ok(Made {
             ok: true,
             ran: false,
-            said,
+            said: std::fs::read_to_string(&heard).map_err(at(&heard))?,
         });
-    }
-    // With no record the next run generates again, whatever stops this one.
-    if record.exists() {
-        std::fs::remove_file(&record).map_err(at(&record))?;
     }
     let (ok, said) = run(call, config, set.name.as_os_str().is_empty())?;
     if ok {

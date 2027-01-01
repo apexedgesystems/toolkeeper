@@ -47,7 +47,7 @@ pub fn tool<'a>(
 /// absolute paths: one that began with `-` would be read as an option, and
 /// Doxygen is started in the project root.
 pub fn absolute(path: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
+    std::path::absolute(path).map_err(at(path))
 }
 
 /// Whether `command` ran and succeeded. With `quiet` what it writes to

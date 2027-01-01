@@ -8,12 +8,14 @@
 # ==============================================================================
 include_guard(GLOBAL)
 
-# toolkeeper_ccache([LANGUAGES <language>...] [REQUIRED])
+# toolkeeper_ccache([REQUIRED])
 #
-# Starts the compiler of each language through the manifest's ccache, for the
-# targets made after the call in its directory and below. The languages are C,
-# CXX, OBJC, OBJCXX and CUDA unless others are named. A launcher the build
-# names already, as -DCMAKE_CXX_COMPILER_LAUNCHER=<program> does, is kept.
+# Starts the compilers of C, CXX, OBJC, OBJCXX and CUDA through the
+# manifest's ccache, for the targets made after the call in its directory and
+# below. A launcher the build names already, as
+# -DCMAKE_CXX_COMPILER_LAUNCHER=<program> does, is kept.
 function(toolkeeper_ccache)
+  cmake_parse_arguments(PARSE_ARGV 0 _arg "REQUIRED" "" "")
+  _toolkeeper_arguments()
   _toolkeeper_beside_compile(ccache COMPILER_LAUNCHER "C;CXX;OBJC;OBJCXX;CUDA" "the compiler is not cached")
 endfunction()

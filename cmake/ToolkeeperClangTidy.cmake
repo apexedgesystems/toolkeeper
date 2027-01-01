@@ -35,7 +35,12 @@ endmacro()
 # error fails the compile. In a project built inside another it does nothing.
 function(toolkeeper_clang_tidy)
   _toolkeeper_clang_tidy_own()
-  _toolkeeper_beside_compile(clang_tidy CLANG_TIDY "C;CXX;OBJC;OBJCXX" "no source is checked beside its compile")
+  cmake_parse_arguments(PARSE_ARGV 0 _arg "REQUIRED" "" "LANGUAGES")
+  _toolkeeper_arguments(LANGUAGES)
+  if(NOT DEFINED _arg_LANGUAGES)
+    set(_arg_LANGUAGES C CXX OBJC OBJCXX)
+  endif()
+  _toolkeeper_beside_compile(clang-tidy CLANG_TIDY "${_arg_LANGUAGES}" "no source is checked beside its compile")
 endfunction()
 
 # toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...]
@@ -52,26 +57,19 @@ endfunction()
 function(toolkeeper_clang_tidy_cuda _target)
   _toolkeeper_clang_tidy_own()
   cmake_parse_arguments(PARSE_ARGV 1 _arg "REPORT;REQUIRED" "" "FILES;ARGS")
-  _toolkeeper_arguments(
-    "toolkeeper_clang_tidy_cuda(${_target}) takes FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED]"
-    FILES)
+  _toolkeeper_arguments(FILES)
   if(NOT TARGET "${_target}")
     message(FATAL_ERROR "toolkeeper: toolkeeper_clang_tidy_cuda(${_target}) names no target")
   endif()
   if(NOT DEFINED _arg_FILES)
     message(FATAL_ERROR "toolkeeper: toolkeeper_clang_tidy_cuda(${_target}) takes the CUDA sources after FILES")
   endif()
-  _toolkeeper_tool(clang-tidy _tidy "${_arg_REQUIRED}" "no CUDA source is checked")
-  if("${_tidy}" STREQUAL "")
-    return()
-  endif()
+  _toolkeeper_call(clang-tidy clang-tidy "no CUDA source is checked")
   if("${CMAKE_CUDA_COMPILER_TOOLKIT_ROOT}" STREQUAL "")
     message(FATAL_ERROR "toolkeeper: toolkeeper_clang_tidy_cuda(${_target}) needs the CUDA toolkit, which the project's CUDA language finds: enable that language first")
   endif()
 
-  get_property(_toolkeeper GLOBAL PROPERTY TOOLKEEPER_COMMAND)
-  get_property(_options GLOBAL PROPERTY TOOLKEEPER_OPTIONS)
-  set(_command "${_toolkeeper}" clang-tidy ${_options} --cuda "${CMAKE_CUDA_COMPILER_TOOLKIT_ROOT}")
+  list(APPEND _command --cuda "${CMAKE_CUDA_COMPILER_TOOLKIT_ROOT}")
   get_target_property(_architectures "${_target}" CUDA_ARCHITECTURES)
   if("${_architectures}" MATCHES "([0-9]+)")
     list(APPEND _command --cuda-arch "${CMAKE_MATCH_1}")
@@ -81,10 +79,9 @@ function(toolkeeper_clang_tidy_cuda _target)
   endif()
 
   set(_std "$<IF:$<BOOL:$<TARGET_PROPERTY:${_target},CUDA_STANDARD>>,$<TARGET_PROPERTY:${_target},CUDA_STANDARD>,$<TARGET_PROPERTY:${_target},CXX_STANDARD>>")
-  set(_system "${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}")
-  list(TRANSFORM _system PREPEND "-isystem;")
+  set(_sysroot "")
   if(NOT "${CMAKE_SYSROOT}" STREQUAL "")
-    list(PREPEND _system "--sysroot=${CMAKE_SYSROOT}")
+    set(_sysroot "--sysroot=${CMAKE_SYSROOT}")
   endif()
   set(_includes "$<TARGET_PROPERTY:${_target},INCLUDE_DIRECTORIES>")
   set(_definitions "$<TARGET_PROPERTY:${_target},COMPILE_DEFINITIONS>")
@@ -93,7 +90,7 @@ function(toolkeeper_clang_tidy_cuda _target)
     add_custom_command(
       TARGET "${_target}" POST_BUILD
       COMMAND ${_command} -- ${_arg_ARGS} "${_file}" --
-              "$<$<BOOL:${_std}>:-std=c++${_std}>" ${_system}
+              "$<$<BOOL:${_std}>:-std=c++${_std}>" ${_sysroot}
               "$<$<BOOL:${_includes}>:-I$<JOIN:${_includes},;-I>>"
               "$<$<BOOL:${_definitions}>:-D$<JOIN:${_definitions},;-D>>"
       COMMENT "toolkeeper: clang-tidy ${_file}"

@@ -77,32 +77,27 @@ endfunction()
 # are the ones that wrote the profiles, and leaves out one that is not there.
 function(toolkeeper_coverage_report _name)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "REQUIRED" "PROFILES;OUTPUT;IGNORE" "OBJECTS;GROUPS")
-  _toolkeeper_arguments(
-    "toolkeeper_coverage_report(${_name}) takes OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [REQUIRED]"
-    PROFILES OUTPUT IGNORE OBJECTS GROUPS)
+  _toolkeeper_arguments(PROFILES OUTPUT IGNORE OBJECTS GROUPS)
   if(NOT DEFINED _arg_OBJECTS)
     message(FATAL_ERROR "toolkeeper: toolkeeper_coverage_report(${_name}) takes the instrumented targets after OBJECTS")
   endif()
-  _toolkeeper_tool(llvm-cov _cov "${_arg_REQUIRED}" "no coverage report target is made")
-  if("${_cov}" STREQUAL "")
-    return()
-  endif()
+  _toolkeeper_call(coverage llvm-cov "no coverage report target is made")
   if(NOT DEFINED _arg_PROFILES)
     set(_arg_PROFILES "${CMAKE_BINARY_DIR}")
   endif()
   if(NOT DEFINED _arg_OUTPUT)
     set(_arg_OUTPUT "${_name}")
   endif()
-  set(_more "")
+  list(APPEND _command --profiles "${_arg_PROFILES}" --output "${_arg_OUTPUT}")
   if(DEFINED _arg_IGNORE)
-    list(APPEND _more --ignore "${_arg_IGNORE}")
+    list(APPEND _command --ignore "${_arg_IGNORE}")
   endif()
   foreach(_group IN LISTS _arg_GROUPS)
     if(TARGET "${_group}")
       get_target_property(_group "${_group}" SOURCE_DIR)
     endif()
     cmake_path(ABSOLUTE_PATH _group BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    list(APPEND _more --group "${_group}")
+    list(APPEND _command --group "${_group}")
   endforeach()
   # A target's file by its directory and name: the whole path in one
   # expression would have the report build the target first. An interface
@@ -119,13 +114,8 @@ function(toolkeeper_coverage_report _name)
       list(APPEND _objects "${_object}")
     endif()
   endforeach()
-  get_property(_toolkeeper GLOBAL PROPERTY TOOLKEEPER_COMMAND)
-  get_property(_options GLOBAL PROPERTY TOOLKEEPER_OPTIONS)
   add_custom_target(
-    "${_name}"
-    COMMAND "${_toolkeeper}" coverage ${_options} --profiles "${_arg_PROFILES}" --output "${_arg_OUTPUT}"
-            ${_more} -- ${_objects}
-    COMMENT "toolkeeper: coverage report ${_name}"
-    VERBATIM)
+    "${_name}" COMMAND ${_command} -- ${_objects}
+    COMMENT "toolkeeper: coverage report ${_name}" VERBATIM)
   set_property(TARGET "${_name}" APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${_arg_OUTPUT}")
 endfunction()

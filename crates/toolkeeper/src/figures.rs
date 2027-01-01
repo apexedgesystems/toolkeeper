@@ -5,6 +5,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::build::{absolute, at};
+
 /* ----------------------------- Constants ----------------------------- */
 
 /// What is counted, under the names a floor gives it, which are those of
@@ -81,7 +83,7 @@ fn floor(text: &str) -> Result<(usize, f64), String> {
 impl Figures {
     /// The figures the file at `path` holds.
     pub fn read(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(at(path))?;
         let figures = if text.trim_start().starts_with('{') {
             Self::of_json(&text)
         } else {
@@ -199,10 +201,10 @@ impl Figures {
     /// innermost directory that holds it, and one in none of them in a last
     /// row, so that the rows add up to the whole.
     pub fn by_directory(&self, dirs: &[PathBuf], root: &Path) -> Result<String, String> {
-        let absolute = |path: &PathBuf| {
-            std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
-        };
-        let mut dirs = dirs.iter().map(absolute).collect::<Result<Vec<_>, _>>()?;
+        let mut dirs = dirs
+            .iter()
+            .map(|dir| absolute(dir))
+            .collect::<Result<Vec<_>, _>>()?;
         dirs.sort();
         dirs.dedup();
         let mut rows = vec![Counts::default(); dirs.len() + 1];

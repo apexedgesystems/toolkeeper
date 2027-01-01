@@ -20,9 +20,7 @@ include_guard(GLOBAL)
 # stays as it was, and OUTPUT becomes a copy of it.
 function(toolkeeper_upx _target)
   cmake_parse_arguments(PARSE_ARGV 1 _arg "ALLOW_UNPACKED;REQUIRED" "OUTPUT" "ARGS;CONFIGURATIONS")
-  _toolkeeper_arguments(
-    "toolkeeper_upx(${_target}) takes [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED]"
-    OUTPUT CONFIGURATIONS)
+  _toolkeeper_arguments(OUTPUT CONFIGURATIONS)
   if(NOT TARGET "${_target}")
     message(FATAL_ERROR "toolkeeper: toolkeeper_upx(${_target}) names no target")
   endif()
@@ -31,14 +29,8 @@ function(toolkeeper_upx _target)
   if(_imported OR NOT _type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
     message(FATAL_ERROR "toolkeeper: ${_target} is not an executable or a shared or module library this project builds, so UPX does not pack it")
   endif()
-  _toolkeeper_tool(upx _upx "${_arg_REQUIRED}" "no target is packed")
-  if("${_upx}" STREQUAL "")
-    return()
-  endif()
-
-  get_property(_toolkeeper GLOBAL PROPERTY TOOLKEEPER_COMMAND)
-  get_property(_options GLOBAL PROPERTY TOOLKEEPER_OPTIONS)
-  set(_command "${_toolkeeper}" upx ${_options} --input "$<TARGET_FILE:${_target}>")
+  _toolkeeper_call(upx upx "no target is packed")
+  list(APPEND _command --input "$<TARGET_FILE:${_target}>")
   set(_byproducts "")
   if(DEFINED _arg_OUTPUT)
     # A path with a generator expression is known when the build files are

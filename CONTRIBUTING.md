@@ -245,8 +245,8 @@ Describe the final change, not the path to it.
 - The executable is the API and the CMake module a binding of it: what a
   project does with a tool is a command of toolkeeper's, and a CMake
   function writes no option of the tool's. The tests in
-  [api.rs](crates/toolkeeper/src/api.rs) hold both, and list the gaps that
-  are left.
+  [api.rs](crates/toolkeeper/src/api.rs) hold both, and list the compiler
+  options a function still writes.
 - New behavior comes with tests; a fix comes with the test that fails
   without it.
 - [README.md](README.md) is the one document of the tool. Update it in the

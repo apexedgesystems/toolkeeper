@@ -860,6 +860,64 @@ The executable is then built by cargo into the project's build directory
 at configure time, unless `TOOLKEEPER_EXECUTABLE` names one.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
+A whole project, [examples/cmake_demo](examples/cmake_demo), with each tool
+its build has a use for:
+
+```toml
+# toolkeeper.toml
+[tool.ccache]
+
+[tool.clang-tidy]
+config = ".clang-tidy"
+
+[tool.doxygen]
+config = "docs/Doxyfile"
+
+[tool.llvm-cov]
+
+[tool.upx]
+```
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(cmake_demo LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # check-clang-tidy reads it
+
+find_package(Toolkeeper REQUIRED)
+toolkeeper_init()
+
+# For the targets below.
+toolkeeper_ccache()
+toolkeeper_clang_tidy()
+toolkeeper_sanitizers() # with -DTOOLKEEPER_SANITIZER=address,undefined
+
+add_library(greet src/greet.cpp)
+target_include_directories(greet PUBLIC include)
+add_executable(hello src/hello.cpp)
+target_link_libraries(hello PRIVATE greet)
+add_executable(greet_test test/greet_test.cpp)
+target_link_libraries(greet_test PRIVATE greet)
+enable_testing()
+add_test(NAME greet COMMAND greet_test)
+
+toolkeeper_doxygen(docs INPUT include)
+toolkeeper_upx(hello CONFIGURATIONS Release ALLOW_UNPACKED)
+
+option(COVERAGE "Build for the coverage report, with Clang" OFF)
+if(COVERAGE)
+  toolkeeper_coverage(greet greet_test)
+  toolkeeper_coverage_report(coverage OBJECTS greet_test)
+endif()
+```
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build   # cached, checked, packed
+cmake --build build --target docs                                      # build/docs/html
+cmake -S . -B asan -DTOOLKEEPER_SANITIZER=address,undefined            # then build and test there
+cmake -S . -B cov -DCMAKE_CXX_COMPILER=clang++ -DCOVERAGE=ON
+cmake --build cov && ctest --test-dir cov && cmake --build cov --target coverage   # cov/coverage/html
+```
+
 Either way the project has the functions below, and keeps no wrapper of
 its own around a tool. The module is `Toolkeeper.cmake` and, beside it, one
 file for each tool a build calls (`ToolkeeperUpx.cmake`,
@@ -872,7 +930,7 @@ function's reference.
 | Function                                                                                                                                                 | Result                                                       |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                     | The check targets, and where the manifest's tools are.       |
-| `toolkeeper_ccache([LANGUAGES <language>...] [REQUIRED])`                                                                                                | The compiler is started through ccache.                      |
+| `toolkeeper_ccache([REQUIRED])`                                                                                                                          | The compiler is started through ccache.                      |
 | `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                            | clang-tidy runs beside each compile.                         |
 | `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                          | clang-tidy runs on a target's CUDA sources.                  |
 | `toolkeeper_sanitizers([<name>...])`                                                                                                                     | The targets are built with the compiler's sanitizers.        |
@@ -894,7 +952,7 @@ What holds for each of them:
 4.2.2, wanted 5`. The build goes on without it. With `REQUIRED` the
   configure step stops there instead.
 - A word no keyword takes, and a keyword with no value or an empty one, is
-  refused when configuring.
+  refused when configuring, with the function's usage.
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()`,
   `toolkeeper_sanitizers()` and `toolkeeper_coverage()` without a target
   act on the targets made after the call, in its directory and below, so
@@ -919,11 +977,10 @@ call those wherever they are called from. The [clang-tidy](#clang-tidy)
 ones alone do nothing there.
 
 `toolkeeper_init()` includes the fragment `toolkeeper cmake` prints, which
-a project may also include itself, as
-[examples/cmake_demo](examples/cmake_demo) does. `toolkeeper cmake` refuses
-a manifest, root or executable path that holds `"`, `\`, `$`, `;`, `[`,
-`]` or a line break, which the fragment cannot carry. A path with spaces
-is carried.
+a project that wants the targets alone may write to a file and include
+itself. `toolkeeper cmake` refuses a manifest, root or executable path that
+holds `"`, `\`, `$`, `;`, `[`, `]` or a line break, which the fragment
+cannot carry. A path with spaces is carried.
 
 #### Compiler cache
 
@@ -931,9 +988,9 @@ is carried.
 toolkeeper_ccache()                  # then the targets
 ```
 
-- The compilers of C, CXX, OBJC, OBJCXX and CUDA, or of the `LANGUAGES`
-  named, are started through the manifest's ccache: the function sets
-  `CMAKE_<LANG>_COMPILER_LAUNCHER` in the calling directory.
+- The compilers of C, CXX, OBJC, OBJCXX and CUDA are started through the
+  manifest's ccache: the function sets `CMAKE_<LANG>_COMPILER_LAUNCHER` in
+  the calling directory, and `unset()` after the call leaves a language out.
 - Those are ordinary variables and not cache entries, so a configure step
   that does not make the call leaves no launcher behind: an option of the
   project's own around the call switches the cache off in a build
@@ -976,8 +1033,8 @@ holds the CUDA compiler's command, which Clang cannot read.
 
 - The command is given the target's CUDA standard or else its C++ one, its
   include directories and definitions, the first numbered entry of its
-  `CUDA_ARCHITECTURES`, the toolkit CMake's CUDA language found with its
-  include directories as system ones, and the sysroot when there is one.
+  `CUDA_ARCHITECTURES`, the toolkit CMake's CUDA language found, and the
+  sysroot when there is one.
 - `ARGS` follow the manifest's `config` and `args`, as in
   `ARGS "--header-filter=^${CMAKE_SOURCE_DIR}/src/"`.
 - With `REPORT` what clang-tidy finds is printed and the build goes on;
@@ -1151,16 +1208,17 @@ toolkeeper clang-tidy -- src/app.c -- -std=c11 -Iinclude
 toolkeeper sbom --output build/sbom.cdx.json -- --skip-dirs build
 ```
 
-Each but `flags` reads the manifest as any command does, calls the tool
-the manifest names at the version it wants, with the manifest's `args`,
-and does what its function is described as doing above. `sbom` has no function: it
-writes what the lock files under the project root name to one file, whose
-directory it makes, checks nothing and needs no network. The `args` of
-`[tool.trivy]` are the check's and not read for it. Each command exits 0
-when the work is done, 1 when the tool ran and failed or a coverage figure
-is under its floor, and 2 when it could
-not be run: the manifest does not name it, it is not installed or is at
-another version, or the command line is wrong.
+Each but `flags` calls the manifest's tool, at the version and with the
+`args` the manifest gives, and does what the section on its function says.
+It exits 0 when the work is done, 1 when the tool ran and failed or a
+coverage figure is under its floor, and 2 when it could not be run: the
+manifest does not name the tool, it is not installed or is at another
+version, or the command line is wrong.
+
+`sbom` has no function. It writes what the lock files under the project
+root name to one file, whose directory it makes, checks nothing and needs
+no network. The `args` of `[tool.trivy]` are the check's and not read for
+it.
 
 `toolkeeper upx` takes one file a call, so a directory of them is the
 shell's to walk. xargs goes on past a file that fails, and then exits with
@@ -1892,8 +1950,8 @@ jobs:
           tier: pr
 ```
 
-Complete projects: [examples/cmake_demo](examples/cmake_demo) takes its
-targets from the CMake fragment and has a sanitizer build in a tier;
+Complete projects: [examples/cmake_demo](examples/cmake_demo) is the
+[CMake](#cmake) section's, with its checks and a sanitizer build in tiers;
 [examples/image_demo](examples/image_demo) takes its tools from an image,
 after `toolkeeper image` there; and
 [examples/build_demo](examples/build_demo) is built in an image that

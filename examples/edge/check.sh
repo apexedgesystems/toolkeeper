@@ -2445,7 +2445,7 @@ for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX' 'MANIFES
 	sed -i "s/^toolkeeper_init(.*/toolkeeper_init($call)/" CMakeLists.txt
 	out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
 	expect "init: \`$call\` is refused when configuring" 1 $? \
-		"toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+		"toolkeeper: toolkeeper_init(${call%\"\"}): .*[.] Usage: toolkeeper_init(\[MANIFEST <file>] \[PREFIX <text>])" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
 done
 # A project built inside another, as a dependency is: its call makes no
 # targets and reads no manifest, so the build's are the top-level project's.
@@ -2457,6 +2457,29 @@ out=$(cmake -S . -B inside -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
 expect "init: called by a project inside another it does nothing, and says so" 0 $? "^-- toolkeeper: no targets for dep, which is not the top-level project$" "$out"
 out=$(cmake --build inside --target check-echo 2>&1)
 expect "and the build's targets are the top-level project's, from its manifest" 0 $? "^args:0$" "$out"
+
+# --- the README's CMake project ------------------------------------------------------------
+# It is the example's own text, and every tool its build calls is called:
+# stand-ins on a path ahead of the others record their names. The one for
+# ccache runs the compiler it is given.
+fresh
+cp -r "$EXAMPLES/cmake_demo" demo
+mkdir bin
+for tool in clang-tidy-21 doxygen llvm-profdata-21 llvm-cov-21 upx; do
+	stand_in "bin/$tool" 21.1.0 "echo $tool >>\"$PWD/calls\""
+done
+stand_in bin/ccache 4.9.1 "echo ccache >>\"$PWD/calls\"; exec \"\$@\""
+awk '/^cmake_minimum_required/ { on = 1 } on' demo/CMakeLists.txt >example
+awk '/^A whole project/ { near = 1 } near && /^```$/ && on { exit } on; near && /^```cmake$/ { on = 1 }' "$README" >shown
+expect "README: the CMake section shows the example project as it is" 0 "$(code cmp example shown)"
+"$TK" cmake --package package >/dev/null
+cat >build.sh <<'S'
+cmake -S demo -B build -DCMAKE_BUILD_TYPE=Release -DToolkeeper_DIR="$PWD/package" &&
+	cmake --build build && cmake --build build --target docs && ctest --test-dir build
+S
+out=$(PATH="$PWD/bin:$PATH" sh -e build.sh 2>&1)
+expect "README: it builds and its test passes, and its build calls the cache, clang-tidy, UPX and Doxygen" 0 $? \
+	'^ccache clang-tidy-21 doxygen upx $' "$(sort -u calls | tr '\n' ' ')"
 
 # --- the CMake package find_package(Toolkeeper) reads ----------------------------------
 # The package is written by the executable it then names: here a copy of
@@ -2728,9 +2751,9 @@ upx_refused() { # <label> <reason pattern> <the call under test>
 upx_refused "a static library is refused" "toolkeeper: lib is not an executable or a shared or module library this project builds" 'toolkeeper_upx(lib)'
 upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable or a shared or module library this project builds" 'toolkeeper_upx(ext)'
 upx_refused "a name that is no target is refused" "toolkeeper: toolkeeper_upx(nosuch) names no target" 'toolkeeper_upx(nosuch)'
-upx_refused "a word that is neither the target nor after a keyword is refused" "toolkeeper_upx(app) takes .*: --best" 'toolkeeper_upx(app --best)'
-upx_refused "OUTPUT without a file is refused, not taken as packing in place" "toolkeeper_upx(app) takes .*: OUTPUT has no value" 'toolkeeper_upx(app OUTPUT ARGS --best)'
-upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "toolkeeper_upx(app) takes .*: OUTPUT has no value" 'toolkeeper_upx(app OUTPUT "")'
+upx_refused "a word that is neither the target nor after a keyword is refused" "toolkeeper_upx(app --best): no keyword takes --best[.] Usage: toolkeeper_upx(<target> \[OUTPUT <file>] .* \[REQUIRED])" 'toolkeeper_upx(app --best)'
+upx_refused "OUTPUT without a file is refused, not taken as packing in place" "toolkeeper_upx(app OUTPUT ARGS --best): OUTPUT has no value" 'toolkeeper_upx(app OUTPUT ARGS --best)'
+upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "toolkeeper_upx(app OUTPUT ): OUTPUT has no value" 'toolkeeper_upx(app OUTPUT "")'
 out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
 expect "upx: and the refusal is the function's alone: CMake has no warning of its own for the project's developer" 1 $? '^0$' "$(printf '%s\n' "$out" | grep -c 'CMake Warning')"
 # A UPX the build cannot call: the calls do nothing, and the configure step
@@ -3064,8 +3087,8 @@ out=$(doxygen_build docs)
 expect "doxygen: under a fragment written with --root, the manifest's Doxyfile is the one under that root" 0 $? \
 	"^started in $P with -q - @INCLUDE = \"$P/docs/Doxyfile\" " "$(tr '\n' ' ' <doxygen.calls)"
 rm -r cfg rooted.cmake
-doxygen_refused "OUTPUT without a directory is refused" 'toolkeeper_doxygen(docs) takes .*: OUTPUT has no value' 'toolkeeper_doxygen(docs OUTPUT)'
-doxygen_refused "a word no keyword takes is refused" 'toolkeeper_doxygen(docs) takes .*: src' 'toolkeeper_doxygen(docs src)'
+doxygen_refused "OUTPUT without a directory is refused" 'toolkeeper_doxygen(docs OUTPUT): OUTPUT has no value' 'toolkeeper_doxygen(docs OUTPUT)'
+doxygen_refused "a word no keyword takes is refused" 'toolkeeper_doxygen(docs src): no keyword takes src' 'toolkeeper_doxygen(docs src)'
 mkdir old
 stand_in old/doxygen "1.9.8" "exit 0"
 printf '[tool.doxygen]\nbin = "%s/old/doxygen"\nversion = "1.14"\n' "$P" >toolkeeper.toml
@@ -3368,7 +3391,7 @@ expect "coverage: an interface or object library among OBJECTS has no file and i
 expect "coverage: GROUPS gives the figures of a target's source directory, and of a directory, a row each" 0 0 \
 	'^| `.` | - | - | - | - | - | | `/src` | 57.50% | 100.00% | - | 60.00% | - | $' "$(printf '%s\n' "$out" | grep '^| `' | tr '\n' ' ')"
 coverage_refused "a report of no objects is refused" 'toolkeeper: toolkeeper_coverage_report(report) takes the instrumented targets after OBJECTS' Clang 'toolkeeper_coverage_report(report)'
-coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report) takes .*: OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
+coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report OBJECTS): OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
 printf '[tool.quick]\nrun = "true"\n' >toolkeeper.toml
 coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app)
 if(TARGET report)
@@ -3456,24 +3479,13 @@ expect "ccache: a launcher the build names already is kept, and the configure st
 	"^-- toolkeeper: CMAKE_C_COMPILER_LAUNCHER is $P/own, which is kept ccache=0 own=1 clang-tidy=0$" \
 	"$(printf '%s\n' "$out" | grep -e 'which is kept$' -e '^ccache=' | tr '\n' ' ' | sed 's/ $//')"
 rm -rf build own.calls
-beside_project 'toolkeeper_ccache(LANGUAGES CXX)'
-out=$(beside_build)
-expect "ccache: LANGUAGES names the compilers it starts, and no other is" 0 $? "^-- toolkeeper: ccache for CXX: $P/ccache ccache=0 own=0 clang-tidy=0$" \
-	"$(printf '%s\n' "$out" | grep -e '^-- toolkeeper: ccache ' -e '^ccache=' | tr '\n' ' ' | sed 's/ $//')"
-rm -rf build
-beside_project 'toolkeeper_ccache(LANGUAGES C)'
-out=$(beside_build -DCMAKE_C_COMPILER_LAUNCHER="$P/own")
-expect "ccache: where each language named has a launcher already, none is said to be given ccache" 0 $? '^0$' \
-	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: ccache for')"
-rm -rf build own.calls
 beside_project 'toolkeeper_ccache()
 toolkeeper_ccache()'
 out=$(beside_build)
 expect "ccache: called again where it is in effect, it has no launcher to keep and says nothing more" 0 $? '^1 0$' \
 	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: ccache for') $(printf '%s\n' "$out" | grep -c 'which is kept$')"
 rm -rf build ccache.calls
-beside_refused "ccache: LANGUAGES without a language is refused" 'toolkeeper_ccache() takes .LANGUAGES <language>...] .REQUIRED]: LANGUAGES has no value' 'toolkeeper_ccache(LANGUAGES)'
-beside_refused "ccache: a word no keyword takes is refused" 'toolkeeper_ccache() takes .*: fast' 'toolkeeper_ccache(fast)'
+beside_refused "ccache: a word no keyword takes is refused" 'toolkeeper_ccache(fast): no keyword takes fast. Usage: toolkeeper_ccache(.REQUIRED])' 'toolkeeper_ccache(fast)'
 rm -rf build
 beside_project 'toolkeeper_clang_tidy()'
 out=$(beside_build)
@@ -3498,6 +3510,12 @@ rm -rf build ccache.calls own-tidy.calls
 beside_project 'toolkeeper_clang_tidy(LANGUAGES CXX)'
 out=$(beside_build)
 expect "clang-tidy: LANGUAGES names the languages it checks" 0 $? '^ccache=0 own=0 clang-tidy=0$' "$out"
+beside_refused "clang-tidy: LANGUAGES without a language is refused" 'toolkeeper_clang_tidy(LANGUAGES): LANGUAGES has no value' 'toolkeeper_clang_tidy(LANGUAGES)'
+beside_project 'toolkeeper_clang_tidy(LANGUAGES C)'
+out=$(beside_build -DCMAKE_C_CLANG_TIDY="$P/own-tidy")
+expect "clang-tidy: where each language named has one already, none is said to be given the manifest's" 0 $? '^0$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: clang-tidy for')"
+rm -rf build own-tidy.calls
 # The CUDA sources of a target. The toolkit is where the project's CUDA
 # language found it, which the cases say themselves: no CUDA compiler is
 # needed to read what clang-tidy is given. The stand-in also records what
@@ -3513,8 +3531,7 @@ exit $rc
 S
 mkdir tmp
 export TMPDIR="$P/tmp"
-toolkit="set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT \"$P/cuda\")
-set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES \"$P/cuda/include\" \"$P/cuda/more\")"
+toolkit="set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT \"$P/cuda\")"
 after="-idirafter $P/cuda/include/cccl -idirafter $P/tmp/toolkeeper-[0-9]*-0"
 rm -rf build
 beside_project "$toolkit" 'target_include_directories(app PRIVATE inc)
@@ -3523,7 +3540,7 @@ set_target_properties(app PROPERTIES CUDA_STANDARD 17 CXX_STANDARD 20 CUDA_ARCHI
 toolkeeper_clang_tidy_cuda(app FILES k.cu ARGS --header-filter=.*)'
 out=$(beside_build)
 expect "clang-tidy: a CUDA source is checked when its target is linked, with Clang's own command for it, written from the target and the toolkit" 0 $? \
-	"^--config-file=$P/tidy.yaml --quiet --quiet --header-filter=.\* $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda --cuda-gpu-arch=sm_89 $after -std=c++17 -isystem $P/cuda/include -isystem $P/cuda/more -I$P/inc -DONE=1 -DTWO$" \
+	"^--config-file=$P/tidy.yaml --quiet --quiet --header-filter=.\* $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda --cuda-gpu-arch=sm_89 $after -std=c++17 -I$P/inc -DONE=1 -DTWO$" \
 	"$(cat clang-tidy.calls)"
 expect "clang-tidy: a header Clang's CUDA headers include and newer toolkits lack is there, searched last, and gone afterwards" 0 0 \
 	'^texture_fetch_functions.h 0$' "$(cat clang-tidy.last) $(find tmp -mindepth 1 | wc -l)"
@@ -3534,7 +3551,7 @@ beside_project "$toolkit" 'set_target_properties(app PROPERTIES CXX_STANDARD 20)
 toolkeeper_clang_tidy_cuda(app FILES k.cu)'
 out=$(beside_build)
 expect "clang-tidy: the C++ standard serves where no CUDA one is set; a target without include directories, definitions or architectures adds none" 0 $? \
-	"^--config-file=$P/tidy.yaml --quiet --quiet $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda $after -std=c++20 -isystem $P/cuda/include -isystem $P/cuda/more$" "$(cat clang-tidy.calls)"
+	"^--config-file=$P/tidy.yaml --quiet --quiet $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda $after -std=c++20$" "$(cat clang-tidy.calls)"
 touch clang-tidy.refuse
 printf 'int main(void) { return 1; }\n' >app.c
 out=$(beside_build)
@@ -3554,7 +3571,7 @@ printf 'set(CMAKE_SYSROOT /)\n' >cross.cmake
 rm -rf build clang-tidy.calls
 beside_project "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
 out=$(beside_build -DCMAKE_TOOLCHAIN_FILE="$P/cross.cmake")
-expect "clang-tidy: under a toolchain file that names a sysroot, Clang is given it" 0 $? " --cuda-path=$P/cuda $after --sysroot=/ -isystem $P/cuda/include -isystem $P/cuda/more\$" "$(cat clang-tidy.calls)"
+expect "clang-tidy: under a toolchain file that names a sysroot, Clang is given it" 0 $? " --cuda-path=$P/cuda $after --sysroot=/\$" "$(cat clang-tidy.calls)"
 rm cross.cmake
 # The command the function runs, as a build without CMake calls it: its
 # exit code, then what clang-tidy was given.

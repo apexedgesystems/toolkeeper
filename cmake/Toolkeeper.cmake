@@ -1,7 +1,7 @@
 # ==============================================================================
 # Module: Toolkeeper
 #
-# toolkeeper_init() gives a CMake project the targets its toolkeeper.toml
+# Here toolkeeper_init() gives a CMake project the targets its toolkeeper.toml
 # names. What a build does with the manifest's tools is one file for each,
 # beside this one, and this file includes them all:
 #
@@ -105,14 +105,7 @@ function(toolkeeper_init)
     return()
   endif()
   cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
-  foreach(_key MANIFEST PREFIX)
-    if("${_key}" IN_LIST ARGV AND "${_arg_${_key}}" STREQUAL "")
-      message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_key} has none")
-    endif()
-  endforeach()
-  if(DEFINED _arg_UNPARSED_ARGUMENTS)
-    message(FATAL_ERROR "toolkeeper: toolkeeper_init() takes one file after MANIFEST and one text after PREFIX: ${_arg_UNPARSED_ARGUMENTS}")
-  endif()
+  _toolkeeper_arguments(MANIFEST PREFIX)
   if("${_arg_MANIFEST}" STREQUAL "")
     set(_arg_MANIFEST "${CMAKE_SOURCE_DIR}/toolkeeper.toml")
   endif()
@@ -186,43 +179,62 @@ function(_toolkeeper_flags _out)
   set(${_out} "${_flags}" PARENT_SCOPE)
 endfunction()
 
-# _toolkeeper_arguments(<usage> <keyword>...)
+# _toolkeeper_arguments([<keyword>...])
 #
-# After cmake_parse_arguments() with the prefix _arg: refuses a <keyword>
-# that was given no value, or an empty one, and any word no keyword takes.
-# <usage> is what the function takes, for the message.
-macro(_toolkeeper_arguments _usage)
-  foreach(_key ${ARGN})
+# In a function of this module, after cmake_parse_arguments() with the prefix
+# _arg: refuses a <keyword> that was given no value, or an empty one, and any
+# word no keyword takes. The message shows the call and the usage that heads
+# the function's comment.
+macro(_toolkeeper_arguments)
+  set(_wrong "")
+  if(DEFINED _arg_UNPARSED_ARGUMENTS)
+    set(_wrong "no keyword takes ${_arg_UNPARSED_ARGUMENTS}")
+  endif()
+  foreach(_key IN ITEMS ${ARGN})
     if("${_key}" IN_LIST ARGV AND "${_arg_${_key}}" STREQUAL "")
-      message(FATAL_ERROR "toolkeeper: ${_usage}: ${_key} has no value")
+      set(_wrong "${_key} has no value")
     endif()
   endforeach()
-  if(DEFINED _arg_UNPARSED_ARGUMENTS)
-    message(FATAL_ERROR "toolkeeper: ${_usage}: ${_arg_UNPARSED_ARGUMENTS}")
+  if(NOT "${_wrong}" STREQUAL "")
+    list(JOIN ARGV " " _call)
+    file(READ "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" _usage)
+    string(REGEX MATCH "\n# ${CMAKE_CURRENT_FUNCTION}\\([^)]*\\)" _usage "${_usage}")
+    string(REGEX REPLACE "\n# +" "" _usage "${_usage}")
+    message(FATAL_ERROR "toolkeeper: ${CMAKE_CURRENT_FUNCTION}(${_call}): ${_wrong}. Usage: ${_usage}")
   endif()
 endmacro()
 
-# _toolkeeper_beside_compile(<name> <variable> <languages> <consequence>)
+# _toolkeeper_call(<command> <tool> <consequence>)
 #
-# In a function of this module that was given [LANGUAGES <language>...]
-# [REQUIRED]: sets CMAKE_<LANG>_<variable> to the command of the manifest's
-# tool <name> in the caller's directory, for each of the languages, so the
-# targets made after the call there and below compile with it. A value the
-# build has already, from the command line or the project, is kept. The
-# variables are ordinary ones: a configure step that does not make the call
-# leaves none behind, and a call inside a function of the project's sets
-# them for that function alone.
-macro(_toolkeeper_beside_compile _name _variable _languages _consequence)
-  cmake_parse_arguments(PARSE_ARGV 0 _arg "REQUIRED" "" "LANGUAGES")
-  _toolkeeper_arguments("toolkeeper_${_name}() takes [LANGUAGES <language>...] [REQUIRED]" LANGUAGES)
-  if(NOT DEFINED _arg_LANGUAGES)
-    set(_arg_LANGUAGES ${_languages})
+# In a function of this module that takes [REQUIRED], after
+# _toolkeeper_arguments(): sets _command to the call of toolkeeper's
+# <command> for the manifest the build read, or returns from the function
+# where the build cannot call the manifest's <tool>.
+macro(_toolkeeper_call _subcommand _name _consequence)
+  _toolkeeper_tool("${_name}" _command "${_arg_REQUIRED}" "${_consequence}")
+  if("${_command}" STREQUAL "")
+    return()
   endif()
-  string(REPLACE "_" "-" _tool "${_name}")
+  get_property(_command GLOBAL PROPERTY TOOLKEEPER_COMMAND)
+  get_property(_options GLOBAL PROPERTY TOOLKEEPER_OPTIONS)
+  list(APPEND _command "${_subcommand}" ${_options})
+endmacro()
+
+# _toolkeeper_beside_compile(<tool> <variable> <languages> <consequence>)
+#
+# In a function of this module that takes [REQUIRED]: sets
+# CMAKE_<LANG>_<variable> to the command of the manifest's <tool> in the
+# caller's directory, for each of the languages, so the targets made after
+# the call there and below compile with it. A value the build has already,
+# from the command line or the project, is kept. The variables are ordinary
+# ones: a configure step that does not make the call leaves none behind, and
+# a call inside a function of the project's sets them for that function
+# alone.
+macro(_toolkeeper_beside_compile _tool _variable _languages _consequence)
   _toolkeeper_tool("${_tool}" _command "${_arg_REQUIRED}" "${_consequence}")
   if(NOT "${_command}" STREQUAL "")
     set(_given "")
-    foreach(_lang IN LISTS _arg_LANGUAGES)
+    foreach(_lang IN ITEMS ${_languages})
       if("${CMAKE_${_lang}_${_variable}}" STREQUAL "")
         set(CMAKE_${_lang}_${_variable} "${_command}" PARENT_SCOPE)
         string(APPEND _given " ${_lang}")
