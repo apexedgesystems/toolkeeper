@@ -72,8 +72,8 @@ tiers = ["build"]
 run   = ["bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge"]
 tiers = ["build"]
 
-# The same cases, with Ninja as the generator of the CMake projects among
-# them in place of the default.
+# The sections that build with CMake, with Ninja as the generator in place of
+# the default.
 [tool.edge-ninja]
 run   = ["env", "CMAKE_GENERATOR=Ninja", "bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge-ninja"]
 tiers = ["build"]

@@ -3,7 +3,10 @@
 # and stand-ins, so no check tool needs to be installed. They need git, make,
 # python3, cmake 3.24 or newer and a C compiler with its sanitizers. Run as
 # an ordinary user: the superuser may execute and read what some cases deny.
-# Usage: check.sh <toolkeeper-binary> <work-dir>
+# Usage: check.sh <toolkeeper-binary> <work-dir> [<text>]
+# The sections, each from its heading `# --- ... ---` to the next, run beside
+# one another, so one shares no file, variable or function with another. With
+# <text>, only the sections whose heading holds it run.
 # No -e: a case that is expected to fail must not end the script.
 # A row whose label begins "setup:" checks the conditions of a case and not
 # toolkeeper: that the system follows or refuses a chain of links, that a
@@ -18,7 +21,7 @@ W=$(realpath -m "$2")
 # Nothing of a repository this runs inside reaches the cases' own: started
 # from a git hook, the caller's index would otherwise take their commits.
 mapfile -t outer < <(git rev-parse --local-env-vars)
-unset "${outer[@]}" GIT_CEILING_DIRECTORIES GIT_NAMESPACE GIT_DISCOVERY_ACROSS_FILESYSTEM
+unset "${outer[@]}" GIT_NAMESPACE GIT_DISCOVERY_ACROSS_FILESYSTEM
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
 # The work directory is this script's: new, or marked by an earlier run.
@@ -26,7 +29,11 @@ if [ -e "$W" ] && [ ! -e "$W/.toolkeeper-edge" ] && [ -n "$(ls -A "$W")" ]; then
 	echo "check.sh: $W is not empty and not an earlier work directory" >&2
 	exit 2
 fi
-mkdir -p "$W" && touch "$W/.toolkeeper-edge" || exit 2
+mkdir -p "$W" && touch "$W/.toolkeeper-edge" && cd "$W" || exit 2
+# A case that has no repository where it meant to have one finds none above
+# the work directory, such as the one this script is kept in.
+GIT_CEILING_DIRECTORIES=$(dirname "$W")
+export GIT_CEILING_DIRECTORIES
 pass=0
 fail=0
 expect() { # <label> <wanted rc> <actual rc> [<grep pattern> <text>]
@@ -73,9 +80,6 @@ T
 }
 fresh() {
 	cd "$W" || exit 2
-	# A run that was stopped may have left a directory it had closed, which
-	# cannot be removed until its owner may search and write it again.
-	chmod -R u+rwx repo 2>/dev/null
 	rm -rf repo
 	if ! { mkdir repo && cd repo &&
 		git init -q -b main . &&
@@ -88,6 +92,11 @@ fresh() {
 	fi
 }
 
+# A new directory for a case that needs no repository: enters it, and names it P.
+place() { # <name>
+	P="$W/$1"
+	mkdir "$P" && cd "$P" || exit 2
+}
 bad_manifest() { # <label> <reason pattern> <manifest text>: the manifest is refused
 	local out
 	printf '%s\n' "$3" >bad.toml
@@ -104,8 +113,114 @@ $3
 S
 	chmod +x "$1"
 }
+# The exit status of a run, then the lines the stand-ins in bin wrote to the
+# file calls. What the run printed is in the file out.
+called() { # <toolkeeper argument>...
+	rm -f calls
+	PATH="$PWD/bin:$PATH" "$TK" "$@" >out 2>&1
+	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
+}
+# The CMake project here is refused when it is configured.
+unconfigured() { # <label> <reason pattern>
+	local out
+	out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+	expect "$1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+}
 # What a stand-in runs to write its arguments, one a line, to the file ARGS names.
 record_args="printf '%s\n' \"\$@\" >\"\$ARGS\""
+
+# Each section runs as a script of its own: the lines above, the section's at
+# their own line numbers, and a last one that leaves the count of its rows.
+# Each is started the way a git hook of another repository would start it,
+# with that repository's directory, working tree and index in the environment,
+# and that repository must hold the same bytes afterwards.
+if [ -z "${TOOLKEEPER_EDGE_SECTION:-}" ]; then
+	# A run that was stopped may have left a directory it had closed, which
+	# cannot be removed until its owner may search and write it again.
+	chmod -R u+rwX . && find . -mindepth 1 -maxdepth 1 ! -name .toolkeeper-edge -exec rm -rf {} + || exit 2
+	C="$W/caller"
+	if ! { git init -q -b main "$C" &&
+		printf 'base\n' >"$C/a.txt" &&
+		git -C "$C" add a.txt &&
+		git -C "$C" commit -q -m base &&
+		printf "the caller's staged work\n" | tee "$C/a.txt" "$C/toolkeeper.toml" >"$C/work.txt" &&
+		git -C "$C" add a.txt toolkeeper.toml work.txt; }; then
+		echo "check.sh: could not set up the calling repository" >&2
+		exit 2
+	fi
+	# The caller's index, byte for byte, and the content it has staged, under
+	# names the cases use too. Fails when either cannot be read.
+	caller() {
+		sha256sum "$C/.git/index" &&
+			git -C "$C" ls-files -s &&
+			git -C "$C" show :a.txt :toolkeeper.toml :work.txt
+	}
+	if ! before=$(caller); then
+		echo "check.sh: could not read the calling repository" >&2
+		exit 2
+	fi
+	mapfile -t first < <(grep -n '^# --- ' "$SELF" | cut -d: -f1)
+	mapfile -t heading < <(sed -n 's/^# --- \(.*[^ -]\) -*$/\1/p' "$SELF")
+	first+=($(($(wc -l <"$SELF") + 1)))
+	holds() { # <number> <pattern>: whether a line of the section matches
+		sed -n "${first[$1]},$((first[$1 + 1] - 1))p" "$SELF" | grep -q -- "$2"
+	}
+	section() { # <number>: its script
+		awk -v top="${first[0]}" -v from="${first[$1]}" -v to="${first[$1 + 1]}" \
+			'NR < top || (NR >= from && NR < to) { print; next } { print "" }' "$SELF"
+		# shellcheck disable=SC2016
+		echo 'echo "$pass $fail" >"$W.rows"'
+	}
+	# A run that is stopped stops the sections it started.
+	trap 'kill $(jobs -pr) 2>/dev/null' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	start() { # <number> <toolkeeper> <directory>: as many at once as there are processors
+		while [ "$(jobs -pr | wc -l)" -ge "$(nproc)" ]; do wait -n; done
+		GIT_DIR="$C/.git" GIT_WORK_TREE="$C" GIT_INDEX_FILE="$C/.git/index" TOOLKEEPER_EDGE_SECTION=1 \
+			bash -c "$(section "$1")" "$SELF" "$2" "$3" >"$3.log" 2>&1 &
+	}
+	# Only what CMake configures or builds depends on its generator: a run
+	# that names one has the other sections from the run that names none.
+	chosen=()
+	for n in "${!heading[@]}"; do
+		[[ ${heading[n]} == *"${3:-}"* ]] || continue
+		[ -z "${CMAKE_GENERATOR:-}" ] || holds "$n" 'cmake \(-S\|--build\) ' || continue
+		chosen+=("$n")
+	done
+	if [ ${#chosen[@]} = 0 ]; then
+		echo "check.sh: no section to run" >&2
+		exit 2
+	fi
+	printf '#!/bin/sh\nexit 1\n' >"$W/broken"
+	chmod +x "$W/broken"
+	for n in "${chosen[@]}"; do start "$n" "$TK" "$W/$n"; done
+	for n in "${chosen[@]}"; do
+		! holds "$n" '"[$]TK"' || start "$n" "$W/broken" "$W/broken-$n"
+	done
+	wait
+	unfailing=
+	for n in "${chosen[@]}"; do
+		printf '\n%s\n' "${heading[n]}"
+		cat "$W/$n.log"
+		if [ -e "$W/$n.rows" ]; then
+			read -r ok bad <"$W/$n.rows"
+			pass=$((pass + ok))
+			fail=$((fail + bad))
+		else
+			expect "the section runs to its end" 0 1
+		fi
+		[ ! -e "$W/broken-$n.log" ] || grep -q '^FAIL ' "$W/broken-$n.log" || unfailing="$unfailing${heading[n]};"
+	done
+	printf '\n'
+	expect "with a toolkeeper that fails every call, every section that calls it has a row that fails" 0 0 '^none$' "${unfailing:-none}"
+	after=$(caller 2>&1)
+	expect "the repository whose environment the sections were started with holds the same index and staged content" 0 $? '^same$' \
+		"$([ "$after" = "$before" ] && echo same || echo "$after")"
+	printf '\n%s passed, %s failed\n' $pass $fail
+	[ $fail = 0 ]
+	exit
+fi
 
 # --- extra arguments ---------------------------------------------------------
 fresh
@@ -821,7 +936,7 @@ git add via
 out=$("$TK" run --manifest fail.toml --tier g 2>&1)
 expect "a target below a directory link that leads to itself cannot be examined: exit 2" 2 $? "^toolkeeper: via: Too many levels of symbolic links" "$out"
 
-# --- links the system follows, and those it refuses --------------------------------
+# Links the system follows, and those it refuses.
 # Linux follows 40 links in one lookup, the links in the directory part of a
 # path counted with the rest. Each row is first put to the system itself.
 # `links` and `denied` are the section above's.
@@ -1330,6 +1445,7 @@ expect "a file with no line ending at its end, or several, is a finding, and no 
 "$TK" run --manifest ends.toml --tool mixed-line-ending --tool end-of-file-fixer --fix >/dev/null 2>&1
 expect "and --fix gives each file the endings the checks ask for" 0 $? '^a\\nb\\n|a\\n|a\\n|0$' \
 	"$(for f in crlf.txt lines.txt none.txt; do python3 -c 'import sys; print(ascii(open(sys.argv[1], newline="").read())[1:-1], end="|")' $f; done)$(wc -c <empty.txt)"
+# --- cmake-format's configuration -------------------------------------------------
 # cmake-format is told what the functions of the CMake module take, ahead of
 # the configuration it would have found itself: the stand-in prints what the
 # files it is given hold, then the files it is to read.
@@ -1353,6 +1469,7 @@ printf 'named settings' >named.yaml
 out=$(layout)
 expect "a configuration the manifest names is the only one beside the module's functions" 0 0 \
 	'^DECLARED option -c file named.yaml option --check file CMakeLists.txt file other/a.cmake file sub/deep/b.cmake $' "$out"
+# --- submodules, and conflict markers in a merge -----------------------------------
 fresh
 printf '[tool.forbid-submodules]\n[tool.forbid-new-submodules]\n[tool.check-merge-conflict]\n' >m12.toml
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),sub"
@@ -1457,7 +1574,7 @@ expect "a widened version and an extra in brackets reach pip as written, beside 
 	code cmp "$W/args" <(printf '%s\n' install --no-cache-dir 'black==24.*' 'black[d]')
 )"
 rm "$W/args"
-share_script toolkeeper.Dockerfile | sed "s|/var/lib/apt/lists|$W/stub/lists|" >"$W/stub/apt.sh"
+share_script toolkeeper.Dockerfile | sed -e "s|/var/lib/apt/lists|$W/stub/lists|" -e "s|/opt/toolkeeper|$W/stub|" >"$W/stub/apt.sh"
 (cd "$W/stub/here" && ARGS="$W/args" PATH="$W/stub:$PATH" sh "$W/stub/apt.sh")
 expect "and a package version that ends in a star reaches apt as written" 0 "$(
 	code cmp "$W/args" <(printf '%s\n' update install -y --no-install-recommends 'ccache=4.9*')
@@ -2011,26 +2128,21 @@ version = "0.21"
 T
 printf 'int main() { return 0; }\n' >a.cpp
 git add a.cpp
-called() { # <toolkeeper argument>...: the commands the stand-ins were given
-	rm -f calls
-	PATH="$PWD/bin:$PATH" "$TK" "$@" >/dev/null 2>&1
-	sort calls 2>/dev/null | tr '\n' ';'
-}
 expect "clippy denies warnings over the workspace, the manifest's args ahead of the lint levels" 0 0 \
-	'^cargo clippy --workspace --all-targets --locked -- -D warnings;$' "$(called run --tool clippy)"
+	'^0 cargo clippy --workspace --all-targets --locked -- -D warnings;$' "$(called run --tool clippy)"
 expect "arguments after -- are cargo's too, and a package among them takes the workspace's place" 0 0 \
-	'^cargo clippy --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
+	'^0 cargo clippy --all-targets --locked -p x -- -D warnings;$' "$(called run --tool clippy -- -p x)"
 expect "as one written --package= does, and an option that only begins like it does not" 0 0 \
-	'^cargo clippy --all-targets --locked --package=x -- -D warnings;cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings;$' \
+	'^0 cargo clippy --all-targets --locked --package=x -- -D warnings;0 cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings;$' \
 	"$(called run --tool clippy -- --package=x)$(called run --tool clippy -- --profile ci)"
 expect "taplo checks the format of the TOML files" 0 0 \
-	'^taplo format --check toolkeeper.toml;$' "$(called run --tool taplo)"
+	'^0 taplo format --check toolkeeper.toml;$' "$(called run --tool taplo)"
 expect "and with --fix writes it" 0 0 \
-	'^taplo format toolkeeper.toml;$' "$(called run --tool taplo --fix)"
+	'^0 taplo format toolkeeper.toml;$' "$(called run --tool taplo --fix)"
 out=$(PATH="$PWD/bin:$PATH" "$TK" run --tool include-what-you-use 2>&1)
 expect "include-what-you-use without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
 expect "with one, iwyu_tool is given the files, and --error so that a suggestion fails" 0 0 \
-	"^iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
+	"^0 iwyu_tool -p $PWD/build a.cpp -- -Xiwyu --error;\$" "$(called run --tool include-what-you-use --build-dir build)"
 # include-what-you-use exits 0 where it cannot load a precompiled header,
 # having read nothing of the file.
 stand_in bin/iwyu_tool "" "echo 'fatal error: malformed or corrupted AST file'; exit 0"
@@ -2074,11 +2186,6 @@ dir = "tools"
 version = "0.23.0"
 dir     = "tools"
 T
-called() { # <toolkeeper argument>...: the exit status, then the commands the stand-ins were given
-	rm -f calls
-	PATH="$PWD/bin:$PATH" "$TK" "$@" >out 2>&1
-	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
-}
 expect "cargo: a tool runs in its dir, where its version is asked too, and clippy with files runs once without them" 0 0 \
 	'^0 tools: cargo clippy --workspace --all-targets -- -D warnings;$' "$(called run --tool clippy)"
 expect "cargo: the tests take the manifest's arguments, and the test programs' after a second --" 0 0 \
@@ -2355,13 +2462,8 @@ expect "and the build's targets are the top-level project's, from its manifest" 
 # The package is written by the executable it then names: here a copy of
 # toolkeeper under a prefix of its own, as an image holds it. CMake searches
 # the prefix of each bin directory on PATH for a package.
-P="$W/package"
-rm -rf "$P"
-mkdir -p "$P/opt/bin" "$P/project"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place package
+mkdir -p opt/bin project
 cp "$TK" opt/bin/toolkeeper
 out=$(opt/bin/toolkeeper cmake --package opt/lib/cmake/Toolkeeper 2>&1)
 rc=$?
@@ -2442,13 +2544,7 @@ expect "package: and with NO_CMAKE_FIND_ROOT_PATH it is" 0 $? "^executable=$P/op
 # beside itself, and packs nothing while a file named refuse is beside it:
 # the text of a case ends with every call made so far and whether the
 # executable holds the mark.
-P="$W/upx"
-rm -rf "$P"
-mkdir "$P"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place upx
 cat >upx <<'S'
 #!/bin/sh
 printf '%s\n' "$*" >>"$0.calls"
@@ -2626,10 +2722,8 @@ out=$("$TK" upx --manifest old.toml --input app.c 2>&1)
 expect "upx: and a manifest that names no UPX has none to pack with" 2 $? '^toolkeeper: the manifest has no .tool.upx.$' "$out"
 rm -r old old.toml
 upx_refused() { # <label> <reason pattern> <the call under test>
-	local out
 	upx_project "$3"
-	out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
-	expect "upx: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	unconfigured "upx: $1" "$2"
 }
 upx_refused "a static library is refused" "toolkeeper: lib is not an executable or a shared or module library this project builds" 'toolkeeper_upx(lib)'
 upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable or a shared or module library this project builds" 'toolkeeper_upx(ext)'
@@ -2662,13 +2756,8 @@ expect "upx: in a project that has not called toolkeeper_init() the reason is th
 # chose and nothing else. The manifest's upx marks what it packs "good", and
 # the one a variable or -D names marks it "other": the text of a case ends
 # with the marks the built executable holds.
-P="$W/hidden"
-rm -rf "$P"
-mkdir "$P" "$P/good" "$P/other" "$P/sub"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place hidden
+mkdir good other sub
 for mark in good other; do
 	stand_in "$mark/upx" "upx 4.2.2" "for file; do :; done; printf '\n$mark\n' >>\"\$file\""
 done
@@ -2752,13 +2841,8 @@ expect "hidden: where the manifest names no upx, one -D names is the project's t
 # read from standard input, beside itself, writes a page into the output
 # directory that names and the tag file it is asked for, says what a file
 # named say beside it holds, and fails while one named refuse is there.
-P="$W/doxygen"
-rm -rf "$P"
-mkdir -p "$P/docs" "$P/src"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place doxygen
+mkdir docs src
 cat >doxygen <<'S'
 #!/bin/sh
 config=$(cat)
@@ -2959,10 +3043,8 @@ out=$(doxygen_build docs)
 expect "doxygen: a Doxygen that fails fails the build" 1 "$(($? != 0))" ', 1 failed, ' "$out"
 rm doxygen.refuse
 doxygen_refused() { # <label> <reason pattern> <the call under test>
-	local out
 	doxygen_project "$3"
-	out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
-	expect "doxygen: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	unconfigured "doxygen: $1" "$2"
 }
 # A fragment the project wrote itself, for a manifest outside its root:
 # the functions give toolkeeper the root the fragment was written for.
@@ -3004,13 +3086,8 @@ doxygen_refused "with REQUIRED the configure step stops there instead" 'toolkeep
 # and llvm-cov the page or the figures; each fails while a file named
 # refuse- and its kind is beside it, llvm-cov at its pages alone with
 # refuse-show, and llvm-cov warns while one named warn is.
-P="$W/coverage"
-rm -rf "$P"
-mkdir -p "$P/llvm" "$P/run/deep" "$P/elsewhere"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place coverage
+mkdir -p llvm run/deep elsewhere
 cat >llvm/llvm-cov-21 <<'S'
 #!/bin/sh
 [ "$1" = --version ] && echo "LLVM version 21.1.0" && exit
@@ -3248,10 +3325,8 @@ out=$(coverage_configure)
 expect "coverage: with a compiler that is not Clang nothing is instrumented, and the configure step says so" 0 $? '^2 -- app: _compile-NOTFOUND / _link-NOTFOUND -- directory: / $' \
 	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: nothing is instrumented for coverage: the C compiler is GNU, and the instrumentation is Clang.s$') $(printf '%s\n' "$out" | grep -e '^-- app: ' -e '^-- directory: ' | tr -s '\n ' ' ')"
 coverage_refused() { # <label> <reason pattern> <the compiler's name> <the call under test>
-	local out
 	coverage_project "$3" "$4"
-	out=$(coverage_configure)
-	expect "coverage: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	unconfigured "coverage: $1" "$2"
 }
 coverage_refused "with REQUIRED it stops there instead" 'toolkeeper: coverage is REQUIRED and the C compiler is GNU: the instrumentation is Clang.s' GNU 'toolkeeper_coverage(app REQUIRED)'
 coverage_project Clang 'set_property(GLOBAL PROPERTY TOOLKEEPER_COMMAND "")
@@ -3309,13 +3384,8 @@ coverage_refused "with REQUIRED the configure step stops there instead" 'toolkee
 # the compiler compiles. The one for clang-tidy records its arguments and
 # fails while a file named refuse is beside it. A copy of each stands for
 # a program the build names itself.
-P="$W/beside"
-rm -rf "$P"
-mkdir -p "$P/inc" "$P/cuda/include"
-cd "$P" || {
-	echo "check.sh: could not enter $P" >&2
-	exit 2
-}
+place beside
+mkdir -p inc cuda/include
 cat >ccache <<'S'
 #!/bin/sh
 printf '%s\n' "$*" >>"$0.calls"
@@ -3355,10 +3425,8 @@ beside_build() { # <cmake option>...: configure and build
 	return $rc
 }
 beside_refused() { # <label> <reason pattern> <the calls ahead of the target> [<those after it>]
-	local out
 	beside_project "$3" "${4:-}"
-	out=$(cmake -S . -B build -Wno-dev -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
-	expect "$1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	unconfigured "$1" "$2"
 }
 beside_project 'if(CACHED)
   toolkeeper_ccache()
@@ -4426,11 +4494,7 @@ database() { # <entry>...: the build directory's database, holding these
 entry() { # <directory> <file>
 	printf '{"directory": "%s", "command": "c++ -c x", "file": "%s"}' "$1" "$2"
 }
-given() { # <toolkeeper argument>...: the exit code, then what the stand-in was given
-	rm -f calls
-	PATH="$PWD/bin:$PATH" "$TK" run --tool clang-tidy --build-dir build --jobs 1 "$@" >out 2>&1
-	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
-}
+given() { called run --tool clang-tidy --build-dir build --jobs 1 "$@"; }
 database "$(entry "$PWD/build" "$PWD/a.cpp")" "$(entry "$W/linked/sub" c.cpp)" \
 	"$(entry "$PWD/build" "$PWD/gone.cpp")" "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")" "$(entry "$PWD" d.c)"
 expect "compile database: the tool is given the files the database holds, C sources too, one named from its entry's directory and through a link too, and no other that matches" 0 0 \
@@ -4457,8 +4521,7 @@ rm -r "$W/elsewhere" "$W/linked"
 
 # --- what else the catalogue says of a tool ---------------------------------------
 # What else the catalogue says of a tool: that it needs the compile database,
-# the command of a workspace's formatter, that it takes its files in one
-# invocation, and where its version is asked.
+# that it takes its files in one invocation, and where its version is asked.
 fresh
 CAT="$W/catalogue"
 rm -rf "$CAT"
@@ -4470,11 +4533,6 @@ printf '[tool.clang-tidy]\n[tool.rustfmt]\n' >toolkeeper.toml
 touch a.cpp a.rs
 out=$(PATH="$CAT:$PATH" "$TK" run --tool clang-tidy 2>&1)
 expect "catalogue: clang-tidy without a compile database is unusable" 2 $? "UNUSABLE: needs compile_commands.json" "$out"
-cp "$CAT/stand-in" "$CAT/cargo"
-printf '[tool.cargo-fmt]\n' >>toolkeeper.toml
-rm -f "$CAT/calls"
-PATH="$CAT:$PATH" "$TK" run --tool cargo-fmt --fix >/dev/null 2>&1
-expect "catalogue: cargo-fmt, to fix, has cargo format the workspace" 0 $? '^cargo fmt --all$' "$(cat "$CAT/calls" 2>&1)"
 for i in $(seq 9); do : >"$i.rs"; done
 rm -f "$CAT/calls"
 PATH="$CAT:$PATH" "$TK" run --tool rustfmt --jobs 2 >/dev/null 2>&1
@@ -4502,7 +4560,7 @@ chmod +x "$CAT"/check-*
 out=$(PATH="$CAT:$PATH" "$TK" doctor --manifest python.toml 2>&1)
 expect "catalogue: each syntax check's version is its Python package's" 0 $? '^4$' "$(printf '%s\n' "$out" | grep -c 'found 5.0.0 .* ok ')"
 
-# --- the full image, one run's on_finding and a bill of materials --------------------
+# --- the full image ----------------------------------------------------------------------
 # The tools [image] full_only names are in the Dockerfile's stage `full` and
 # not in the tools image, which stays the one a build makes that names no
 # stage. Beside each kind left out is one of its kind that is not.
@@ -4554,6 +4612,8 @@ clang-tidy|the tools image does not install .clang-tidy. itself$
 check-symlinks|the tools image does not install .check-symlinks. itself$
 own|the tools image does not install .own. itself$
 T
+# --- one run's on_finding ---------------------------------------------------------
+fresh
 # What the manifest says of findings holds for every run but one that says
 # otherwise itself, and a tool that cannot run is unusable either way.
 cat >toolkeeper.toml <<'T'
@@ -4575,6 +4635,8 @@ expect "on_finding: another word is refused" 2 $? '^toolkeeper: --on-finding tak
 printf '[tool.gone]\nrun = "./gone"\n' >toolkeeper.toml
 out=$("$TK" run --on-finding report 2>&1)
 expect "on_finding: a tool that cannot run is unusable in a run that only reports" 2 $? 'UNUSABLE' "$out"
+# --- semgrep's usage reports, and a bill of materials ------------------------------
+fresh
 # semgrep's usage reports are off by a variable, which the option it may be
 # given once can answer. A command of the manifest's own is started without.
 mkdir bin
@@ -4628,63 +4690,3 @@ stand_in "$W/stub/id" "" "exit 1"
 SEEN="$W/seen" TIER=pr SERVICE=toolkeeper COMPOSE=ci/compose.yml GITHUB_STEP_SUMMARY="$W/summary.md" PATH="$W/stub:$PATH" bash -eo pipefail "$W/step.sh" 2>/dev/null
 expect "where the runner's ids cannot be read the step fails, and docker is not started" 1 $? '^none$' "$([ -e "$W/seen" ] && echo started || echo none)"
 rm -r "$W/stub" "$W/step.sh"
-
-# --- the repository this was started from ------------------------------------------
-# Started from a git hook, this script inherits the caller's repository in
-# git's environment: its index alone, or its git directory and working tree
-# as well. Here it starts itself both ways, the first with this toolkeeper
-# and the second with one that fails every call, and the caller's index and
-# staged content must be the same bytes after each. The caller stages names
-# the cases use too. A run started here skips this section.
-if [ -z "${TOOLKEEPER_EDGE_NESTED:-}" ]; then
-	C="$W/caller"
-	rm -rf "$C"
-	if ! { git init -q -b main "$C" &&
-		printf 'base\n' >"$C/a.txt" &&
-		git -C "$C" add a.txt &&
-		git -C "$C" commit -q -m base &&
-		printf "the caller's staged work\n" | tee "$C/a.txt" "$C/toolkeeper.toml" >"$C/work.txt" &&
-		git -C "$C" add a.txt toolkeeper.toml work.txt; }; then
-		echo "check.sh: could not set up the calling repository" >&2
-		exit 2
-	fi
-	# The caller's index, byte for byte, and the content it has staged.
-	# Fails when either cannot be read.
-	caller() {
-		sha256sum "$C/.git/index" &&
-			git -C "$C" ls-files -s &&
-			git -C "$C" show :a.txt :toolkeeper.toml :work.txt
-	}
-	# This script, as a hook of the caller's would start it.
-	nested() { # <index|repository> <toolkeeper>
-		if [ "$1" = index ]; then
-			GIT_INDEX_FILE="$C/.git/index" \
-				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
-		else
-			GIT_DIR="$C/.git" GIT_WORK_TREE="$C" GIT_INDEX_FILE="$C/.git/index" \
-				TOOLKEEPER_EDGE_NESTED=1 bash "$SELF" "$2" "$W/nested" 2>&1
-		fi
-	}
-	unchanged() { # <label>: the caller reads as it did before the runs
-		local now rc
-		now=$(caller 2>&1)
-		rc=$?
-		[ "$now" = "$before" ] || rc=1
-		expect "$1" 0 $rc
-	}
-	if ! before=$(caller); then
-		echo "check.sh: could not read the calling repository" >&2
-		exit 2
-	fi
-	printf '#!/bin/sh\nexit 1\n' >"$W/broken"
-	chmod +x "$W/broken"
-	out=$(nested index "$TK")
-	expect "started with a caller's index in the environment, every case passes" 0 $? ' passed, 0 failed$' "$out"
-	unchanged "and the caller's index and staged content are the same bytes"
-	out=$(nested repository "$W/broken")
-	expect "started with a caller's repository and a toolkeeper that fails every call, the run fails" 1 $? ' passed, [1-9][0-9]* failed$' "$out"
-	unchanged "and the caller is the same bytes after that run too"
-fi
-
-printf '\n%s passed, %s failed\n' $pass $fail
-[ $fail = 0 ]

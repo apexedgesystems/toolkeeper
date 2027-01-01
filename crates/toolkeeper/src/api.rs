@@ -160,8 +160,8 @@ mod tests {
     /// @test The README's catalogue table names for each tool the commands
     /// the executable lists for it: `check` and `fix` for a run of the
     /// tool, and each other by its first word. Every tool has one. Each of
-    /// those is a command of the executable, and the README gives it with the
-    /// same options.
+    /// those is a command of the executable that takes the options it is
+    /// listed with, and the README gives it with the same ones.
     #[test]
     fn the_readme_names_the_commands_the_executable_lists() {
         let readme = include_str!("../../../README.md");
@@ -184,24 +184,43 @@ mod tests {
             // A command with several forms is named once.
             listed.dedup();
             let row = format!("| `{name}` ");
-            let row = table.lines().find(|l| l.starts_with(&row)).unwrap();
+            let row = table.lines().find(|l| l.starts_with(&row));
+            let row = row.unwrap_or_else(|| panic!("the README's Catalogue has no row for {name}"));
             let named: Vec<&str> = row.split('|').nth(2).unwrap().trim().split(", ").collect();
             let named: Vec<&str> = named
                 .iter()
                 .map(|call| call.trim_matches('`'))
                 .filter(|call| !call.ends_with("()"))
                 .collect();
-            assert_eq!(named, listed, "{name}");
-            assert!(!listed.is_empty(), "{name}");
+            assert_eq!(
+                named, listed,
+                "{name}: the README's Catalogue row (left) is not what `list --catalogue` \
+                 prints (right)"
+            );
+            assert!(!listed.is_empty(), "no command calls {name}");
         }
         // A bar inside a cell of the table is written with a backslash.
         let cells = readme.replace("\\|", "|");
         for (tool, command) in COMMANDS {
-            assert!(calls(&tools, tool).contains(&format!("toolkeeper {command}")));
-            assert!(crate::COMMANDS.contains(&command.split(' ').next().unwrap()));
+            assert!(
+                calls(&tools, tool).contains(&format!("toolkeeper {command}")),
+                "the catalogue has no tool {tool}, which `{command}` is listed for"
+            );
+            let name = command.split(' ').next().unwrap();
+            assert!(
+                crate::COMMANDS.contains(&name),
+                "the executable has no command {name}"
+            );
+            for option in options(command) {
+                let of = crate::commands_of(option);
+                assert!(
+                    of.contains(&name),
+                    "{name} is listed with {option}, which it does not take"
+                );
+            }
             assert!(
                 cells.contains(&format!("| `toolkeeper {command}`")),
-                "{command}"
+                "no table of the README has a row for `toolkeeper {command}`"
             );
         }
     }
@@ -219,6 +238,10 @@ mod tests {
             }
         }
         found.sort_unstable();
-        assert_eq!(found, IN_CMAKE);
+        assert_eq!(
+            found, IN_CMAKE,
+            "the options the CMake files write (left) are not the known ones (right): have a \
+             new one come from the executable, and take one that is gone off the list"
+        );
     }
 }

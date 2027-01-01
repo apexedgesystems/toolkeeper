@@ -71,22 +71,29 @@ the tools are on the host, and the same command run in the image with
 
 The edge cases in [examples/edge/check.sh](examples/edge/check.sh) make a
 new git repository per case and need no check tool installed, only the
-programs of section 2. The script clears git's environment before it
-touches a repository, so it is safe to start from a git hook; its last section
-starts the script itself with a calling repository in the environment, once
-passing and once failing, and checks that repository's index and staged
-content are the same bytes afterwards. A change to behavior adds a case; a
+programs of section 2. Its sections, each under a `# --- ... ---` heading,
+run beside one another, each as a script of its own in its own directory, so
+a section shares no file, variable or function with another. The script
+clears git's environment before it touches a repository, so it is safe to
+start from a git hook: each section is started with the environment of a
+calling repository, whose index and staged content must be the same bytes
+afterwards. Each section also runs with a toolkeeper that fails every call,
+and must then have a row that fails. A change to behavior adds a case; a
 case is worth having only once it has been seen to fail without the change.
 
 The `build` tier starts the script, and so does
 `bash examples/edge/check.sh "$PWD/target/release/toolkeeper" <new directory>`
 on its own; its last line counts the rows that passed and failed, and it
-exits 1 when any failed. A row is one call of `expect`. Most assert what
+exits 1 when any failed. A third argument, such as `upx`, runs only the
+sections whose heading holds that text. To stop a run, signal its process id:
+another checkout's run has the same command line, which `pkill -f` would
+match too. A row is one call of `expect`. Most assert what
 toolkeeper does. A row whose label begins `setup:` checks the conditions
 a case rests on, such as that the system refuses a chain of links, and
 nothing toolkeeper does; it fails the run as any other row does. The tier
-starts the script a second time with `CMAKE_GENERATOR=Ninja`, so the CMake
-projects among the cases are built by each of the two generators.
+starts the script a second time with `CMAKE_GENERATOR=Ninja`, which runs the
+sections that configure or build with CMake, so their projects are built by
+each of the two generators.
 
 The `share` tier builds [examples/build_demo](examples/build_demo) the way
 a project is built: it generates that example's Dockerfile, builds the

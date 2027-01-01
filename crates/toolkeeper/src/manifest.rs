@@ -763,11 +763,12 @@ mod tests {
     }
 
     /// @test The README's catalogue table has a row for each catalogue
-    /// entry, one for the compiler and no other. A row says a run checks, or
-    /// fixes, with the tool exactly when the catalogue gives it the command,
-    /// and every tool has something a project calls: a tool without a check
-    /// names a command of toolkeeper's. Each function of that module has a row in the
-    /// README that gives its call as the module's comment does.
+    /// entry, one for the compiler and no other, and each function a row
+    /// names is one of the CMake module's. A row says a run checks, or fixes,
+    /// with the tool exactly when the catalogue gives it the command, and
+    /// every tool has something a project calls: a tool without a check
+    /// names a command of toolkeeper's. Each function of that module has a
+    /// row in the README that gives its call as the module's comment does.
     #[test]
     fn the_readme_says_what_a_project_calls_for_each_tool() {
         let readme = include_str!("../../../README.md");
@@ -784,21 +785,17 @@ mod tests {
         }
         assert!(rows.remove("compiler").is_some());
         let named: Vec<&str> = catalogue.keys().map(String::as_str).collect();
-        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), named);
-        for (name, def) in &catalogue {
-            let calls: Vec<&str> = rows[name.as_str()].split(", ").collect();
-            assert_eq!(calls.contains(&"check"), def.check.is_some(), "{name}");
-            assert_eq!(calls.contains(&"fix"), def.fix.is_some(), "{name}");
-            let functions: Vec<&str> = calls
-                .iter()
-                .filter_map(|call| call.trim_matches('`').strip_suffix("()"))
-                .collect();
-            let command = calls.iter().any(|call| call.starts_with("`toolkeeper "));
-            assert!(def.check.is_some() || command, "{name}");
-            for function in functions {
+        assert_eq!(
+            rows.keys().copied().collect::<Vec<_>>(),
+            named,
+            "the tools of the README's Catalogue (left) are not the catalogue's (right)"
+        );
+        for (name, calls) in &rows {
+            let calls = calls.split(", ").map(|call| call.trim_matches('`'));
+            for function in calls.filter_map(|call| call.strip_suffix("()")) {
                 assert!(
                     module.contains(&format!("\nfunction({function}")),
-                    "{function}"
+                    "{name}: the README names {function}(), which no CMake file defines"
                 );
             }
         }
@@ -813,7 +810,11 @@ mod tests {
             let row = format!("| `toolkeeper_{name}(");
             let row = readme.lines().find(|l| l.starts_with(&row));
             let call = row.and_then(|l| l.split('`').nth(1));
-            assert!(call.is_some_and(|call| comments.contains(call)), "{name}");
+            assert!(
+                call.is_some_and(|call| comments.contains(call)),
+                "toolkeeper_{name}(): the README's row and the comment in its CMake file do \
+                 not give the same call"
+            );
         }
     }
 

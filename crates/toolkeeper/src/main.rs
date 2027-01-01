@@ -1036,14 +1036,18 @@ mod tests {
                 [_, _, named, _, _] => named.split(", ").map(|c| c.trim_matches('`')).collect(),
                 _ => panic!("{row}"),
             };
-            assert_eq!(commands_of(option), commands, "{option}");
+            assert_eq!(
+                commands_of(option),
+                commands,
+                "{option}: the commands that take it (left) are not the README's (right)"
+            );
             for command in commands.iter().filter(|c| **c != "run") {
                 let synopsis = format!("| `toolkeeper {command} ");
                 let shown = [" ", "]", "`"].map(|end| format!("{option}{end}"));
                 let mut rows = readme.lines().filter(|l| l.contains(&synopsis));
                 assert!(
                     rows.any(|row| shown.iter().any(|form| row.contains(form))),
-                    "{command} {option}"
+                    "the README's row of `toolkeeper {command}` does not show {option}"
                 );
             }
             listed.push(option);
@@ -1056,6 +1060,9 @@ mod tests {
         usage.sort_unstable();
         listed.sort_unstable();
         let listed: Vec<&str> = listed.iter().map(|o| &o[2..]).collect();
-        assert_eq!(listed, usage);
+        assert_eq!(
+            listed, usage,
+            "the options of the README's tables (left) are not the usage text's (right)"
+        );
     }
 }
