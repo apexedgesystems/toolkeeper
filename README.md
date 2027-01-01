@@ -707,8 +707,8 @@ version from the same file:
 
 ```dockerfile
 COPY rust-toolchain.toml /opt/rust/
-RUN cd /opt/rust && rustup toolchain install \
- && rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+RUN env -C /opt/rust rustup toolchain install \
+ && rustup default "$(env -C /opt/rust rustup show active-toolchain | cut -d ' ' -f 1)"
 ```
 
 ### Build tools
@@ -1190,7 +1190,8 @@ what follows holds for both.
   with none above it is not documented. A set is named after its directory
   and written to `<output>/<directory>/html`, its `README.md` is its main
   page, and each set links into the others through their tag files; a
-  namespace or a class that several sets hold has a page in each.
+  namespace or a class that several sets hold has a page in each, and no
+  other set links into it, nor into a namespace within one that they document.
   `<output>/index.html` lists the sets. A library needs no call of its
   own, nor compiled sources: a header-only one is a directory as any other.
 - What a library holds and its documentation leaves out, such as its tests,

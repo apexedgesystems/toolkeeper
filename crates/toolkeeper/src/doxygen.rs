@@ -375,9 +375,17 @@ fn tags(call: &Call, set: &Set, config: &str, output: &Path) -> Result<bool, Str
     Ok(true)
 }
 
-/// The name of each scope a tag file holds, a namespace, a class or the
-/// like, and the file without those of `shared`.
-fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
+/// A scope of a tag file: a namespace, a class or the like.
+struct Scope {
+    name: String,
+    /// A namespace that documents functions, types or the like of its own.
+    speaks: bool,
+    /// A namespace, in which others may be.
+    space: bool,
+}
+
+/// The scopes a tag file holds, and the file without those named in `out`.
+fn scopes(tags: &str, out: &[String]) -> (Vec<Scope>, String) {
     const CLOSE: &str = "  </compound>\n";
     // What goes by its path or its page's name is one set's alone.
     let scope = |part: &str| {
@@ -385,7 +393,7 @@ fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
             .iter()
             .any(|k| part.starts_with(k))
     };
-    let (mut names, mut kept) = (Vec::new(), String::new());
+    let (mut held, mut kept) = (Vec::new(), String::new());
     let mut parts = tags.split(COMPOUND);
     kept += parts.next().unwrap_or_default();
     for part in parts {
@@ -393,23 +401,54 @@ fn scopes(tags: &str, shared: &[String]) -> (Vec<String>, String) {
         let name = body.split_once("<name>").map_or("", |(_, rest)| rest);
         let name = name.split_once("</name>").map_or("", |(name, _)| name);
         if scope(part) {
-            names.push(name.to_owned());
+            let space = part.starts_with("namespace\"");
+            held.push(Scope {
+                name: name.to_owned(),
+                speaks: space && body.contains("<member "),
+                space,
+            });
         }
-        if !scope(part) || !shared.iter().any(|s| s == name) {
+        if !scope(part) || !out.iter().any(|s| s == name) {
             let _ = write!(kept, "{COMPOUND}{body}{CLOSE}");
         }
         kept += rest;
     }
-    (names, kept)
+    (held, kept)
 }
 
-/// Write what each set's tag file gives the others: all of it but the
-/// scopes that more than one set holds, such as the project's namespace or a
-/// class two programs each define. Doxygen takes a scope it finds in a tag
-/// file to be documented there alone: a set would have no page for its own,
-/// and the sets' links would lead to pages none of them has. A file that
-/// comes out the same is left as it was, so the sets that read it have
-/// nothing new.
+/// What each set's tag file gives the others: all of it but the scopes that
+/// more than one set holds, such as the project's namespace or a class two
+/// programs each define. Doxygen takes a scope it finds in a tag file to be
+/// documented there alone: a set would have no page for its own, and the
+/// sets' links would lead to pages none of them has. It takes the namespaces
+/// around one it finds there for the same, so a namespace is left out as
+/// well when another set documents members of one around it.
+fn linkable(tags: &[String]) -> Vec<String> {
+    let held: Vec<Vec<Scope>> = tags.iter().map(|t| scopes(t, &[]).0).collect();
+    let mut names: Vec<&str> = held.iter().flatten().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    let twice = names.windows(2).filter(|w| w[0] == w[1]);
+    let mut out: Vec<String> = twice.map(|w| w[0].to_owned()).collect();
+    out.dedup();
+    for (i, set) in held.iter().enumerate() {
+        let others = held.iter().enumerate().filter(|(j, _)| *j != i);
+        let around: Vec<&Scope> = others
+            .flat_map(|(_, o)| o.iter().filter(|s| s.speaks))
+            .collect();
+        let inside = |inner: &str| {
+            around.iter().any(|a| {
+                let rest = inner.strip_prefix(a.name.as_str());
+                rest.is_some_and(|rest| rest.starts_with("::"))
+            })
+        };
+        let inner = set.iter().filter(|s| s.space && inside(&s.name));
+        out.extend(inner.map(|s| s.name.clone()));
+    }
+    tags.iter().map(|t| scopes(t, &out).1).collect()
+}
+
+/// Write what each set's tag file gives the others. A file that comes out the
+/// same is left as it was, so the sets that read it have nothing new.
 fn links(sets: &[Set], output: &Path) -> Result<(), String> {
     let mut texts = Vec::new();
     for set in sets {
@@ -417,14 +456,8 @@ fn links(sets: &[Set], output: &Path) -> Result<(), String> {
         let text = std::fs::read(&path).map_err(at(&path))?;
         texts.push(String::from_utf8_lossy(&text).into_owned());
     }
-    let mut names: Vec<String> = texts.iter().flat_map(|t| scopes(t, &[]).0).collect();
-    names.sort_unstable();
-    let twice = names.windows(2).filter(|w| w[0] == w[1]);
-    let mut shared: Vec<String> = twice.map(|w| w[0].clone()).collect();
-    shared.dedup();
-    for (set, text) in sets.iter().zip(&texts) {
+    for (set, text) in sets.iter().zip(linkable(&texts)) {
         let path = output.join(&set.name).join(LINKS);
-        let text = scopes(text, &shared).1;
         if std::fs::read_to_string(&path).ok().as_ref() != Some(&text) {
             std::fs::write(&path, text).map_err(at(&path))?;
         }
@@ -621,7 +654,7 @@ pub fn doxygen(project: &Project, root: &Path, ask: &Ask) -> Result<u8, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{count, scopes};
+    use super::{count, linkable, scopes};
 
     /// @test A warning or an error begins a line, after its file and line
     /// when it has them; a line that carries one on is no other.
@@ -649,9 +682,34 @@ mod tests {
             part("class", "a::K"),
         );
         let text = format!("<tagfile>\n{file}{space}{class}</tagfile>\n");
-        let (names, kept) = scopes(&text, &["a".to_owned()]);
+        let (held, kept) = scopes(&text, &["a".to_owned()]);
+        let names: Vec<&str> = held.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["a", "a::K"]);
         assert_eq!(kept, format!("<tagfile>\n{file}{class}</tagfile>\n"));
         assert_eq!(scopes(&text, &[]).1, text);
+    }
+
+    /// @test A namespace one set holds is left out when another documents
+    /// members of one around it, and stays where nobody does.
+    #[test]
+    fn a_namespace_within_a_documented_one_is_left_out() {
+        let space = |name: &str, member: &str| {
+            format!(
+                "  <compound kind=\"namespace\">\n    <name>{name}</name>\n{member}  </compound>\n"
+            )
+        };
+        let member = "    <member kind=\"function\">\n      <name>f</name>\n    </member>\n";
+        let inner = space("a::in", member);
+        let apart = space("ab", member);
+        let sets = [
+            space("a", ""),
+            format!("{}{inner}{apart}", space("a", "")),
+            space("a", member),
+        ];
+        assert_eq!(
+            linkable(&sets),
+            [String::new(), apart.clone(), String::new()]
+        );
+        assert_eq!(linkable(&sets[..2]), [String::new(), inner + &apart]);
     }
 }

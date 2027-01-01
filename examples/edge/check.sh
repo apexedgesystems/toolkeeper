@@ -2926,6 +2926,7 @@ if [ -n "$tags" ]; then
 	: >"$tags"
 	grep -qx "$name" "$0.without" 2>/dev/null ||
 		printf '  <compound kind="namespace">\n    <name>%s</name>\n  </compound>\n' shared "$name" >"$tags"
+	cat "$0.tags$(printf '%s' "$name" | tr / .)" >>"$tags" 2>/dev/null
 fi
 case $config in
 *"WARNINGS = NO"*) ;;
@@ -3025,6 +3026,14 @@ expect "doxygen: a set's pages have its directory as input without the sets nest
 	"$(of 10 src/one)"
 expect "doxygen: what the others link by leaves out a scope that more than one set holds" 0 0 '^<name>src/two</name> $' \
 	"$(grep -o '<name>.*' out/src/two/doxygen.links | tr '\n' ' ')"
+# A namespace of one set's own, beside one whose members another documents.
+namespace() { printf '  <compound kind="namespace">\n    <name>%s</name>\n%s  </compound>\n' "$1" "$2"; }
+namespace own::within '' >doxygen.tagssrc.two
+namespace own $'    <member kind="function">\n    </member>\n' >doxygen.tagssrc.one
+"$TK" doxygen --output within --input src --per inc >/dev/null 2>&1
+expect "doxygen: and a namespace within one whose members another set documents, which would lose its page" 0 0 '^<name>src/two</name>  <name>src/one</name> <name>own</name> $' \
+	"$(grep -o '<name>.*' within/src/two/doxygen.links | tr '\n' ' ') $(grep -o '<name>.*' within/src/one/doxygen.links | tr '\n' ' ')"
+rm -r within doxygen.tagssrc.*
 expect "doxygen: the index page names the project and links to each set, a nested one by what it adds" 0 0 \
 	'^<title>demo</title> src/one/html/index.html">src/one< src/one/nested/html/index.html">nested< src/two/html/index.html">src/two< $' \
 	"$(grep -o -e '<title>.*' -e 'src/[^>]*>[^<]*<' out/index.html | tr '\n' ' ')"

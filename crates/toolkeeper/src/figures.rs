@@ -207,6 +207,13 @@ impl Figures {
             .collect::<Result<Vec<_>, _>>()?;
         dirs.sort();
         dirs.dedup();
+        // The rows are in the order of the names they show, wherever the
+        // root is among the directories.
+        let name = |dir: &PathBuf| match dir.strip_prefix(root).unwrap_or(dir).to_string_lossy() {
+            name if name.is_empty() => ".".to_owned(),
+            name => name.into_owned(),
+        };
+        dirs.sort_by_cached_key(&name);
         let mut rows = vec![Counts::default(); dirs.len() + 1];
         for (file, counts) in &self.0 {
             let file = absolute(file)?;
@@ -220,13 +227,7 @@ impl Figures {
             let _ = write!(text, " {metric} |");
         }
         text.push_str("\n| --- | --- | --- | --- | --- | --- |\n");
-        let named =
-            dirs.iter().map(
-                |dir| match dir.strip_prefix(root).unwrap_or(dir).to_string_lossy() {
-                    name if name.is_empty() => "`.`".to_owned(),
-                    name => format!("`{name}`"),
-                },
-            );
+        let named = dirs.iter().map(|dir| format!("`{}`", name(dir)));
         for (name, counts) in named.chain(["other files".to_owned()]).zip(rows) {
             if name == "other files" && counts == Counts::default() {
                 continue;
