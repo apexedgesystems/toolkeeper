@@ -106,6 +106,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `--hook <name>`   | Run the tier `[hooks]` gives this git hook, so not with `--tier`; `pre-commit` implies `--staged`. |
 | `--report <file>` | Write the results as JSON (optional).                                                              |
 | `--verbose`       | Print what a tool given files prints when it passes as well (optional).                            |
+| `--no-skip`       | A selected tool that has no file to read is exit 2 (optional).                                     |
 
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
@@ -152,7 +153,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `coverage`      | `toolkeeper coverage --input <file> [--floor <metric=percent>]... [--group <dir>]... [--summary <file>]`                                                    | Prints the figures of a report another tool wrote, in any language.                                                  |
 | `coverage`      | `toolkeeper coverage --clean --profiles <dir>`                                                                                                              | Removes the profiles earlier runs left.                                                                              |
 | `flags`         | `toolkeeper flags sanitizers [<name>...] [--link] [--rust]`                                                                                                 | Prints the flags of a [sanitizer build](#sanitizer-builds), one to a line. It reads no manifest.                     |
-| `flags`         | `toolkeeper flags coverage [--mcdc] [--link]`                                                                                                               | Prints the flags of a build with Clang's [coverage](#coverage) instrumentation, one to a line. It reads no manifest. |
+| `flags`         | `toolkeeper flags coverage [--mcdc] [--link] [--profiles <dir>]`                                                                                            | Prints the flags of a build with Clang's [coverage](#coverage) instrumentation, one to a line. It reads no manifest. |
 | `command`       | `toolkeeper command <tool>`                                                                                                                                 | Prints the command line of a [build tool](#build-tools), one word a line.                                            |
 | `ccache`        | `toolkeeper ccache --stats \| --zero \| --clear`                                                                                                            | Prints or zeroes the statistics of the manifest's ccache, or empties its cache.                                      |
 | `sccache`       | `toolkeeper sccache --stats \| --zero`                                                                                                                      | The same for sccache, which has no option to empty its cache.                                                        |
@@ -192,11 +193,11 @@ The options of `run` alone are in its table.
 | `--output <path>`          | `upx`, `doxygen`, `coverage`, `sbom`                      | `upx`: the file written, in place of the input being changed where it is (optional). `doxygen`, `coverage`: the directory written into. `sbom`: the file written.                                                                                                                                                                                                                         |
 | `--unpack`                 | `upx`                                                     | Write the file as it was before it was packed (optional).                                                                                                                                                                                                                                                                                                                                 |
 | `--test`                   | `upx`                                                     | Check that the file is packed and unpacks whole, and write nothing (optional).                                                                                                                                                                                                                                                                                                            |
-| `--allow-unpacked`         | `upx`                                                     | A file UPX does not pack is no error (optional).                                                                                                                                                                                                                                                                                                                                          |
+| `--allow-unpacked`         | `upx`                                                     | A file UPX declines to pack is no error (optional).                                                                                                                                                                                                                                                                                                                                       |
 | `--jobs <n>`               | `run`, `doxygen`                                          | Tool processes at once, `run`'s version queries included (default: every core).                                                                                                                                                                                                                                                                                                           |
 | `--per <name>`             | `doxygen`                                                 | One set of pages for each directory under the inputs that holds an entry of this name; repeatable (optional).                                                                                                                                                                                                                                                                             |
 | `--warnings-as-errors`     | `doxygen`                                                 | Exit 1 when Doxygen warned (optional).                                                                                                                                                                                                                                                                                                                                                    |
-| `--profiles <dir>`         | `coverage`                                                | The directory searched for `.profraw` files.                                                                                                                                                                                                                                                                                                                                              |
+| `--profiles <dir>`         | `coverage`, `flags`                                       | `coverage`: the directory searched for `.profraw` files. `flags`: the directory the programs write them into (optional).                                                                                                                                                                                                                                                                  |
 | `--ignore <regex>`         | `coverage`                                                | Leave out the source files whose path matches (optional).                                                                                                                                                                                                                                                                                                                                 |
 | `--link`                   | `flags`                                                   | Print the flags of the link, in place of the compile's (optional).                                                                                                                                                                                                                                                                                                                        |
 | `--rust`                   | `flags`                                                   | Print the flags of rustc, for `RUSTFLAGS`, in place of a C or C++ compiler's (optional).                                                                                                                                                                                                                                                                                                  |
@@ -227,16 +228,18 @@ an option ahead of it is refused.
 
 ## Exit Codes
 
-| Code | Meaning                                                                                                                                                                                                                                                        |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                   |
-| 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; the tool a [build command](#build-commands) ran failed, or warned under `--warnings-as-errors`; or a coverage figure is under its `--floor`.                             |
-| 2    | A tool was unusable, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
+| Code | Meaning                                                                                                                                                                                                                                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                                                             |
+| 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; the tool a [build command](#build-commands) ran failed, or warned under `--warnings-as-errors`; or a coverage figure is under its `--floor`.                                                                       |
+| 2    | A tool was unusable, or under `--no-skip` had no file to read, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
 
 A run in which every selected tool was `skipped` for want of matching
 files exits 0, as a commit that stages none of the tools' files must. A
-gate on the whole project names at least one tool that runs for the whole
-project, or reads each tool's `result` in the [report](#reports).
+gate that must have checked something is run with `--no-skip`: a selected
+tool that no file matched, or whose files the compile database holds none
+of, is then `SKIPPED` in the table, `skipped` in the
+[report](#reports), and the run exits 2.
 
 ---
 
@@ -904,13 +907,17 @@ it:
 include(FetchContent)
 FetchContent_Declare(toolkeeper
   GIT_REPOSITORY https://github.com/apexedgesystems/toolkeeper
-  GIT_TAG v0.2.0)
+  GIT_TAG <commit>)
 FetchContent_MakeAvailable(toolkeeper)
 toolkeeper_init()
 ```
 
+`GIT_TAG` names the revision this README is of: the functions below are
+not in `v0.2.0`, the last release, so until the next one it is a commit.
 The executable is then built by cargo into the project's build directory
-at configure time, unless `TOOLKEEPER_EXECUTABLE` names one.
+at configure time, from the checkout the module was read from, so the two
+are of one revision; `TOOLKEEPER_EXECUTABLE` names an executable to call
+instead, which must then be of that revision.
 `-DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER=<dir>` uses a local checkout.
 
 A library that other projects fetch and build looks for toolkeeper in its own
@@ -992,17 +999,17 @@ file for each tool a build calls (`ToolkeeperUpx.cmake`,
 loads it alone, and the comment above a function in its file is that
 function's reference.
 
-| Function                                                                                                                                                                              | Result                                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                                                  | The check targets, and where the manifest's tools are.       |
-| `toolkeeper_ccache([REQUIRED])`                                                                                                                                                       | The compiler is started through ccache.                      |
-| `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                                                         | clang-tidy runs beside each compile.                         |
-| `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                                                       | clang-tidy runs on a target's CUDA sources.                  |
-| `toolkeeper_sanitizers([<name>...])`                                                                                                                                                  | The targets are built with the compiler's sanitizers.        |
-| `toolkeeper_coverage([<target>...] [MCDC] [REQUIRED])`                                                                                                                                | The targets are built with Clang's coverage instrumentation. |
-| `toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [FLOORS <metric=percent>...] [REQUIRED])` | A target that writes the coverage report.                    |
-| `toolkeeper_doxygen(<name> [INPUT <path>...] [PER <name>...] [OUTPUT <dir>] [SET <KEY=value>...] [WARNINGS_AS_ERRORS] [REQUIRED])`                                                    | A target that generates documentation.                       |
-| `toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED])`                                                       | The target's file is packed with UPX at each link.           |
+| Function                                                                                                                                                                              | Result                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                                                  | The check targets, and where the manifest's tools are.                                       |
+| `toolkeeper_ccache([REQUIRED])`                                                                                                                                                       | The compiler is started through ccache.                                                      |
+| `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                                                         | clang-tidy runs beside each compile.                                                         |
+| `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                                                       | clang-tidy runs on a target's CUDA sources.                                                  |
+| `toolkeeper_sanitizers([<name>...])`                                                                                                                                                  | The targets are built with the compiler's sanitizers.                                        |
+| `toolkeeper_coverage([<target>...] [MCDC] [PROFILES <dir>] [REQUIRED])`                                                                                                               | The targets are built with Clang's coverage instrumentation.                                 |
+| `toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [FLOORS <metric=percent>...] [REQUIRED])` | A target that writes the coverage report.                                                    |
+| `toolkeeper_doxygen(<name> [INPUT <path>...] [PER <name>...] [OUTPUT <dir>] [SET <KEY=value>...] [WARNINGS_AS_ERRORS] [REQUIRED])`                                                    | A target that generates documentation.                                                       |
+| `toolkeeper_upx(<target> [OUTPUT <file>] [ARGS <argument>...] [CONFIGURATIONS <configuration>...] [ALLOW_UNPACKED] [REQUIRED])`                                                       | The target's file is packed with UPX at each link, or into `OUTPUT`, a copy the build keeps. |
 
 What holds for each of them:
 
@@ -1122,14 +1129,17 @@ toolkeeper_coverage_report(coverage OBJECTS mylib_test)
   library hands the instrumentation to what links it, in this build only.
 - The instrumentation is Clang's. With another compiler nothing is
   instrumented and the configure step says so; with `REQUIRED` it stops.
-- A program built so writes a `.profraw` file when it ends: where the
-  environment variable `LLVM_PROFILE_FILE` says, or else `default.profraw`
-  where it ran. Tests that run at once each need a file of their own,
-  which the test property `ENVIRONMENT` gives each:
-  `LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/<test>.profraw`.
+- A program built so writes its profile when it ends into `PROFILES`, the
+  directory `profiles` of the build unless named, whatever directory it
+  runs in: one `.profraw` file for each program, which its runs add to,
+  those at once as well, so tests run in parallel need nothing more.
+  `LLVM_PROFILE_FILE` in a run's environment names another file.
+- A program's file holds every run since it was made, so a session is:
+  `toolkeeper coverage --clean --profiles <dir>`, the tests, the report.
 - `toolkeeper_coverage_report(<name> OBJECTS ...)` defines the target
   `<name>`. Built, it merges every `.profraw` file under `PROFILES`, the
-  build directory unless named, and lays the result over `OBJECTS`, the
+  build's `profiles` directory unless named, and lays the result over
+  `OBJECTS`, the
   instrumented executables and shared libraries; a static library's code
   is in what links it. An interface or object library among them has no
   file to read and is left out: its code is in the targets that use it.
@@ -1155,6 +1165,11 @@ toolkeeper_coverage_report(coverage OBJECTS mylib_test)
   as they are, which are the ones that wrote the profiles. An object that
   is not there is left out, by name; with no object there, or no profile,
   it fails. The order is therefore: build, run the tests, build `<name>`.
+- A profile older than each of `OBJECTS` was written before any of them
+  was linked, by an earlier build: it is left out and the report says so,
+  and with no other profile the report fails, the programs not having
+  run. A profile copied from elsewhere keeps its place by being copied
+  after the programs.
 - llvm-cov reads the profiles of the Clang of its own release, so the
   manifest's version of it is the compiler's.
 
@@ -1206,6 +1221,10 @@ what follows holds for both.
   same is generated again only when another's tag file is not. A file that
   an `@INCLUDE`d file names, or one in a directory the Doxyfile names, is
   not seen. Without an `INPUT` each run generates.
+- It is also generated again when what it wrote is gone: the first page of
+  the HTML, `html/index.html`, `latex/refman.tex` or `xml/index.xml`, each
+  where the Doxyfile has that output written and by the directory it names
+  for it, or a set's tag file.
 - Every run ends with the number of warnings Doxygen gave, and prints
   them, for pages that were up to date as well.
   `WARNINGS_AS_ERRORS` fails the target when there is one. What Doxygen
@@ -1229,13 +1248,17 @@ toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)
 
 - The executable, or the shared or module library, is packed in place as
   the last step of its link, so what the build runs, tests and installs is
-  the packed file. With `OUTPUT <file>` it is left as linked and the
-  packed file is written there: from the current binary directory when
-  the path is relative, or an absolute path written with generator
-  expressions, as in
-  `OUTPUT "$<TARGET_FILE_DIR:app>/packed/$<TARGET_FILE_NAME:app>"`. Its
-  directory is made, the build's `clean` removes it and nothing installs
-  it.
+  the packed file.
+- With `OUTPUT <file>` it is left as linked and the packed file is a copy
+  the build keeps, made by the target `<target>-upx`, which is part of
+  `all`. The copy is packed again when the target is linked again, when
+  the manifest's `args`, `ARGS` or UPX itself change, and when it is
+  missing; a build with none of those does nothing. Its directory is made,
+  the build's `clean` removes it and nothing installs it.
+- `OUTPUT` is a file the build knows before it links: a path from the
+  current binary directory, or an absolute one, as in
+  `OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/packed/app"`. Of the generator
+  expressions it may hold `$<CONFIG>` and no other.
 - A shared library that another target of the build links is packed into
   `OUTPUT`, not in place: the linker does not read a packed library, and
   the link after it fails with undefined references. The loader does read
@@ -1243,18 +1266,21 @@ toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)
   program runs.
 - A rule of the project's that reads the packed file, to bundle it for
   one, names `OUTPUT` among its `DEPENDS` and is run after the pack. A
-  path written with generator expressions is not known to the build as
-  the pack's: such a rule depends on the target.
+  rule in another directory depends on the target `<target>-upx` as well.
 - `ARGS` go to UPX after the manifest's `args`, ahead of the file; without
   either UPX chooses the compression. UPX prints a banner and a table for
   each file: `-qq` among them leaves one line for a file it packs, and its
   reason for one it does not.
 - With `CONFIGURATIONS` only those builds pack. Packing adds to every
-  link, and a debugger finds no `main` in a packed executable.
-- With `ALLOW_UNPACKED` a file UPX does not pack, one that is too small or
-  of a kind it does not know, is no error: it stays as it was, `OUTPUT`
-  becomes a copy of it, and the build says so. Without it such a file
-  fails the build with UPX's message.
+  link, and a debugger finds no `main` in a packed executable. A build
+  directory that is configured again for a build that does not pack keeps
+  no copy the earlier one left at `OUTPUT`.
+- With `ALLOW_UNPACKED` a file UPX declines, one that is packed already or
+  would not get smaller, is no error: it stays as it was, `OUTPUT` becomes
+  a copy of it, and the build says so. Without it such a file fails the
+  build. A UPX that fails, on an option it does not know or a file of a
+  kind it does not read, fails the build either way and leaves no
+  `OUTPUT`: UPX tells the two apart by its exit status, 2 and 1.
 - A target that is not an executable or a shared or module library the
   project builds is refused when configuring.
 
@@ -1268,9 +1294,9 @@ toolkeeper upx --input build/app --output dist/app -- --best
 toolkeeper upx --test --input dist/app
 toolkeeper upx --unpack --input dist/app --output build/app.unpacked
 toolkeeper doxygen --output build/docs --input include --input src -- GENERATE_LATEX=NO
-make CC=clang CFLAGS="$(toolkeeper flags coverage --mcdc | xargs)" LDFLAGS="$(toolkeeper flags coverage --link)"
-toolkeeper coverage --clean --profiles build      # then run the tests
-toolkeeper coverage --profiles build --output build/coverage -- build/app_test
+make CC=clang CFLAGS="$(toolkeeper flags coverage --mcdc --profiles build/profiles | xargs)" LDFLAGS="$(toolkeeper flags coverage --link)"
+toolkeeper coverage --clean --profiles build/profiles      # then run the tests
+toolkeeper coverage --profiles build/profiles --output build/coverage -- build/app_test
 toolkeeper clang-tidy -- src/app.c -- -std=c11 -Iinclude
 toolkeeper sbom --output build/sbom.cdx.json -- --skip-dirs build
 ```
@@ -1298,6 +1324,11 @@ find dist -type f -print0 | xargs -0 -n 1 -P 8 toolkeeper upx --test --input
 `--unpack` and `--test` are given the manifest's `args` as packing is, so
 one that keeps UPX quiet does there too. A file that is not packed fails
 both, as one that is damaged does.
+
+Packing exits 1 for a file UPX declines, and 0 with `--allow-unpacked`,
+which then writes `--output` as a copy that is not packed. It exits 1 for
+a UPX that fails, whatever is allowed. No `--output` is left by a call
+that exits 1.
 
 A compiler cache is started by the build itself, ahead of the compiler.
 `toolkeeper command <tool>` prints the command line of a tool the build
@@ -1958,12 +1989,15 @@ The [examples](#examples) show a job.
   [build commands](#build-commands) for UPX, Doxygen, the coverage report
   and the other tools, and asks for the flags of a build, by lines of its
   own.
-- `toolkeeper_upx()` and `toolkeeper_clang_tidy_cuda()` called from another
-  directory than the one that creates the target, or with an alias, are
-  stopped by CMake. With a multi-configuration generator every
-  configuration that packs writes the one `OUTPUT` unless that holds
-  `$<CONFIG>`. A configuration that does not pack leaves an earlier
-  `OUTPUT` where it is.
+- `toolkeeper_upx()` without `OUTPUT` and `toolkeeper_clang_tidy_cuda()`
+  called from another directory than the one that creates the target, or
+  either with an alias, are stopped by CMake.
+- A build directory of several configurations keeps a packed copy for
+  each: `OUTPUT` holds `$<CONFIG>` there, and `CONFIGURATIONS` is for
+  packing in place alone. A call that asks otherwise is refused.
+- A packed copy is not made again because UPX would now pack a file it
+  declined: the copy `ALLOW_UNPACKED` left is current until the target is
+  linked again or what UPX is called with changes.
 - The functions have been built with the Unix Makefiles and Ninja
   generators, and `toolkeeper_upx()` with Ninja Multi-Config as well.
 - `toolkeeper_clang_tidy_cuda()` gives Clang the target's include
@@ -2037,8 +2071,9 @@ Complete projects: [examples/cmake_demo](examples/cmake_demo) is the
 after `toolkeeper image` there; and
 [examples/build_demo](examples/build_demo) is built in an image that
 copies the share, with its compiler cache, clang-tidy, UPX, coverage and
-documentation each called through a function. Its `run.sh` builds the two
-images and checks what each tool did.
+documentation each called through a function, and again by its `Makefile`,
+which calls the executable for each. Its `run.sh` builds the two images
+and checks what each tool did.
 [examples/edge/check.sh](examples/edge/check.sh) runs the edge cases.
 
 ---

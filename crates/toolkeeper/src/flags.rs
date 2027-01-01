@@ -3,6 +3,8 @@
 //! version: this reads no manifest and runs nothing, and every kind of build
 //! is given the same flags.
 
+use std::path::{Path, PathBuf};
+
 /* ----------------------------- Constants ----------------------------- */
 
 /// The names sanitizers go by, and the compiler's name for each.
@@ -69,29 +71,41 @@ fn sanitizers(words: &[String], rust: bool) -> Result<Vec<String>, String> {
 /// that writes the profile. Threads that count at once lose counts unless
 /// each is atomic, and a lost one can make code that ran read as never run.
 /// `mcdc` records modified condition/decision coverage as well.
-fn coverage(link: bool, mcdc: bool) -> Vec<String> {
-    let flags: &[&str] = if link {
-        &["-fprofile-instr-generate"]
-    } else {
-        &[
-            "-fprofile-instr-generate",
-            "-fcoverage-mapping",
-            "-fprofile-update=atomic",
-            "-fcoverage-mcdc",
-        ][..if mcdc { 4 } else { 3 }]
-    };
-    flags.iter().map(|&flag| flag.to_owned()).collect()
+///
+/// With `profiles` a program compiled so writes its profile into that
+/// directory, unless `LLVM_PROFILE_FILE` says where: one file for each
+/// program, which runs of it at once and one after another add to, by the
+/// runtime's `%m`. Without it each run writes `default.profraw` where it is
+/// started, over the last one's.
+fn coverage(link: bool, mcdc: bool, profiles: Option<&Path>) -> Result<Vec<String>, String> {
+    if link {
+        return Ok(vec!["-fprofile-instr-generate".to_owned()]);
+    }
+    let mut record = "-fprofile-instr-generate".to_owned();
+    if let Some(dir) = profiles {
+        let dir = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = dir.to_str().filter(|d| !d.contains(['%', '\n']));
+        let dir = dir.ok_or("--profiles: a path the runtime reads as written, so no % in it")?;
+        record = format!("{record}={dir}/%m.profraw");
+    }
+    let more = ["-fcoverage-mapping", "-fprofile-update=atomic"];
+    let flags = std::iter::once(record).chain(more.map(str::to_owned));
+    Ok(flags
+        .chain(mcdc.then(|| "-fcoverage-mcdc".to_owned()))
+        .collect())
 }
 
 /* ----------------------------- API ----------------------------- */
 
 /// What narrows the flags asked for: the link's in place of the compile's,
-/// rustc's in place of a C or C++ compiler's, MC/DC recorded as well.
-#[derive(Clone, Copy, Default)]
+/// rustc's in place of a C or C++ compiler's, MC/DC recorded as well, the
+/// directory the programs write their profiles into.
+#[derive(Clone, Default)]
 pub struct Kind {
     pub link: bool,
     pub rust: bool,
     pub mcdc: bool,
+    pub profiles: Option<PathBuf>,
 }
 
 /// The flags `words` ask for, the first the subject and the rest its own.
@@ -99,18 +113,20 @@ pub struct Kind {
 /// # Errors
 /// No subject, one there is not, or words or a kind the subject does not
 /// take.
-pub fn of(words: &[String], kind: Kind) -> Result<Vec<String>, String> {
+pub fn of(words: &[String], kind: &Kind) -> Result<Vec<String>, String> {
     let (subject, names) = words
         .split_first()
         .ok_or("flags needs a subject: sanitizers or coverage")?;
     match subject.as_str() {
-        "sanitizers" if kind.mcdc => Err("--mcdc is for flags coverage".to_owned()),
+        "sanitizers" if kind.mcdc || kind.profiles.is_some() => {
+            Err("--mcdc and --profiles are for flags coverage".to_owned())
+        }
         "sanitizers" => sanitizers(names, kind.rust),
         "coverage" if kind.rust => {
             Err("flags coverage gives Clang's; cargo-llvm-cov sets rustc's".to_owned())
         }
         "coverage" if !names.is_empty() => Err("flags coverage takes no name".to_owned()),
-        "coverage" => Ok(coverage(kind.link, kind.mcdc)),
+        "coverage" => coverage(kind.link, kind.mcdc, kind.profiles.as_deref()),
         other => Err(format!(
             "flags has no subject `{other}`; it has sanitizers and coverage"
         )),
@@ -130,7 +146,7 @@ mod tests {
             rust,
             ..Kind::default()
         };
-        of(&words, kind).map(|flags| flags.join(" "))
+        of(&words, &kind).map(|flags| flags.join(" "))
     }
 
     /// @test Each short name is the sanitizer so called, another name goes
@@ -168,16 +184,19 @@ mod tests {
     /// @test No subject, and one there is not, are refused.
     #[test]
     fn a_subject_is_one_there_is() {
-        assert!(of(&[], Kind::default()).is_err());
-        assert!(of(&["nosuch".to_owned()], Kind::default()).is_err());
+        assert!(of(&[], &Kind::default()).is_err());
+        assert!(of(&["nosuch".to_owned()], &Kind::default()).is_err());
     }
 
     /// @test Coverage's flags are the compile's, with MC/DC when asked, and
     /// the link takes the one that adds the runtime. It takes no name and
-    /// has none for rustc, and the sanitizers take no MC/DC.
+    /// has none for rustc, and the sanitizers take no MC/DC. A directory
+    /// for the profiles is the compile's to say, a file there for each
+    /// program, and one the runtime would read a pattern in is refused.
     #[test]
     fn coverage_is_the_compiles_or_the_links() {
-        let coverage = |kind| of(&["coverage".to_owned()], kind).map(|flags| flags.join(" "));
+        let coverage =
+            |kind: Kind| of(&["coverage".to_owned()], &kind).map(|flags| flags.join(" "));
         let compile = "-fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic";
         assert_eq!(coverage(Kind::default()).unwrap(), compile);
         let mcdc = Kind {
@@ -185,9 +204,24 @@ mod tests {
             ..Kind::default()
         };
         assert_eq!(
-            coverage(mcdc).unwrap(),
+            coverage(mcdc.clone()).unwrap(),
             format!("{compile} -fcoverage-mcdc")
         );
+        let into = |dir: &str, link| Kind {
+            link,
+            profiles: Some(dir.into()),
+            ..Kind::default()
+        };
+        assert_eq!(
+            coverage(into("/b/profiles", false)).unwrap(),
+            compile.replacen(' ', "=/b/profiles/%m.profraw ", 1)
+        );
+        assert_eq!(
+            coverage(into("/b/profiles", true)).unwrap(),
+            "-fprofile-instr-generate"
+        );
+        assert!(coverage(into("/b/100%", false)).is_err());
+        assert!(of(&["sanitizers".to_owned()], &into("/b", false)).is_err());
         let link = Kind {
             link: true,
             mcdc: true,
@@ -200,7 +234,7 @@ mod tests {
         };
         assert!(coverage(rust).is_err());
         let named = ["coverage".to_owned(), "lines".to_owned()];
-        assert!(of(&named, Kind::default()).is_err());
-        assert!(of(&["sanitizers".to_owned()], mcdc).is_err());
+        assert!(of(&named, &Kind::default()).is_err());
+        assert!(of(&["sanitizers".to_owned()], &mcdc).is_err());
     }
 }

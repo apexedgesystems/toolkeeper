@@ -183,29 +183,45 @@ pub fn upx(
         }
         command.arg("-o").arg(output);
     }
-    if ran(command.arg(&input), false)? {
+    let status = command
+        .arg(&input)
+        .status()
+        .map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
+    if status.success() {
         return Ok(0);
     }
-    let input = input.display();
-    let failure = match what {
-        Upx::Pack { allow: true } => None,
-        Upx::Pack { allow: false } => Some(format!("UPX did not pack {input}")),
-        Upx::Unpack => Some(format!("UPX did not unpack {input}")),
-        Upx::Test => Some(format!("{input} does not pass UPX's test of a packed file")),
+    // UPX exits 2 where it declines the file and 1 where it fails: a file
+    // packed already or one that would not get smaller against an option
+    // it does not know or a file it cannot write.
+    let declined = status.code() == Some(2);
+    let shown = input.display();
+    let (failure, allowed) = match what {
+        Upx::Pack { allow } if declined => (format!("UPX did not pack {shown}"), *allow),
+        Upx::Pack { .. } => (format!("UPX failed on {shown} ({status})"), false),
+        Upx::Unpack => (format!("UPX did not unpack {shown}"), false),
+        Upx::Test => (
+            format!("{shown} does not pass UPX's test of a packed file"),
+            false,
+        ),
     };
-    if let Some(failure) = failure {
+    if !allowed {
+        // What UPX wrote before it stopped is no packed file.
+        if let Some(output) = &output {
+            match std::fs::remove_file(output) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(at(output)(e)),
+                _ => {}
+            }
+        }
         crate::complain(&failure);
         return Ok(1);
     }
     match &output {
         Some(output) => {
-            std::fs::copy(input.to_string(), output).map_err(at(output))?;
+            std::fs::copy(&input, output).map_err(at(output))?;
             let output = output.display();
-            crate::complain(&format!(
-                "UPX did not pack {input}: {output} is a copy that is not packed"
-            ));
+            crate::complain(&format!("{failure}: {output} is a copy that is not packed"));
         }
-        None => crate::complain(&format!("UPX did not pack {input}: it stays as it was")),
+        None => crate::complain(&format!("{failure}: it stays as it was")),
     }
     Ok(0)
 }
@@ -245,6 +261,38 @@ pub fn coverage_clean(dir: &Path) -> Result<u8, String> {
     Ok(0)
 }
 
+/// The profiles under `dir` that runs of `built`, the instrumented
+/// executables and libraries there are, may have written, in order. A
+/// profile older than each of those was written before any of them was
+/// linked: it is an earlier build's, and is left out by count. With none
+/// left the programs have not run, which is an error.
+fn recorded(dir: &Path, built: &[&String]) -> Result<Vec<PathBuf>, String> {
+    let mut raw = Vec::new();
+    if dir.try_exists().map_err(at(dir))? {
+        profiles(dir, &mut raw)?;
+    }
+    raw.sort();
+    let dir = dir.display();
+    if raw.is_empty() {
+        return Err(format!(
+            "no .profraw file under {dir}: run the instrumented programs first"
+        ));
+    }
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let linked = built.iter().filter_map(|o| modified(Path::new(o))).min();
+    let found = raw.len();
+    raw.retain(|profile| !matches!((modified(profile), linked), (Some(p), Some(l)) if p < l));
+    if raw.len() < found {
+        let earlier = format!("{} of the {found} profiles under {dir}", found - raw.len());
+        let why = "older than each of the programs, so an earlier build's";
+        if raw.is_empty() {
+            return Err(format!("{earlier} are {why}: run the programs first"));
+        }
+        crate::complain(&format!("{earlier} are {why}, and are left out"));
+    }
+    Ok(raw)
+}
+
 /// Write a coverage report into the directory `output` from the profiles
 /// under `profiles`, which the instrumented programs wrote, and from
 /// `objects`, the instrumented executables and libraries that hold the
@@ -274,16 +322,6 @@ pub fn coverage(
             profdata.display()
         ));
     }
-    let profiles_dir = absolute(profiles_dir)?;
-    let mut raw = Vec::new();
-    profiles(&profiles_dir, &mut raw)?;
-    raw.sort();
-    if raw.is_empty() {
-        return Err(format!(
-            "no .profraw file under {}: run the instrumented programs first",
-            profiles_dir.display()
-        ));
-    }
     // An object that was not built has nothing to report, and the rest do.
     let (built, absent): (Vec<&String>, Vec<&String>) =
         objects.iter().partition(|o| Path::new(o).is_file());
@@ -299,6 +337,7 @@ pub fn coverage(
         }
         .to_owned());
     }
+    let raw = recorded(&absolute(profiles_dir)?, &built)?;
     let output = absolute(output)?;
     std::fs::create_dir_all(&output).map_err(at(&output))?;
     // The maps go to llvm-cov as one object. Where there are none to take,

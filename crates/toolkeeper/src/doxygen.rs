@@ -341,11 +341,42 @@ fn count(said: &str) -> usize {
     said.lines().filter(|line| begins(line)).count()
 }
 
-/// Whether `product` is there and was made `from` what the file `record`
-/// holds. Where it is not the record is taken away: with none the next run
-/// generates again, whatever stops this one.
-fn up_to_date(product: &Path, record: &Path, from: &str) -> Result<bool, String> {
-    if product.is_file() && std::fs::read_to_string(record).is_ok_and(|old| old == from) {
+/// The outputs Doxygen has a switch for, each with whether it is written
+/// unless switched off, the setting that names its directory, that
+/// directory's own name and the file Doxygen writes there whatever it reads.
+const OUTPUTS: [(&str, bool, &str, &str, &str); 3] = [
+    ("GENERATE_HTML", true, "HTML_OUTPUT", "html", "index.html"),
+    (
+        "GENERATE_LATEX",
+        true,
+        "LATEX_OUTPUT",
+        "latex",
+        "refman.tex",
+    ),
+    ("GENERATE_XML", false, "XML_OUTPUT", "xml", "index.xml"),
+];
+
+/// One file of each output the configuration `config` has Doxygen write
+/// under `dir`: while they are there, the pages are.
+fn written(call: &Call, config: &str, dir: &Path) -> Vec<PathBuf> {
+    let text = format!("{}\n{config}", call.doxyfile);
+    let outputs = OUTPUTS.iter().filter(|(switch, default, ..)| {
+        value_of(&text, switch).map_or(*default, |v| {
+            !["no", "false", "0"].contains(&v.to_ascii_lowercase().as_str())
+        })
+    });
+    let file = |(_, _, key, name, file): &(_, _, &str, &str, &str)| {
+        dir.join(value_of(&text, key).unwrap_or(name)).join(file)
+    };
+    outputs.map(file).collect()
+}
+
+/// Whether each of `products` is there and they were made `from` what the
+/// file `record` holds. Where they were not the record is taken away: with
+/// none the next run generates again, whatever stops this one.
+fn up_to_date(products: &[PathBuf], record: &Path, from: &str) -> Result<bool, String> {
+    let there = products.iter().all(|p| p.is_file());
+    if there && std::fs::read_to_string(record).is_ok_and(|old| old == from) {
         return Ok(true);
     }
     if record.exists() {
@@ -362,7 +393,7 @@ fn tags(call: &Call, set: &Set, config: &str, output: &Path) -> Result<bool, Str
     let config = format!("{config}{TAGS_ONLY}GENERATE_TAGFILE = {}\n", quoted(&path)?);
     let record = dir.join("doxygen.tag.from");
     let from = recipe(call, &config, set, &[])?;
-    if up_to_date(&path, &record, &from)? {
+    if up_to_date(std::slice::from_ref(&path), &record, &from)? {
         return Ok(true);
     }
     let (ok, said) = run(call, &config, false)?;
@@ -486,7 +517,9 @@ fn pages(
     std::fs::create_dir_all(dir).map_err(at(dir))?;
     let (record, heard) = (dir.join("doxygen.from"), dir.join("doxygen.warnings"));
     let from = recipe(call, config, set, tags)?;
-    if !set.inputs.is_empty() && up_to_date(&heard, &record, &from)? {
+    let mut products = written(call, config, dir);
+    products.push(heard.clone());
+    if !set.inputs.is_empty() && up_to_date(&products, &record, &from)? {
         return Ok(Made {
             ok: true,
             ran: false,

@@ -1,5 +1,5 @@
 # The image this example is built in: a compiler with the runtime its
-# coverage instrumentation links, CMake with Ninja, and the share of the
+# coverage instrumentation links, CMake with Ninja, make, and the share of the
 # tools image, which holds toolkeeper, its CMake package and the tools the
 # build calls. run.sh builds the share first and names it here.
 ARG SHARE=build-demo-share
@@ -11,6 +11,7 @@ RUN apt-get update \
       cmake=3.28* \
       libc6-dev=2.39* \
       libclang-rt-18-dev=1:18* \
+      make=4.3* \
       ninja-build=1.11* \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=share /opt/toolkeeper /opt/toolkeeper

@@ -9,19 +9,28 @@
 # ==============================================================================
 include_guard(GLOBAL)
 
-# toolkeeper_coverage([<target>...] [MCDC] [REQUIRED])
+# toolkeeper_coverage([<target>...] [MCDC] [PROFILES <dir>] [REQUIRED])
 #
 # Compiles the C and C++ sources of each <target>, and links it, with Clang's
 # source-based coverage instrumentation; without a target, of every target
 # made after the call in its directory and below. An interface library hands
 # the instrumentation to what links it, in this build only. With MCDC the
 # instrumentation also records modified condition/decision coverage. A
-# program built so writes a .profraw file when it ends, where
-# LLVM_PROFILE_FILE says or as default.profraw where it ran. The flags are
-# those `toolkeeper flags coverage` prints. The instrumentation is Clang's:
-# with another compiler nothing is instrumented.
+# program built so writes its profile into PROFILES when it ends, the
+# directory `profiles` of the build unless named: one file for each program,
+# which runs of it at once and one after another add to. LLVM_PROFILE_FILE
+# in a run's environment names another file. The flags are those
+# `toolkeeper flags coverage` prints. The instrumentation is Clang's: with
+# another compiler nothing is instrumented.
 function(toolkeeper_coverage)
-  cmake_parse_arguments(PARSE_ARGV 0 _arg "MCDC;REQUIRED" "" "")
+  cmake_parse_arguments(PARSE_ARGV 0 _arg "MCDC;REQUIRED" "PROFILES" "")
+  if("PROFILES" IN_LIST ARGV AND "${_arg_PROFILES}" STREQUAL "")
+    message(FATAL_ERROR "toolkeeper: toolkeeper_coverage(${ARGV}): PROFILES has no value")
+  endif()
+  if(NOT DEFINED _arg_PROFILES)
+    set(_arg_PROFILES "${CMAKE_BINARY_DIR}/profiles")
+  endif()
+  cmake_path(ABSOLUTE_PATH _arg_PROFILES BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   foreach(_lang C CXX)
     if(CMAKE_${_lang}_COMPILER_LOADED AND NOT CMAKE_${_lang}_COMPILER_ID MATCHES "Clang")
       if(_arg_REQUIRED)
@@ -35,7 +44,7 @@ function(toolkeeper_coverage)
   if(_arg_MCDC)
     set(_mcdc --mcdc)
   endif()
-  _toolkeeper_flags(_compile coverage ${_mcdc})
+  _toolkeeper_flags(_compile coverage ${_mcdc} --profiles "${_arg_PROFILES}")
   _toolkeeper_flags(_link coverage --link)
   set(_compile "$<$<COMPILE_LANGUAGE:C,CXX>:${_compile}>")
   set(_link "$<$<LINK_LANGUAGE:C,CXX>:${_link}>")
@@ -65,9 +74,9 @@ endfunction()
 #                            [FLOORS <metric=percent>...] [REQUIRED])
 #
 # Defines the target <name>, which writes a coverage report with the
-# manifest's llvm-cov: every .profraw file under PROFILES, the build
-# directory unless named, merged and laid over OBJECTS, the instrumented
-# executables and libraries. OUTPUT, <name> under the current binary
+# manifest's llvm-cov: every .profraw file under PROFILES, the directory
+# `profiles` of the build unless named, as for toolkeeper_coverage(), merged
+# and laid over OBJECTS, the instrumented executables and libraries. OUTPUT, <name> under the current binary
 # directory unless named, then holds the annotated sources as HTML with the
 # figures of each directory, the figures as lcov.info and a summary as
 # summary.json. IGNORE leaves out the source files whose path matches it.
@@ -85,7 +94,7 @@ function(toolkeeper_coverage_report _name)
   endif()
   _toolkeeper_call(coverage llvm-cov "no coverage report target is made")
   if(NOT DEFINED _arg_PROFILES)
-    set(_arg_PROFILES "${CMAKE_BINARY_DIR}")
+    set(_arg_PROFILES "${CMAKE_BINARY_DIR}/profiles")
   endif()
   if(NOT DEFINED _arg_OUTPUT)
     set(_arg_OUTPUT "${_name}")

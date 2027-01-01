@@ -2609,14 +2609,15 @@ expect "package: and with NO_CMAKE_FIND_ROOT_PATH it is" 0 $? "^executable=$P/op
 # configured and built with the default generator, and its manifest names
 # the stand-in as its UPX. The stand-in marks the file it is given, or with
 # -o a copy that must not be there yet, as UPX does, records its arguments
-# beside itself, and packs nothing while a file named refuse is beside it:
-# the text of a case ends with every call made so far and whether the
-# executable holds the mark.
+# beside itself, declines with UPX's status 2 while a file named refuse is
+# beside it, and fails with 1 beside one named fail: the text of a case ends
+# with every call made so far and whether the executable holds the mark.
 place upx
 cat >upx <<'S'
 #!/bin/sh
 printf '%s\n' "$*" >>"$0.calls"
-[ -e "$0.refuse" ] && exit 1
+[ -e "$0.refuse" ] && exit 2
+[ -e "$0.fail" ] && exit 1
 for file; do
 	[ "$last" = -o ] && out=$file
 	last=$file
@@ -2661,6 +2662,11 @@ upx_project 'toolkeeper_upx(app ARGS --best --lzma)'
 rm upx.calls
 out=$(upx_build)
 expect "upx: the manifest's args go to UPX, then ARGS, ahead of the file" 0 $? "^calls=-q --best --lzma $P/build/app  packed=1$" "$out"
+sed -i 's/^args = .*/args = ["-q", "-1"]/' toolkeeper.toml
+: >upx.calls
+out=$(upx_build)
+expect "upx: other args in the manifest, and the file is linked and packed in place again" 0 $? "^calls=-q -1 --best --lzma $P/build/app  packed=1$" "$out"
+sed -i 's/^args = .*/args = ["-q"]/' toolkeeper.toml
 upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)'
 : >upx.calls
 out=$(upx_build)
@@ -2669,6 +2675,27 @@ expect "upx: OUTPUT takes the packed file, in a directory made for it, and the e
 printf 'int main(void) { return 1; }\n' >app.c
 out=$(upx_build)
 expect "upx: the next link replaces the packed file" 0 $? " packed=0 1$" "$out $(grep -a -c '^packed$' build/packed/app.upx)"
+# The packed copy is a file of the build's: what the next build does to it
+# follows from what changed, and the executable is linked for none of these.
+upx_copy() { # build, then say whether it linked, UPX's calls and the copy's mark
+	local log
+	: >upx.calls
+	log=$(upx_build)
+	printf 'linked=%s %s copy=%s\n' "$(printf '%s\n' "$log" | grep -c 'Linking')" "$(printf '%s\n' "$log" | tail -n 1)" \
+		"$(grep -a -c '^packed$' build/packed/app.upx 2>/dev/null)"
+}
+expect "upx: a build with nothing new neither links nor packs the copy again" 0 0 "^linked=0 calls= packed=0 copy=1$" "$(upx_copy)"
+rm build/packed/app.upx
+expect "upx: the copy alone removed is packed again" 0 0 "^linked=0 calls=-q -o $P/build/packed/app.upx $P/build/app  packed=0 copy=1$" "$(upx_copy)"
+sed -i 's/^args = .*/args = ["-q", "-1"]/' toolkeeper.toml
+expect "upx: other args in the manifest pack the copy again" 0 0 "^linked=0 calls=-q -1 -o $P/build/packed/app.upx $P/build/app  packed=0 copy=1$" "$(upx_copy)"
+sed -i 's/^args = .*/args = ["-q"]/' toolkeeper.toml
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx ARGS --lzma)'
+expect "upx: and so do other ARGS" 0 0 "^linked=0 calls=-q --lzma -o $P/build/packed/app.upx $P/build/app  packed=0 copy=1$" "$(upx_copy)"
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx ARGS --lzma ALLOW_UNPACKED)'
+expect "upx: and ALLOW_UNPACKED, which says what a copy may be" 0 0 "^linked=0 calls=-q --lzma -o $P/build/packed/app.upx $P/build/app  packed=0 copy=1$" "$(upx_copy)"
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx)'
+upx_copy >/dev/null
 out=$(cmake --build build --target clean 2>&1)
 expect "upx: the build's clean removes the packed file" 0 $? "^left=$" "$(printf '%s\nleft=%s' "$out" "$(ls build/packed 2>&1)")"
 # A rule of the project's that reads the packed file, as one that bundles
@@ -2688,13 +2715,58 @@ out=$(upx_build)
 expect "upx: OUTPUT in a directory below the project's is taken from that directory's own binary directory" 0 $? '^1$' \
 	"$(grep -a -c '^packed$' build/below/packed/tool.upx 2>/dev/null)"
 rm -r below
-# A project that keeps the packed file beside the linked one names it by
-# the target, which is known when the build files are written.
-upx_project 'toolkeeper_upx(app OUTPUT "$<TARGET_FILE_DIR:app>/upx/$<TARGET_FILE_NAME:app>.upx")'
-out=$(upx_build)
-expect "upx: OUTPUT written with generator expressions is the packed file's path" 0 $? '^1$' "$(grep -a -c '^packed$' build/upx/app.upx)"
+# The copy's path may differ by configuration, and by nothing else that is
+# known only once the build files are written.
+upx_project 'toolkeeper_upx(app OUTPUT "$<CONFIG>/app.upx")'
+out=$(upx_build -DCMAKE_BUILD_TYPE=Release)
+expect "upx: OUTPUT may name the configuration" 0 $? '^1$' "$(grep -a -c '^packed$' build/Release/app.upx)"
 out=$(cmake --build build --target clean 2>&1)
-expect "upx: and the build's clean removes that file too" 0 $? "^left=$" "left=$(ls build/upx 2>&1)"
+expect "upx: and the build's clean removes that file too" 0 $? "^left=$" "left=$(ls build/Release 2>&1)"
+# One build directory, configured for a build that packs and then for one
+# that does not: the copy of the first is not left to be taken for the
+# second's.
+upx_project 'toolkeeper_upx(app OUTPUT packed/app.upx CONFIGURATIONS Release)'
+rm -rf build upx.calls
+out=$(upx_build -DCMAKE_BUILD_TYPE=Release)
+expect "upx: a copy is packed in a configuration named" 0 $? '^1$' "$(grep -a -c '^packed$' build/packed/app.upx)"
+out=$(upx_build -DCMAKE_BUILD_TYPE=Debug)
+expect "upx: and is gone once the build directory has a configuration that does not pack" 0 $? '^left=$' "left=$(ls build/packed 2>&1)"
+out=$(upx_build -DCMAKE_BUILD_TYPE=Debug)
+expect "upx: whose next build links nothing" 0 $? '^0$' "$(printf '%s\n' "$out" | grep -c 'Linking')"
+# A build directory of several configurations, which Ninja can write: a
+# copy for each, by a path of its own.
+if [ "${CMAKE_GENERATOR:-}" = Ninja ]; then
+	upx_many() { # <configuration>: build it, then say UPX's calls and the copies there are
+		: >upx.calls
+		cmake --build build --config "$1" >/dev/null 2>&1
+		printf 'rc=%s calls=%s copies=%s\n' $? "$(tr '\n' ' ' <upx.calls)" "$(cd build && find packed -type f 2>/dev/null | sort | tr '\n' ' ')"
+	}
+	upx_project 'toolkeeper_upx(app OUTPUT "packed/$<CONFIG>/app.upx")'
+	rm -rf build
+	cmake -G "Ninja Multi-Config" -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" >/dev/null 2>&1
+	expect "upx: of several configurations the one built has its copy" 0 $? \
+		"^rc=0 calls=-q -o $P/build/packed/Release/app.upx $P/build/Release/app  copies=packed/Release/app.upx $" "$(upx_many Release)"
+	expect "upx: and the next one built has its own beside it" 0 0 \
+		"^rc=0 calls=-q -o $P/build/packed/Debug/app.upx $P/build/Debug/app  copies=packed/Debug/app.upx packed/Release/app.upx $" "$(upx_many Debug)"
+	rm build/packed/Release/app.upx
+	expect "upx: a copy removed is packed again by a build of its configuration" 0 0 \
+		"^rc=0 calls=-q -o $P/build/packed/Release/app.upx $P/build/Release/app  copies=packed/Debug/app.upx packed/Release/app.upx $" "$(upx_many Release)"
+	upx_project 'toolkeeper_upx(app CONFIGURATIONS Release)'
+	rm -rf build
+	cmake -G "Ninja Multi-Config" -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" >/dev/null 2>&1
+	expect "upx: packing in place takes CONFIGURATIONS there: a configuration not named is not packed" 0 $? \
+		"^rc=0 calls= copies= 0$" "$(upx_many Debug) $(grep -a -c '^packed$' build/Debug/app)"
+	expect "upx: and one named is" 0 0 "^rc=0 calls=-q $P/build/Release/app  copies= 1$" "$(upx_many Release) $(grep -a -c '^packed$' build/Release/app)"
+	for call in 'toolkeeper_upx(app OUTPUT packed/app.upx)' 'toolkeeper_upx(app OUTPUT "packed/$<CONFIG>/app.upx" CONFIGURATIONS Release)'; do
+		upx_project "$call"
+		rm -rf build
+		out=$(cmake -G "Ninja Multi-Config" -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+		expect "upx: several configurations keep a copy for each: $call is refused" 1 $? \
+			'this build directory has several configurations and keeps a copy for each, so the path holds $<CONFIG> and CONFIGURATIONS is left out' \
+			"$(printf '%s' "$out" | tr -s '\n ' ' ')"
+	done
+	rm -rf build
+fi
 upx_project 'toolkeeper_upx(app CONFIGURATIONS Release MinSizeRel)'
 rm -rf build upx.calls
 out=$(upx_build -DCMAKE_BUILD_TYPE=Debug)
@@ -2732,6 +2804,16 @@ out=$(upx_build)
 expect "upx: and OUTPUT becomes a copy of it, which is named as not packed" 0 "$(code cmp build/app build/packed/app.upx)" \
 	"^toolkeeper: UPX did not pack $P/build/app: $P/build/packed/app.upx is a copy that is not packed$" "$out"
 rm upx.refuse
+# A UPX that fails, as on an option it does not know, is not a file it
+# declines: the build fails whatever is allowed, and keeps no copy.
+touch upx.fail
+printf 'int main(void) { return 2; }\n' >app.c
+out=$(upx_build)
+expect "upx: ALLOW_UNPACKED does not pass a UPX that fails" 1 "$(($? != 0))" "^toolkeeper: UPX failed on $P/build/app .exit status: 1.$" "$out"
+expect "upx: and the build keeps no copy of that file" 0 0 '^left=$' "left=$(ls build/packed 2>&1)"
+rm upx.fail
+out=$(upx_build)
+expect "upx: so the next build packs it" 0 $? ' packed=0 1$' "$out $(grep -a -c '^packed$' build/packed/app.upx)"
 # The command the function's build step is, given by hand: what it refuses
 # before UPX is started, and what it exits with.
 out=$("$TK" upx 2>&1)
@@ -2764,6 +2846,11 @@ for how in unpack test; do
 		'^toolkeeper: --allow-unpacked is for packing: not with --unpack or --test$' "$out"
 done
 rm upx.refuse
+touch upx.fail
+out=$("$TK" upx --input file --output out/file --allow-unpacked 2>&1)
+expect "upx: a UPX that fails is exit status 1 whatever is allowed, and no output is left" 1 $? \
+	"^toolkeeper: UPX failed on $P/file .exit status: 1. left=$" "$(printf '%s' "$out" | tr '\n' ' ') left=$(ls out 2>&1)"
+rm -r upx.fail out
 : >upx.calls
 "$TK" upx --unpack --input file --output back/file -- -k >/dev/null 2>&1
 expect "upx: --unpack has UPX unpack into the output, in a directory made for it" 0 $? "^-q -k -d -o $P/back/file $P/file$" "$(cat upx.calls)"
@@ -2797,6 +2884,7 @@ upx_refused "a static library is refused" "toolkeeper: lib is not an executable 
 upx_refused "an imported executable is refused" "toolkeeper: ext is not an executable or a shared or module library this project builds" 'toolkeeper_upx(ext)'
 upx_refused "a name that is no target is refused" "toolkeeper: toolkeeper_upx(nosuch) names no target" 'toolkeeper_upx(nosuch)'
 upx_refused "a word that is neither the target nor after a keyword is refused" "toolkeeper_upx(app --best): no keyword takes --best[.] Usage: toolkeeper_upx(<target> \[OUTPUT <file>] .* \[REQUIRED])" 'toolkeeper_upx(app --best)'
+upx_refused "an OUTPUT that names a target is refused: the build knows the file before it links" 'toolkeeper_upx(app) OUTPUT $<TARGET_FILE_DIR:app>/upx/app.upx: the build knows the file before it links, so write its path, with $<CONFIG> and no other generator expression' 'toolkeeper_upx(app OUTPUT "$<TARGET_FILE_DIR:app>/upx/app.upx")'
 upx_refused "OUTPUT without a file is refused, not taken as packing in place" "toolkeeper_upx(app OUTPUT ARGS --best): OUTPUT has no value" 'toolkeeper_upx(app OUTPUT ARGS --best)'
 upx_refused "so is OUTPUT with an empty file name, as an unset variable gives" "toolkeeper_upx(app OUTPUT ): OUTPUT has no value" 'toolkeeper_upx(app OUTPUT "")'
 out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
@@ -2906,9 +2994,10 @@ expect "hidden: where the manifest names no upx, one -D names is the project's t
 
 # --- the doxygen command and toolkeeper_doxygen(), with a stand-in for Doxygen ----------
 # The stand-in records where it was started, its arguments and what it
-# read from standard input, beside itself, writes a page into the output
-# directory that names and the tag file it is asked for, says what a file
-# named say beside it holds, and fails while one named refuse is there.
+# read from standard input, beside itself, writes under the output directory
+# that names the first file of the pages and of the LaTeX unless they are
+# switched off, as Doxygen does, and the tag file it is asked for, says what
+# a file named say beside it holds, and fails while one named refuse is there.
 place doxygen
 mkdir docs src
 cat >doxygen <<'S'
@@ -2921,7 +3010,13 @@ config=$(cat)
 cat "$0.$$" >>"$0.calls"
 rm "$0.$$"
 value() { printf '%s\n' "$config" | sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" | tail -n 1; }
-echo page >"$(value OUTPUT_DIRECTORY)/index.html"
+all=$(cat "$(value @INCLUDE)" 2>/dev/null; printf '%s\n' "$config")
+made() { # <switch> <directory> <file>
+	printf '%s\n' "$all" | grep "^$1 *=" | tail -n 1 | grep -q 'NO$' && return
+	mkdir -p "$(value OUTPUT_DIRECTORY)/$2" && echo page >"$(value OUTPUT_DIRECTORY)/$2/$3"
+}
+made GENERATE_HTML html index.html
+made GENERATE_LATEX latex refman.tex
 tags=$(value GENERATE_TAGFILE)
 name=$(value PROJECT_NAME)
 if [ -n "$tags" ]; then
@@ -2994,6 +3089,16 @@ rm doxygen.say
 rm -r out
 out=$(generate --warnings-as-errors)
 expect "doxygen: and without a warning it passes" 0 $? ', 0 warning(s): ' "$out"
+# What the run was asked for is a product: one that is gone is made again.
+for gone in html/index.html latex/refman.tex html; do
+	rm -r "out/$gone"
+	: >doxygen.calls
+	out=$(generate && generate)
+	expect "doxygen: with $gone removed the pages are generated again, once" 0 $? '^1 there$' "$(runs) $(test -e "out/$gone" && echo there)"
+done
+: >doxygen.calls
+out=$(generate -- GENERATE_LATEX=NO && rm -r out/latex && generate -- GENERATE_LATEX=NO)
+expect "doxygen: an output that is switched off is not looked for" 0 $? '^1$' "$(runs)"
 : >doxygen.calls
 out=$("$TK" doxygen --input src 2>&1)
 expect "doxygen: no output directory is refused" 2 $? '^toolkeeper: doxygen needs --output$' "$out"
@@ -3112,7 +3217,7 @@ expect "doxygen: the target generates into its name under the binary directory, 
 	"^started in $P with -q - @INCLUDE = \"$P/docs/Doxyfile\" INPUT = \"$P/src\" OUTPUT_DIRECTORY = \"$P/build/docs\" $" "$(tr '\n' ' ' <doxygen.calls)"
 out=$(doxygen_build docs)
 expect "doxygen: and with nothing changed not again" 0 $? '^runs=1$' "$out"
-expect "doxygen: what it generates is under that directory" 0 "$(code test -f build/docs/index.html)"
+expect "doxygen: what it generates is under that directory" 0 "$(code test -f build/docs/html/index.html)"
 out=$(cmake --build build --target clean 2>&1)
 expect "doxygen: and the build's clean removes it" 0 $? '^left=$' "left=$(ls build/docs 2>/dev/null)"
 : >doxygen.calls
@@ -3303,6 +3408,25 @@ done
 expect "coverage: the maps of the objects go to llvm-cov as one, which holds them in order, and a file without any as itself" 0 $? \
 	"^llvm-cov export $P/out/maps.o -object=app .*-summary-only.* one maps two maps one functions two functions one names two names \$" \
 	"$(sed -n 2p llvm/calls) $(tr -s '\0' '\n' <out/maps.o | grep -a '^\(one\|two\) ' | tr '\n' ' ')"
+# A profile older than each of the programs was written before any of them
+# was linked: it is an earlier build's.
+touch -d 2001-01-01 run/deep/a.profraw
+out=$("$TK" coverage --profiles run --output out -- app lib.so 2>&1)
+expect "coverage: a profile older than each of the programs is an earlier build's, and is left out" 0 $? \
+	"^toolkeeper: 1 of the 2 profiles under $P/run are older than each of the programs, so an earlier build.s, and are left out coverage of 1 profile(s): " \
+	"$(printf '%s' "$out" | tr '\n' ' ')"
+touch -d 2001-01-01 run/b.profraw
+: >llvm/calls
+out=$("$TK" coverage --profiles run --output out -- app lib.so 2>&1)
+expect "coverage: with no other the report is refused, and neither tool started: the programs have not run" 2 $? \
+	"^toolkeeper: 2 of the 2 profiles under $P/run are older than each of the programs, so an earlier build.s: run the programs first 0\$" \
+	"$(printf '%s' "$out" | tr '\n' ' ') $(lines_of llvm/calls)"
+touch -d 2001-01-01 lib.so
+out=$("$TK" coverage --profiles run --output out -- app lib.so 2>&1)
+expect "coverage: a profile no older than one of them may be that one's, and is read" 0 $? "^coverage of 2 profile(s): " "$out"
+touch lib.so run/b.profraw run/deep/a.profraw
+out=$("$TK" coverage --profiles nosuch --output out -- app 2>&1)
+expect "coverage: a directory of profiles that is not there holds none" 2 $? "^toolkeeper: no .profraw file under $P/nosuch: run the instrumented programs first\$" "$out"
 # The flags, which are the same in a directory without a manifest, the
 # profiles of an earlier run, and the figures of any tool.
 flags() { # <label> <the flags, a pattern> <argument>...
@@ -3314,6 +3438,13 @@ flags() { # <label> <the flags, a pattern> <argument>...
 flags "coverage is Clang's source-based instrumentation, a word a line, with no manifest" '^-fprofile-instr-generate/-fcoverage-mapping/-fprofile-update=atomic$' coverage
 flags "with --mcdc its record of MC/DC too" '^-fprofile-instr-generate/-fcoverage-mapping/-fprofile-update=atomic/-fcoverage-mcdc$' coverage --mcdc
 flags "with --link the runtime alone" '^-fprofile-instr-generate$' coverage --mcdc --link
+out=$("$TK" flags coverage --profiles build/profiles 2>&1)
+expect "flags: with --profiles the programs write their profiles into that directory, one file for each, whatever directory they run in" 0 $? \
+	"^-fprofile-instr-generate=$P/build/profiles/%m.profraw/-fcoverage-mapping/-fprofile-update=atomic\$" "$(printf '%s' "$out" | tr '\n' '/')"
+out=$("$TK" flags coverage --profiles 'two words/profiles' 2>&1)
+expect "flags: a directory with a space is in the one line of its flag" 0 $? "^-fprofile-instr-generate=$P/two words/profiles/%m.profraw\$" "$(printf '%s\n' "$out" | head -n 1)"
+out=$("$TK" flags coverage --profiles '100%' 2>&1)
+expect "flags: a directory the runtime would read a pattern in is refused" 2 $? '^toolkeeper: --profiles: a path the runtime reads as written, so no % in it$' "$out"
 out=$("$TK" flags 2>&1)
 expect "flags: a subject is needed" 2 $? '^toolkeeper: flags needs a subject: sanitizers or coverage$' "$out"
 out=$("$TK" flags nosuch 2>&1)
@@ -3321,7 +3452,7 @@ expect "flags: and is one there is" 2 $? '^toolkeeper: flags has no subject .nos
 out=$("$TK" flags coverage --rust 2>&1)
 expect "flags: coverage has none for rustc, and says what sets them" 2 $? "^toolkeeper: flags coverage gives Clang's; cargo-llvm-cov sets rustc's$" "$out"
 out=$("$TK" flags sanitizers address --mcdc 2>&1)
-expect "flags: the sanitizers take no MC/DC" 2 $? '^toolkeeper: --mcdc is for flags coverage$' "$out"
+expect "flags: the sanitizers take no MC/DC" 2 $? '^toolkeeper: --mcdc and --profiles are for flags coverage$' "$out"
 out=$("$TK" flags coverage lines 2>&1)
 expect "flags: coverage takes no name" 2 $? '^toolkeeper: flags coverage takes no name$' "$out"
 mkdir -p old/deep
@@ -3399,7 +3530,7 @@ message(STATUS "directory: \${_compile} / \${_link}")
 T
 }
 coverage_configure() { cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1; }
-compile='$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate;-fcoverage-mapping;-fprofile-update=atomic>'
+compile="\$<\$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate=$P/build/profiles/%m.profraw;-fcoverage-mapping;-fprofile-update=atomic>"
 link='$<$<LINK_LANGUAGE:C,CXX>:-fprofile-instr-generate>'
 coverage_project Clang 'toolkeeper_coverage(app flags)'
 out=$(coverage_configure)
@@ -3412,6 +3543,10 @@ expect "coverage: MCDC adds its record to the compile" 0 $? "^-- app: ${compile%
 coverage_project Clang 'toolkeeper_coverage()'
 out=$(coverage_configure)
 expect "coverage: without a target the directory's targets are instrumented" 0 $? "^-- directory: $compile / $link\$" "$out"
+coverage_project Clang 'toolkeeper_coverage(app PROFILES prof)'
+out=$(coverage_configure)
+expect "coverage: the programs write their profiles into the build's own directory for them, or PROFILES, from the binary directory" 0 $? \
+	"^-- app: \$<\$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate=$P/build/prof/%m.profraw;" "$out"
 coverage_project GNU 'toolkeeper_coverage(app)
 toolkeeper_coverage()'
 out=$(coverage_configure)
@@ -3427,34 +3562,41 @@ toolkeeper_coverage(app)'
 out=$(coverage_configure)
 expect "coverage: the flags need no manifest, so toolkeeper_init() need not have run" 0 $? "^-- app: $compile / $link\$" "$out"
 coverage_refused "a name that is no target is refused" 'toolkeeper: toolkeeper_coverage(nosuch) names no target' Clang 'toolkeeper_coverage(nosuch)'
+coverage_refused "PROFILES without a directory is refused" 'toolkeeper: toolkeeper_coverage(app;PROFILES): PROFILES has no value' Clang 'toolkeeper_coverage(app PROFILES)'
 # The report target. It builds nothing: the programs are the ones that
 # wrote the profiles.
 : >llvm/calls
 coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app extra/lib.so IGNORE "/usr/.*")'
 rm -rf build
 coverage_configure >/dev/null
-mkdir build/tests
+mkdir build/tests build/profiles
 : >build/tests/unit.profraw
+: >build/profiles/one.profraw
 out=$(cmake --build build --target report 2>&1)
 expect "coverage: the report target does not build what it reports on, and with nothing built it stops" 1 "$(($? != 0))" \
 	"toolkeeper: $P/build/app is not there, and is left out toolkeeper: $P/build/extra/lib.so is not there, and is left out toolkeeper: none of the instrumented executables and libraries is there" \
 	"$(printf '%s' "$out" | tr '\n' ' ')"
 cmake --build build >/dev/null 2>&1
 out=$(cmake --build build --target report 2>&1)
-expect "coverage: built, it reads the profiles under the build directory and writes into its name under the binary directory" 0 $? \
+expect "coverage: a profile written before the programs were built is an earlier build's, and a report of it alone is refused" 1 "$(($? != 0))" \
+	"^toolkeeper: 1 of the 1 profiles under $P/build/profiles are older than each of the programs, so an earlier build.s: run the programs first\$" "$out"
+touch build/tests/unit.profraw build/profiles/one.profraw
+: >llvm/calls
+out=$(cmake --build build --target report 2>&1)
+expect "coverage: built and run, it reads the profiles under the build's directory for them and writes into its name under the binary directory" 0 $? \
 	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -ignore-filename-regex=/usr/.\* -num-threads=1 -format=html -output-dir=$P/build/report/html -show-directory-coverage\$" "$(grep '^llvm-cov show ' llvm/calls)"
-expect "coverage: the profiles being those of the build directory" 0 "$(code cmp build/report/profiles.txt <(printf '%s\n' "$P/build/tests/unit.profraw"))"
+expect "coverage: the profiles being those of that directory, and no other of the build" 0 "$(code cmp build/report/profiles.txt <(printf '%s\n' "$P/build/profiles/one.profraw"))"
 out=$(cmake --build build --target clean 2>&1)
 expect "coverage: the build's clean removes the report" 0 $? '^left=$' "left=$(ls build/report 2>/dev/null)"
 : >llvm/calls
 coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app PROFILES tests OUTPUT site/coverage)'
-out=$(coverage_configure >/dev/null && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+out=$(coverage_configure >/dev/null && cmake --build build --target app >/dev/null 2>&1 && touch build/tests/unit.profraw && cmake --build build --target report 2>&1)
 expect "coverage: PROFILES and OUTPUT are taken from the binary directory" 0 $? \
 	"^llvm-profdata merge -sparse -f $P/build/site/coverage/profiles.txt -o $P/build/site/coverage/merged.profdata\$" "$(head -n 1 llvm/calls)"
 : >llvm/calls
 coverage_project Clang 'add_library(parts OBJECT app.c)
 toolkeeper_coverage_report(report OBJECTS flags app parts GROUPS app /src)'
-out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && touch build/profiles/one.profraw && cmake --build build --target report 2>&1)
 expect "coverage: an interface or object library among OBJECTS has no file and is left out, its code being in what uses it" 0 $? \
 	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -num-threads=1 -format=html -output-dir=$P/build/report/html -show-directory-coverage\$" "$(grep '^llvm-cov show ' llvm/calls)"
 # shellcheck disable=SC2016
@@ -3462,10 +3604,10 @@ expect "coverage: GROUPS gives the figures of a target's source directory, and o
 	'^| `.` | - | - | - | - | - | | `/src` | 57.50% | 100.00% | - | 60.00% | - | $' "$(printf '%s\n' "$out" | grep '^| `' | tr '\n' ' ')"
 : >llvm/calls
 coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app FLOORS lines=50 functions=100)'
-out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && touch build/profiles/one.profraw && cmake --build build --target report 2>&1)
 expect "coverage: figures at or over the FLOORS pass" 0 $? '^| ' "$out"
 coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app FLOORS lines=99 functions=100)'
-out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
+out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && touch build/profiles/one.profraw && cmake --build build --target report 2>&1)
 expect "coverage: and one under its floor fails the target and is named" 1 "$(($? != 0))" 'lines.* 99' "$(printf '%s\n' "$out" | grep '^toolkeeper: ')"
 coverage_refused "a report of no objects is refused" 'toolkeeper: toolkeeper_coverage_report(report) takes the instrumented targets after OBJECTS' Clang 'toolkeeper_coverage_report(report)'
 coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report OBJECTS): OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
@@ -4621,6 +4763,8 @@ database "$(entry "$PWD" "$PWD/sub/c.cpp")"
 printf 'files = ["*.cpp"]\nexclude = ["sub/**"]\n' >>toolkeeper.toml
 expect "compile database: a tool none of whose files the database holds is skipped, and not started" 0 0 \
 	'^0 ;clang-tidy  *- files .* skipped: the compile database holds none of its files$' "$(given);$(grep '^clang-tidy ' out)"
+expect "compile database: under --no-skip that is exit status 2, for a gate that must have read a file" 0 0 \
+	'^2 ;clang-tidy  *- files .* SKIPPED: the compile database holds none of its files$' "$(given --no-skip);$(grep '^clang-tidy ' out)"
 database "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")"
 expect "compile database: one that holds no file of the project is another tree's, and the tool is unusable" 0 0 \
 	"^2 ;clang-tidy .* UNUSABLE: $PWD/build/compile_commands.json holds no file of this project\$" "$(given);$(grep '^clang-tidy ' out)"
@@ -4897,6 +5041,21 @@ printf 'x \n' >w.txt
 out=$("$TK" run --manifest f.toml 2>&1)
 expect "--fix: without it the same tools fail on the same file" 1 $? '^first .*FINDINGS;trailing-whitespace .*FINDINGS;whole .*FINDINGS;$' \
 	"$(printf '%s\n' "$out" | grep -E '^(first|whole|trailing-whitespace) ' | tr '\n' ';')"
+# A gate that must have checked something: a tool with no file to read
+# fails the run, and a tool the build calls, which a run never checks, does
+# not.
+printf '[tool.check-xml]\n[tool.check-merge-conflict]\n[tool.ccache]\n' >n.toml
+out=$("$TK" run --manifest n.toml 2>&1)
+expect "--no-skip: without it a tool no file matches is passed over" 0 $? '^ccache .* skipped: provided, not run;check-merge-conflict .* pass;check-xml .* skipped: no matching files;$' \
+	"$(printf '%s\n' "$out" | grep -E '^(ccache|check-merge-conflict|check-xml) ' | tr '\n' ';')"
+out=$("$TK" run --manifest n.toml --no-skip --report n.json 2>&1)
+expect "--no-skip: with it that tool is exit status 2, the others run, and a tool the build calls is none of its matter" 2 $? \
+	'^ccache .* skipped: provided, not run;check-merge-conflict .* pass;check-xml .* SKIPPED: no matching files;$' \
+	"$(printf '%s\n' "$out" | grep -E '^(ccache|check-merge-conflict|check-xml) ' | tr '\n' ';')"
+expect "--no-skip: the report has the tool skipped with its reason, and the run's exit status" 0 0 \
+	'"exit_code": 2,.*{"name": "check-xml", "result": "skipped", "reason": "no matching files",' "$(tr -d '\n' <n.json)"
+out=$("$TK" run --manifest n.toml --tool check-merge-conflict --no-skip 2>&1)
+expect "--no-skip: a run whose tools each read a file passes" 0 $?
 
 # --- the action's step ------------------------------------------------------------
 # The action's one step, as its file gives it and under the shell options a

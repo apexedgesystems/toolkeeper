@@ -42,7 +42,10 @@ const COMMANDS: [(&str, &str); 11] = [
     ("trivy", "sbom --output <file> [-- <args>]"),
     ("sccache", "sccache --stats | --zero"),
     (COMPILER, "flags sanitizers [<name>...] [--link] [--rust]"),
-    (COMPILER, "flags coverage [--mcdc] [--link]"),
+    (
+        COMPILER,
+        "flags coverage [--mcdc] [--link] [--profiles <dir>]",
+    ),
 ];
 
 /* ----------------------------- API ----------------------------- */

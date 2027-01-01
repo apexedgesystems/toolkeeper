@@ -73,7 +73,7 @@ entry that begins with **Breaking:**.
   for each library, linked to each other under an index page.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper doxygen` counts Doxygen's warnings, fails on them with
-  `--warnings-as-errors`, and generates only what has changed.
+  `--warnings-as-errors`, and generates only what has changed or is gone.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper coverage --input`, which reads the figures of an LCOV file
   or of llvm-cov's summary, and `--floor`, `--group` and `--summary`, which
@@ -81,7 +81,9 @@ entry that begins with **Breaking:**.
   and append them to a CI job summary.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper flags coverage`, which prints Clang's instrumentation flags,
-  and `toolkeeper coverage --clean`, which removes earlier runs' profiles.
+  with `--profiles` those that have each program write one profile into
+  that directory, and `toolkeeper coverage --clean`, which removes earlier
+  runs' profiles.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `cargo-llvm-cov` is in the catalogue, and a run of it installs no missing
   component by itself.
@@ -108,8 +110,8 @@ entry that begins with **Breaking:**.
   errors.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_upx()` packs shared and module libraries, and takes
-  `CONFIGURATIONS`, `ALLOW_UNPACKED`, `REQUIRED` and an `OUTPUT` with
-  generator expressions.
+  `CONFIGURATIONS`, `ALLOW_UNPACKED`, `REQUIRED` and an `OUTPUT` that
+  holds `$<CONFIG>`.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_sanitizers()` takes the sanitizers as arguments, and the
   short names `asan`, `tsan`, `ubsan`, `msan`, `lsan` and `rtsan`.
@@ -128,6 +130,10 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `default_tiers`, the tiers of every tool that is run and names none
   itself; `tiers = []` keeps a tool out of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `--no-skip` of `toolkeeper run`, with which a selected tool that has no
+  file to read is exit status 2, for a gate that must have checked
+  something.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ### Changed
@@ -175,6 +181,12 @@ entry that begins with **Breaking:**.
 - **Breaking:** A tool that needs the compile database is given, of its
   files, those the database holds. It is skipped when the database holds
   none of them, and unusable with one that holds no file of the project.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** With `OUTPUT`, `toolkeeper_upx()` packs a copy the build
+  keeps up to date, by the target `<target>-upx` of `all`, where the copy
+  was written at each link: it is packed again when it is missing or the
+  arguments for UPX change, and the target is not linked for it. A build
+  of the one target `<target>` names `<target>-upx` for the copy.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `toolkeeper_upx()` packs with the manifest's UPX and no
   other, in every build: the `TOOLKEEPER_UPX` option and the

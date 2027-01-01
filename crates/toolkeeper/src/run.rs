@@ -96,8 +96,20 @@ pub struct Ctx {
     pub on_finding: Option<OnFinding>,
     /// Show what a tool that is given files prints when it passes as well.
     pub verbose: bool,
+    pub idle: Idle,
     pub jobs: usize,
 }
+
+/// What a tool with no file to read is to a run: passed over, or the run's
+/// failure, for a gate that must have checked something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    Skips,
+    Fails,
+}
+
+/// Why a tool the build calls, which has no check, is skipped by a run.
+const PROVIDED: &str = "provided, not run";
 
 /// What became of one tool in a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -664,7 +676,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Done {
         output,
     };
     let Some(template) = tool.command(ctx.fix) else {
-        return done(Outcome::Skipped("provided, not run"), 0, Vec::new());
+        return done(Outcome::Skipped(PROVIDED), 0, Vec::new());
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
@@ -1155,6 +1167,12 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
                 code = 2;
                 ("unusable", Some(why.clone()), format!("UNUSABLE: {why}"))
             }
+            // A tool the build calls has no check a run could have made.
+            Outcome::Skipped(why) if ctx.idle == Idle::Fails && *why != PROVIDED => {
+                code = 2;
+                let label = format!("SKIPPED: {why}");
+                ("skipped", Some((*why).to_owned()), label)
+            }
             Outcome::Skipped(why) => (
                 "skipped",
                 Some((*why).to_owned()),
@@ -1273,6 +1291,7 @@ mod tests {
             capture: false,
             on_finding: None,
             verbose: false,
+            idle: super::Idle::Skips,
             jobs: 4,
         };
         let tools: Vec<_> = project.tools.iter().collect();

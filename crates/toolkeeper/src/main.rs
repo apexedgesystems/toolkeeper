@@ -87,6 +87,8 @@ Options:
                       doxygen: Doxygen processes at once (default: all cores)
   --verbose           run: print what a tool given files prints when it passes
                       too, not only when it fails
+  --no-skip           run: a selected tool that has no file to read is exit 2,
+                      for a gate that must have checked something
   --report <file>     run: write the results as JSON
   --summary <file>    run, coverage: append the results as Markdown (a CI
                       job summary)
@@ -120,7 +122,9 @@ Options:
                       repeatable
   --warnings-as-errors
                       doxygen: exit 1 when Doxygen warned
-  --profiles <dir>    coverage: the directory searched for .profraw files
+  --profiles <dir>    coverage: the directory searched for .profraw files;
+                      flags coverage: the directory the programs write them
+                      into, one file for each program
   --clean             coverage: remove the .profraw files under --profiles, and
                       do no more
   --ignore <regex>    coverage: leave out the source files whose path matches
@@ -225,7 +229,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--report" | "--verbose" => &["run"],
+        "--fix" | "--hook" | "--report" | "--verbose" | "--no-skip" => &["run"],
         "--on-finding" => &["run", "clang-tidy"],
         "--summary" => &["run", "coverage"],
         "--jobs" => &["run", "doxygen"],
@@ -240,7 +244,8 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--output" => &["upx", "doxygen", "coverage", "sbom"],
         "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
         "--per" | "--warnings-as-errors" => &["doxygen"],
-        "--profiles" | "--ignore" | "--clean" | "--floor" | "--group" => &["coverage"],
+        "--profiles" => &["coverage", "flags"],
+        "--ignore" | "--clean" | "--floor" | "--group" => &["coverage"],
         "--mcdc" | "--link" | "--rust" => &["flags"],
         "--stats" | "--zero" => &["ccache", "sccache"],
         "--clear" => &["ccache"],
@@ -686,18 +691,18 @@ fn run_tools(
             }
         ))
     };
-    let jobs = jobs(&o);
     let mut ctx = run::Ctx {
+        jobs: jobs(&o),
         paths: under(&root, &o.paths)?,
         root,
         on_finding: o.on_finding,
         verbose: o.on("--verbose"),
+        idle: [run::Idle::Skips, run::Idle::Fails][usize::from(o.on("--no-skip"))],
         build_dir: o.build_dir,
         fix,
         staged: None,
         extra: o.extra,
         capture: o.report.is_some() || o.summary.is_some(),
-        jobs,
     };
     // A run that stops is recorded as one, with the results it reached, so
     // that neither file is left saying what an earlier run found.
@@ -898,8 +903,9 @@ fn without_manifest(o: &Opts) -> Result<bool, String> {
             link: o.on("--link"),
             rust: o.on("--rust"),
             mcdc: o.on("--mcdc"),
+            profiles: o.profiles.clone(),
         };
-        let flags = flags::of(&o.extra, kind)?;
+        let flags = flags::of(&o.extra, &kind)?;
         show(
             &flags
                 .iter()
