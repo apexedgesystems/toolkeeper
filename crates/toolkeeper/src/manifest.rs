@@ -109,6 +109,8 @@ struct ToolchainFile {
 #[derive(Deserialize)]
 struct Toolchain {
     channel: Option<String>,
+    #[serde(default)]
+    components: Vec<String>,
 }
 
 /// One `[tool.<name>]` table.
@@ -175,9 +177,10 @@ pub enum Recipe {
     Pip(String),
     /// A node package, installed globally under one prefix.
     Npm(String),
-    /// A component of the Rust toolchain. The tool's version is the
+    /// Components of the Rust toolchain: the tool's own, and those the
+    /// project's `rust-toolchain.toml` names. The tool's version is the
     /// toolchain's, and every such tool in a manifest shares it.
-    Rustup(String),
+    Rustup(Vec<String>),
     /// One executable copied from a published image, at this path in it,
     /// and installed under the name `bin`.
     Copy {
@@ -226,7 +229,7 @@ impl ToolDef {
             .or(self.apt.take().map(|package| Recipe::Apt { package, repo }))
             .or(self.pip.take().map(Recipe::Pip))
             .or(self.npm.take().map(Recipe::Npm))
-            .or(self.rustup.take().map(Recipe::Rustup))
+            .or(self.rustup.take().map(|own| Recipe::Rustup(vec![own])))
     }
 }
 
@@ -349,11 +352,11 @@ fn numbered(text: &str) -> bool {
         .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The version the `rust-toolchain.toml` nearest to `dir` names, looked for
-/// as rustup does, from `dir` upward, but not above `root`. None where there
-/// is no file, or where its channel is a name such as `stable`, which says
-/// nothing a version can be compared with.
-fn channel(root: &Path, dir: &Path) -> Result<Option<String>, String> {
+/// The `[toolchain]` table of the `rust-toolchain.toml` nearest to `dir`,
+/// looked for as rustup does, from `dir` upward, but not above `root`. None
+/// where there is no file. A channel that is a name such as `stable` is left
+/// out: it says nothing a version can be compared with.
+fn toolchain(root: &Path, dir: &Path) -> Result<Option<Toolchain>, String> {
     for at in dir.ancestors().take_while(|at| at.starts_with(root)) {
         let path = at.join("rust-toolchain.toml");
         let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
@@ -362,8 +365,17 @@ fn channel(root: &Path, dir: &Path) -> Result<Option<String>, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(failed(&e)),
         };
-        let file: ToolchainFile = toml::from_str(&text).map_err(|e| failed(&e))?;
-        return Ok(file.toolchain.channel.filter(|c| numbered(c)));
+        let mut file: ToolchainFile = toml::from_str(&text).map_err(|e| failed(&e))?;
+        file.toolchain.channel.take_if(|c| !numbered(c));
+        // Each is a word of the image's install command.
+        let word = |c: &String| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+            !c.is_empty() && !c.starts_with('-') && c.chars().all(plain)
+        };
+        if let Some(odd) = file.toolchain.components.iter().find(|c| !word(c)) {
+            return Err(failed(&format!("`{odd}` is no component's name")));
+        }
+        return Ok(Some(file.toolchain));
     }
     Ok(None)
 }
@@ -675,11 +687,18 @@ impl Project {
     /// `rust-toolchain.toml` names, which is then its one statement: cargo,
     /// editors and toolkeeper read the same file. A `version` in the
     /// manifest beside it may say less, `1.89` for `1.89.0`, and not
-    /// something else.
+    /// something else. The image installs the components the file names.
     pub fn read_toolchain(&mut self, root: &Path) -> Result<(), String> {
-        let rust = |t: &&mut Tool| matches!(t.recipe, Recipe::Rustup(_));
-        for tool in self.tools.iter_mut().filter(rust) {
-            let Some(channel) = channel(root, &tool.workdir(root))? else {
+        for tool in &mut self.tools {
+            let dir = tool.workdir(root);
+            let Recipe::Rustup(components) = &mut tool.recipe else {
+                continue;
+            };
+            let Some(toolchain) = toolchain(root, &dir)? else {
+                continue;
+            };
+            components.extend(toolchain.components);
+            let Some(channel) = toolchain.channel else {
                 continue;
             };
             if let Some(version) = &tool.version

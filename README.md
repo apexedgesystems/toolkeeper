@@ -45,6 +45,13 @@ from the host or from the [generated image](#image), and `toolkeeper
 doctor` says which are present. The [built-in checks](#catalogue) need
 nothing else.
 
+A CI job, or a project that needs a commit no release holds, installs that
+commit:
+
+```bash
+cargo install --locked --git https://github.com/apexedgesystems/toolkeeper --rev <commit> toolkeeper
+```
+
 ---
 
 ## Quick Start
@@ -630,6 +637,10 @@ tiers = ["pr"]
 [tool.cargo-audit]
 version = "0.23.0"
 tiers   = ["nightly"]
+
+[tool.build-msrv]                    # the oldest Rust the project supports
+run   = ["cargo", "+1.85.1", "build", "--workspace", "--all-features"]
+tiers = ["msrv"]
 ```
 
 | Tool          | Runs                                                               |
@@ -647,6 +658,12 @@ tiers   = ["nightly"]
   installs it. It is looked for from the tool's directory up to the root. A
   `version` in the manifest beside it is refused where the two disagree. A
   channel such as `stable` is no version: the manifest may give one.
+  The image installs the file's `components` too.
+- A build with another Rust, as `build-msrv` above, names it with
+  `cargo +<version>`: a default set with rustup yields to
+  `rust-toolchain.toml`, and the build is then one with the pinned version.
+  It needs rustup, so it runs on the host or a CI runner and not in the
+  generated image.
 - A workspace below the root is named with `dir = "tools"`: the tool runs
   there, where cargo and rustup find the files that configure them.
 - Packages named with `-p` or `--package`, in `args` or after `--`, take
@@ -1354,7 +1371,9 @@ toolkeeper coverage --input coverage/lcov.info --floor lines=80
   Python environment and node packages, so the project's lock file pins
   them. cargo-llvm-cov is in the catalogue, and the
   [share](#image) holds it; the Rust toolchain it is used with needs the
-  component `llvm-tools-preview`.
+  component `llvm-tools-preview`, which a project names in the
+  `components` of its `rust-toolchain.toml`. A run without it stops with
+  cargo-llvm-cov's message and installs nothing.
 
 ### Make
 

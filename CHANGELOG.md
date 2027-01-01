@@ -47,7 +47,8 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `cargo-test`, `cargo-doc` and `cargo-audit` are in the catalogue.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
-- A Rust tool takes its version from the project's `rust-toolchain.toml`.
+- A Rust tool takes its version from the project's `rust-toolchain.toml`,
+  and the image installs the components that file names.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `dir` in a tool's table, the directory a tool that runs once runs in.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
@@ -78,7 +79,8 @@ entry that begins with **Breaking:**.
 - `toolkeeper flags coverage`, which prints Clang's instrumentation flags,
   and `toolkeeper coverage --clean`, which removes earlier runs' profiles.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
-- `cargo-llvm-cov` is in the catalogue.
+- `cargo-llvm-cov` is in the catalogue, and a run of it installs no missing
+  component by itself.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper upx`, `toolkeeper doxygen` and `toolkeeper coverage`, the
   commands those functions run, for a build without CMake.

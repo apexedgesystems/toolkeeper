@@ -2204,6 +2204,13 @@ expect "cargo: and the installed toolchain is held to it" 0 0 \
 "$TK" image >/dev/null
 expect "cargo: the image installs the toolchain the file names, and cargo-audit for the machine it is built for" 0 $? \
 	'FROM rust:1.89.0-slim AS rust .*/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive .* arm64) machine=aarch64 ;; .* /tmp/cargo-audit "cargo-audit-[$]machine-unknown' "$(tr '\n' ' ' <toolkeeper.Dockerfile)"
+printf '[toolchain]\nchannel = "1.89.0"\ncomponents = ["clippy", "llvm-tools-preview"]\n' >tools/rust-toolchain.toml
+"$TK" image >/dev/null
+expect "cargo: and the components it names, each once beside those the tools need" 0 $? \
+	'rustup component add cargo clippy llvm-tools-preview rustfmt && ' "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+printf '[toolchain]\ncomponents = ["--force"]\n' >tools/rust-toolchain.toml
+out=$("$TK" list 2>&1)
+expect "cargo: one that is no component's name is refused" 2 $? 'tools/rust-toolchain.toml: .--force. is no component' "$out"
 printf '[toolchain]\nchannel = "stable"\n' >tools/rust-toolchain.toml
 expect "cargo: a channel that is a name gives no version" 0 0 '^cargo-fmt  *any ' "$("$TK" list --tool cargo-fmt)"
 printf '[toolchain]\nchannel = 1\n' >tools/rust-toolchain.toml
@@ -3297,10 +3304,10 @@ coverage_figures_refused "two files of figures are refused" '^toolkeeper: covera
 # subcommand and is given the word itself.
 # shellcheck disable=SC2016
 stand_in llvm/cargo-llvm-cov "" '[ "$*" = "llvm-cov --version" ] && echo "cargo-llvm-cov 0.8.7" && exit
-echo "$*" >"$0.args"'
+echo "$* setup=$CARGO_LLVM_COV_SETUP" >"$0.args"'
 printf '[tool.cargo-llvm-cov]\nbin = "%s/llvm/cargo-llvm-cov"\nversion = "0.8.7"\nargs = ["--workspace"]\n' "$P" >cargo.toml
-out=$("$TK" run --manifest cargo.toml --tool cargo-llvm-cov -- --lcov 2>&1)
-expect "coverage: a run of cargo-llvm-cov gives it the manifest's args and the command line's" 0 $? '^llvm-cov --workspace --lcov$' "$(cat llvm/cargo-llvm-cov.args)"
+out=$(env -u CARGO_LLVM_COV_SETUP "$TK" run --manifest cargo.toml --tool cargo-llvm-cov -- --lcov 2>&1)
+expect "coverage: a run of cargo-llvm-cov gives it the manifest's args and the command line's, and has it install nothing" 0 $? '^llvm-cov --workspace --lcov setup=no$' "$(cat llvm/cargo-llvm-cov.args)"
 # The functions. The compiler's name is the project's to read once its
 # language is enabled, so the cases set it to say which compiler builds.
 printf 'int main(void) { return 0; }\n' >app.c

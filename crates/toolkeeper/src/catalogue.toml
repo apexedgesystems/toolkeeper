@@ -308,8 +308,11 @@ rustup = "clippy"
 # Coverage of a cargo project: it builds and runs the tests and writes what
 # its `args` ask for. It calls the llvm-cov of the Rust toolchain, whose
 # component llvm-tools-preview is the project's to install with cargo.
+# Started without a terminal it would install a missing one by itself: the
+# variable has it stop and name the component.
 [cargo-llvm-cov]
 check = ["llvm-cov"]
+env   = { CARGO_LLVM_COV_SETUP = "no" }
 version_args = ["llvm-cov", "--version"]
 archive      = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz"
 archive_path = "cargo-llvm-cov"

@@ -602,14 +602,14 @@ fn checks(
                 npm.push(package(name, version));
                 npm.extend(t.with.iter().cloned());
             }
-            Recipe::Rustup(component) => {
+            Recipe::Rustup(components) => {
                 if *toolchain.get_or_insert(version) != version {
                     return Err(format!(
                         "tool `{}`: the Rust toolchain tools name different versions",
                         t.name
                     ));
                 }
-                rust.push(component.clone());
+                rust.extend(components.iter().cloned());
             }
             _ => {}
         }
