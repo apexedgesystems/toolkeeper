@@ -124,6 +124,9 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
   server started in the background, holds the run for about half a second
   after the tool has ended; what that process writes later is not read,
   and the write fails.
+- `--fix` skips a tool without a fix mode, findings and all. A target that
+  fixes what it can and fails on the rest runs the tier twice, with `--fix`
+  and then without.
 - The arguments after `--` go ahead of the tool's file list, and need
   exactly one `--tool`. A built-in check takes none.
 - A selection that names no tool (an empty tier) is an error: a gate that
@@ -310,6 +313,10 @@ The keys of a `[tool.<name>]` table:
 | `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                            | The catalogue's.                                                       |
 | `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                              | None.                                                                  |
 
+- A glob is matched against the whole path from the root, and its `*` and
+  `?` match a `/` too: `*.py` is a file at any depth, `src/*.py` one at any
+  depth under `src`, `Makefile` the root's alone and `**/Makefile` every
+  one.
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
 - `{root}`, `{build_dir}` and `{config}` expand in `run`, `fix` and `args`.
