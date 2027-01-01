@@ -4260,6 +4260,11 @@ out=$(PATH="$PWD/pbin:$PATH" cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_TOOLK
 	-DTOOLKEEPER_UPX_EXECUTABLE=/earlier -DTOOLKEEPER_DOXYGEN_EXECUTABLE=/earlier -DTOOLKEEPER_CCACHE_EXECUTABLE=/kept 2>&1)
 expect "cmake: the README's lines configure a project, with a local checkout and a toolkeeper built already" 0 $? "toolkeeper: targets check-\* from $PWD/toolkeeper.toml" "$out"
 expect "cmake: a tool that needs the compile database brings a warning where the build exports none" 0 0 "toolkeeper: needy needs compile_commands.json" "$out"
+printf 'set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n' >>CMakeLists.txt
+out=$(PATH="$PWD/pbin:$PATH" cmake -S . -B build/exports -DFETCHCONTENT_SOURCE_DIR_TOOLKEEPER="$EXAMPLES/.." -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+rc=$?
+case $out in *"needs compile_commands.json"*) rc=1 ;; esac
+expect "cmake: a project that asks for the compile database after the call has no such warning" 0 $rc "toolkeeper: targets check-" "$out"
 expect "cmake: a usable provided tool's path replaces an earlier value, an unusable one's is unset, and one the manifest does not name is left alone" 0 0 \
 	"^TOOLKEEPER_CCACHE_EXECUTABLE:[A-Z]*=/kept TOOLKEEPER_UPX_EXECUTABLE:FILEPATH=$PWD/pbin/upx \$" "$(grep '^TOOLKEEPER_[A-Z]*_EXECUTABLE' build/CMakeCache.txt | sort | tr '\n' ' ')"
 

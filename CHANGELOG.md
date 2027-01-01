@@ -208,6 +208,10 @@ entry that begins with **Breaking:**.
 - `files` on `clippy` says when it runs, as for any tool that reads the
   whole project, where the files were passed to cargo and refused.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The configure step warns of a missing compile database only where the
+  project leaves `CMAKE_EXPORT_COMPILE_COMMANDS` unset, where it also warned
+  a project that sets it after `toolkeeper_init()`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ## [0.2.0] - 2026-12-29
 

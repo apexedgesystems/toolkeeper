@@ -1095,12 +1095,15 @@ pub fn cmake(
         .map(|t| t.name.as_str())
         .collect();
     if !needy.is_empty() {
+        // Asked at the directory's end: a project may set the variable
+        // anywhere ahead of its targets.
         let _ = write!(
             out,
-            "if(NOT CMAKE_EXPORT_COMPILE_COMMANDS)\n  \
+            "cmake_language(DEFER CALL cmake_language EVAL CODE [[\n\
+             if(NOT CMAKE_EXPORT_COMPILE_COMMANDS)\n  \
                message(WARNING \"toolkeeper: {} needs compile_commands.json; \
                set CMAKE_EXPORT_COMPILE_COMMANDS to ON\")\n\
-             endif()\n",
+             endif()]])\n",
             needy.join(", ")
         );
     }

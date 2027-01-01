@@ -1522,6 +1522,9 @@ project commits both and uses them the same way on a workstation and in CI.
   [finds by name](#files-and-results) are the recipe's on a base image
   that holds its own too. The Python environment and node are behind
   them, so the base image's `python3`, `pip` and `node` stay its own.
+  A check of the project's own that imports a package installed there, as
+  one that reads CMake files with cmakelang does, names that interpreter:
+  `run = "/opt/toolkeeper/python/bin/python3 tools/check.py"`.
 - The distribution packages, a tool's own apt repository included, are
   installed by `/opt/toolkeeper/apt.sh`, which the image keeps. Given the
   names of tools, as in `sh /opt/toolkeeper/apt.sh clang-format cppcheck`,
