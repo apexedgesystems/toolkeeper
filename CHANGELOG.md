@@ -13,6 +13,9 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper list --catalogue`, which prints the commands a project calls
+  for each catalogue tool and reads no manifest.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
   through the manifest's ccache and run its clang-tidy beside each compile

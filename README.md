@@ -128,6 +128,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | Command         | Synopsis                                                                                                   | Result                                                                                                               |
 | --------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `list`          | `toolkeeper list [--tier <name>] [--tool <name>]...`                                                       | Prints the selected tools: version, policy, catalogue, custom or provided, tiers.                                    |
+| `list`          | `toolkeeper list --catalogue`                                                                              | Prints the commands a project calls for each catalogue tool, as `tool<TAB>command`. It reads no manifest.            |
 | `files`         | `toolkeeper files [--tier <name>] [--tool <name>]... [--staged]`                                           | Prints the files each selected tool is given, as `tool<TAB>path`.                                                    |
 | `doctor`        | `toolkeeper doctor [--tier <name>] [--tool <name>]... [--build-dir <dir>]`                                 | Prints each selected tool's path and installed version against the wanted one.                                       |
 | `install-hooks` | `toolkeeper install-hooks [--image]`                                                                       | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                              |
@@ -160,6 +161,7 @@ The options of `run` alone are in its table.
 | `--check`           | `image`                             | Write nothing; exit 1 when a file is missing or stale (optional).                                                                                                                                                                           |
 | `--lock`            | `image`                             | First ask the registries for the digest of each image the Dockerfile names, fetch each release archive for its checksum, and write the [lock file](#image) (optional).                                                                      |
 | `--image`           | `install-hooks`                     | The hooks run their tier in the tools image (optional).                                                                                                                                                                                     |
+| `--catalogue`       | `list`                              | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not; given alone.                                                                                                                          |
 | `--package <dir>`   | `cmake`                             | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                    |
 | `--input <path>`    | `upx`, `doxygen`                    | `upx`: the file to pack. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                                    |
 | `--output <path>`   | `upx`, `doxygen`, `coverage`        | `upx`: the packed file, in place of packing the input where it is (optional). `doxygen`, `coverage`: the directory written into.                                                                                                            |
@@ -347,6 +349,9 @@ and what the image installs.
 - `check` and `fix` are what [`run`](#run) does with the tool, and so what
   the `check-` targets of the [CMake](#cmake) and [make](#make) fragments,
   a [git hook](#git-hooks) and the [action](#github-actions) do.
+- `toolkeeper list --catalogue` prints the commands among these from the
+  executable itself, each with its options, and `-` for a tool that has
+  none and that a build calls through a CMake function alone.
 - A name that ends in `()` is a function of the [CMake](#cmake) module, and
   `toolkeeper upx`, `doxygen` and `coverage` are the
   [commands](#build-commands) those functions run.

@@ -1085,6 +1085,17 @@ out=$("$TK" cmake --manifest m4.toml --prefix x- 2>&1)
 # shellcheck disable=SC2016
 expect "cmake takes --prefix, and its targets select by tool and by tier" 0 $? \
 	'ITEMS db local) .*--tool ${_t} .*ITEMS g) .*--tier ${_t} .*add_custom_target(x-all ' "$(printf '%s' "$out" | tr '\n' ' ')"
+# The catalogue's own commands need no project: a directory without a manifest.
+mkdir bare
+out=$(cd bare && "$TK" list --catalogue 2>&1)
+expect "list --catalogue prints the commands of each catalogue tool without a manifest" 0 $? \
+	'^black:toolkeeper run --tool black;black:toolkeeper run --tool black --fix;ccache:-;upx:toolkeeper upx --input <file> .*;$' \
+	"$(printf '%s\n' "$out" | grep -e '^black	' -e '^ccache	' -e '^upx	' | tr '\t\n' ':;')"
+for o in "--manifest m4.toml" "--tool db" "--tier g"; do
+	# shellcheck disable=SC2086
+	out=$("$TK" list --catalogue $o 2>&1)
+	expect "list --catalogue refuses ${o%% *} beside it" 2 $? "^toolkeeper: --catalogue reads no manifest; give it alone$" "$out"
+done
 # A selection narrows the four commands that act on tools; the generators and
 # the hook commands work from the whole manifest and refuse one.
 out=$("$TK" list --manifest m4.toml --tool local 2>&1)

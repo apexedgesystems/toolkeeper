@@ -435,6 +435,15 @@ impl Project {
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Every catalogue entry as a tool of one manifest that says nothing
+    /// more of it.
+    pub fn catalogue() -> Result<Self, String> {
+        let entries: BTreeMap<String, toml::Table> =
+            toml::from_str(CATALOGUE).map_err(|e| format!("built-in catalogue: {e}"))?;
+        let tables: Vec<String> = entries.keys().map(|n| format!("[tool.{n}]")).collect();
+        Self::parse(&tables.join("\n"))
+    }
+
     /// Validate the manifest `text`.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let file: ManifestFile = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -536,9 +545,7 @@ mod tests {
     /// Every catalogue entry as a tool of one manifest.
     fn catalogue_project() -> (BTreeMap<String, ToolDef>, Project) {
         let catalogue: BTreeMap<String, ToolDef> = toml::from_str(CATALOGUE).unwrap();
-        let tables: Vec<String> = catalogue.keys().map(|n| format!("[tool.{n}]")).collect();
-        let project = Project::parse(&tables.join("\n")).unwrap();
-        (catalogue, project)
+        (catalogue, Project::catalogue().unwrap())
     }
 
     /// @test Every catalogue entry becomes a tool when a manifest names it.

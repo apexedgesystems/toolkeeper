@@ -1,6 +1,7 @@
 //! toolkeeper: one manifest for a project's tools, those that check it and
 //! those its build calls.
 
+mod api;
 mod build;
 mod builtin;
 mod emit;
@@ -63,6 +64,9 @@ Options:
   --summary <file>    run: append the results as Markdown (a CI job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - or . (default: check-)
+  --catalogue         list: print the commands a project calls for each tool of the
+                      catalogue, as tool<TAB>command; it reads no manifest, so
+                      it is given alone
   --package <dir>     cmake: write the package find_package(Toolkeeper) reads into
                       <dir> and no fragment; it reads no manifest, so it is
                       given alone
@@ -117,7 +121,7 @@ struct Opts {
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
-    /// `--mcdc`, `--quiet`.
+    /// `--catalogue`, `--mcdc`, `--quiet`.
     switches: Vec<String>,
     hook: Option<String>,
     extra: Vec<String>,
@@ -156,6 +160,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
         "--package" => &["cmake"],
+        "--catalogue" => &["list"],
         "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
         "--input" => &["upx", "doxygen"],
@@ -223,7 +228,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
             "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
-            | "--allow-unpacked" | "--mcdc" | "--quiet" => o.switches.push(flag),
+            | "--allow-unpacked" | "--catalogue" | "--mcdc" | "--quiet" => o.switches.push(flag),
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -239,6 +244,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     // name a manifest, a root or a prefix that nothing reads.
     if o.package.is_some() && given.len() > 1 {
         return Err("--package reads no manifest and writes no fragment; give it alone".to_owned());
+    }
+    if o.on("--catalogue") && (given.len() > 1 || !o.tools.is_empty()) {
+        return Err("--catalogue reads no manifest; give it alone".to_owned());
     }
     // The prefix begins every target's name, so it is held to what a name
     // may be, and to a first character the build tools do not read as an
@@ -630,6 +638,10 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
         }
         return Ok(0);
     }
+    if o.on("--catalogue") {
+        show(&api::commands(&Project::catalogue()?.tools));
+        return Ok(0);
+    }
     let canonical = |p: &PathBuf| {
         p.canonicalize()
             .map_err(|e| format!("{}: {e}", p.display()))
@@ -779,7 +791,7 @@ mod tests {
             assert_eq!(commands_of(option), commands, "{option}");
             for command in commands.iter().filter(|c| **c != "run") {
                 let synopsis = format!("| `toolkeeper {command} ");
-                let shown = [format!("{option} "), format!("{option}]")];
+                let shown = [" ", "]", "`"].map(|end| format!("{option}{end}"));
                 let mut rows = readme.lines().filter(|l| l.contains(&synopsis));
                 assert!(
                     rows.any(|row| shown.iter().any(|form| row.contains(form))),
