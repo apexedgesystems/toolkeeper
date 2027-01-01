@@ -323,6 +323,10 @@ apt   = "doxygen={given}*"
 [ccache]
 apt   = "ccache={given}*"
 
+# ccache compiles no Rust: a cargo build is cached by sccache.
+[sccache]
+apt   = "sccache={given}*"
+
 # The package holds llvm-profdata beside llvm-cov, and both are the
 # version of the Clang that wrote the profiles they read.
 [llvm-cov]

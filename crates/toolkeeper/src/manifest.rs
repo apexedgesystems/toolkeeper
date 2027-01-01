@@ -574,8 +574,8 @@ mod tests {
     /// @test The README's catalogue table has a row for each catalogue
     /// entry and no other. A row says a run checks, or fixes, with the tool
     /// exactly when the catalogue gives it the command, and every tool has
-    /// something a project calls: a tool without a check names a function
-    /// of the CMake module. Each function of that module has a row in the
+    /// something a project calls: a tool without a check names a command
+    /// of toolkeeper's. Each function of that module has a row in the
     /// README that gives its call as the module's comment does.
     #[test]
     fn the_readme_says_what_a_project_calls_for_each_tool() {
@@ -601,7 +601,8 @@ mod tests {
                 .iter()
                 .filter_map(|call| call.trim_matches('`').strip_suffix("()"))
                 .collect();
-            assert!(def.check.is_some() || !functions.is_empty(), "{name}");
+            let command = calls.iter().any(|call| call.starts_with("`toolkeeper "));
+            assert!(def.check.is_some() || command, "{name}");
             for function in functions {
                 assert!(
                     module.contains(&format!("\nfunction({function}")),

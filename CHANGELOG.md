@@ -16,6 +16,17 @@ entry that begins with **Breaking:**.
 - `toolkeeper list --catalogue`, which prints the commands a project calls
   for each catalogue tool and reads no manifest.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper flags sanitizers`, a command that prints the flags of a
+  sanitizer build for a C or C++ compiler, or for rustc with `--rust`;
+  `toolkeeper_sanitizers()` calls it, and stops the configure step when the
+  compiler links no program with them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper command <tool>`, which prints the command line of a tool the
+  build calls, such as ccache ahead of a compiler in a Makefile.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper ccache` and `toolkeeper sccache`, which print or zero the
+  cache's statistics, and for ccache empty it; `sccache` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
   through the manifest's ccache and run its clang-tidy beside each compile

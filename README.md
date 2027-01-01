@@ -140,9 +140,14 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `upx`           | `toolkeeper upx --input <file> [--output <file>] [--unpack \| --test \| --allow-unpacked] [-- <args>]`     | Packs a linked file with the manifest's UPX, or unpacks or tests a packed one.                                       |
 | `doxygen`       | `toolkeeper doxygen --output <dir> [--config <file>] [--input <path>]... [-- <KEY=value>...]`              | Generates documentation with the manifest's Doxygen.                                                                 |
 | `coverage`      | `toolkeeper coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] -- <object>...` | Writes a coverage report with the manifest's llvm-cov.                                                               |
+| `flags`         | `toolkeeper flags sanitizers [<name>...] [--link] [--rust]`                                                | Prints the flags of a [sanitizer build](#sanitizer-builds), one to a line. It reads no manifest.                     |
+| `command`       | `toolkeeper command <tool>`                                                                                | Prints the command line of a [build tool](#build-tools), one word a line.                                            |
+| `ccache`        | `toolkeeper ccache --stats \| --zero \| --clear`                                                           | Prints or zeroes the statistics of the manifest's ccache, or empties its cache.                                      |
+| `sccache`       | `toolkeeper sccache --stats \| --zero`                                                                     | The same for sccache, which has no option to empty its cache.                                                        |
 
-The last three are what the [CMake](#cmake) functions run when a project
-is built; [Build commands](#build-commands) says what each does.
+The last seven are for a build; [Build commands](#build-commands) says what
+each does. The [CMake](#cmake) functions run `upx`, `doxygen`, `coverage` and
+`flags`.
 
 ### Options
 
@@ -173,6 +178,11 @@ The options of `run` alone are in its table.
 | `--ignore <regex>`  | `coverage`                          | Leave out the source files whose path matches (optional).                                                                                                                                                                                   |
 | `--mcdc`            | `coverage`                          | Show MC/DC in the annotated sources (optional).                                                                                                                                                                                             |
 | `--quiet`           | `coverage`                          | Show what llvm-cov warns of only when it fails (optional).                                                                                                                                                                                  |
+| `--link`            | `flags`                             | Print the flags of the link, in place of the compile's (optional).                                                                                                                                                                          |
+| `--rust`            | `flags`                             | Print the flags of rustc, for `RUSTFLAGS`, in place of a C or C++ compiler's (optional).                                                                                                                                                    |
+| `--stats`           | `ccache`, `sccache`                 | Print the cache's statistics (optional).                                                                                                                                                                                                    |
+| `--zero`            | `ccache`, `sccache`                 | Set the statistics to zero (optional).                                                                                                                                                                                                      |
+| `--clear`           | `ccache`                            | Empty the cache (optional).                                                                                                                                                                                                                 |
 | `-- <words>`        | `run`, `upx`, `doxygen`, `coverage` | The words after it are no options. `run`: arguments added to the one tool `--tool` selects. `upx`: arguments for UPX. `doxygen`: settings laid over the Doxyfile, each `KEY=value`. `coverage`: the instrumented executables and libraries. |
 
 Paths on the command line are taken from the directory toolkeeper is
@@ -306,47 +316,48 @@ below. A row is what a project has once its manifest names the tool: what
 it calls, the files the tool is given unless the manifest says otherwise,
 and what the image installs.
 
-| Tool                      | A project calls                                                  | Files                                                                            | The image installs                                                                                                                                                 |
-| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clang-format`            | check, fix                                                       | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                  |
-| `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()` | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                    |
-| `cppcheck`                | check                                                            | `*.cc` `*.cpp` `*.cxx`                                                           | apt `cppcheck`                                                                                                                                                     |
-| `include-what-you-use`    | check                                                            | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `iwyu`                                                                                                                                                         |
-| `cmake-format`            | check, fix                                                       | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
-| `cmake-lint`              | check                                                            | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
-| `shfmt`                   | check, fix                                                       | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                  |
-| `shellcheck`              | check                                                            | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                     |
-| `black`                   | check, fix                                                       | `*.py`                                                                           | pip `black=={version}`                                                                                                                                             |
-| `isort`                   | check, fix                                                       | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                             |
-| `flake8`                  | check                                                            | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                            |
-| `mypy`                    | check                                                            | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                              |
-| `prettier`                | check, fix                                                       | `*`                                                                              | npm `prettier@{version}`                                                                                                                                           |
-| `markdownlint`            | check, fix                                                       | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                   |
-| `taplo`                   | check, fix                                                       | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
-| `hadolint`                | check                                                            | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                         |
-| `gitleaks`                | check                                                            | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                             |
-| `trivy`                   | check                                                            | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
-| `osv-scanner`             | check                                                            | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                 |
-| `semgrep`                 | check                                                            | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                           |
-| `rustfmt`                 | check, fix                                                       | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                 |
-| `cargo-fmt`               | check, fix                                                       | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                 |
-| `clippy`                  | check                                                            | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                  |
-| `check-json`              | check                                                            | `*.json`                                                                         | pip `pre-commit-hooks=={version}`                                                                                                                                  |
-| `check-toml`              | check                                                            | `*.toml` `**/Cargo.lock` `**/poetry.lock` `**/uv.lock`                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
-| `check-xml`               | check                                                            | `*.xml`                                                                          | pip `pre-commit-hooks=={version}`                                                                                                                                  |
-| `check-yaml`              | check                                                            | `*.yaml` `*.yml` `**/.clang-format` `**/.clang-tidy`                             | pip `pre-commit-hooks=={version}`                                                                                                                                  |
-| `check-docstring-first`   | check                                                            | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
-| `trailing-whitespace`     | check, fix                                                       | `*`                                                                              | built in                                                                                                                                                           |
-| `mixed-line-ending`       | check, fix                                                       | `*`                                                                              | built in                                                                                                                                                           |
-| `check-added-large-files` | check                                                            | `*`                                                                              | built in                                                                                                                                                           |
-| `check-merge-conflict`    | check                                                            | `*`                                                                              | built in                                                                                                                                                           |
-| `check-symlinks`          | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
-| `forbid-submodules`       | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
-| `forbid-new-submodules`   | check                                                            | the project, in one run                                                          | built in                                                                                                                                                           |
-| `upx`                     | `toolkeeper_upx()`, `toolkeeper upx`                             |                                                                                  | the executable `upx-{version}-{arch}_linux/upx` of the release archive `https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz` |
-| `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`                     |                                                                                  | apt `doxygen={given}*`                                                                                                                                             |
-| `ccache`                  | `toolkeeper_ccache()`                                            |                                                                                  | apt `ccache={given}*`                                                                                                                                              |
-| `llvm-cov`                | `toolkeeper_coverage_report()`, `toolkeeper coverage`            |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                          |
+| Tool                      | A project calls                                                                                   | Files                                                                            | The image installs                                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clang-format`            | check, fix                                                                                        | `*.c` `*.cc` `*.cpp` `*.cxx` `*.cu` `*.cuh` `*.h` `*.hh` `*.hpp` `*.hxx` `*.tpp` | apt `clang-format-{major}`, from LLVM's repository when versioned                                                                                                  |
+| `clang-tidy`              | check, `toolkeeper_clang_tidy()`, `toolkeeper_clang_tidy_cuda()`, `toolkeeper command clang-tidy` | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `clang-tidy-{major}`, from LLVM's repository when versioned                                                                                                    |
+| `cppcheck`                | check                                                                                             | `*.cc` `*.cpp` `*.cxx`                                                           | apt `cppcheck`                                                                                                                                                     |
+| `include-what-you-use`    | check                                                                                             | `*.cc` `*.cpp` `*.cxx`, with the compile database                                | apt `iwyu`                                                                                                                                                         |
+| `cmake-format`            | check, fix                                                                                        | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
+| `cmake-lint`              | check                                                                                             | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
+| `shfmt`                   | check, fix                                                                                        | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                  |
+| `shellcheck`              | check                                                                                             | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                     |
+| `black`                   | check, fix                                                                                        | `*.py`                                                                           | pip `black=={version}`                                                                                                                                             |
+| `isort`                   | check, fix                                                                                        | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                             |
+| `flake8`                  | check                                                                                             | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                            |
+| `mypy`                    | check                                                                                             | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                              |
+| `prettier`                | check, fix                                                                                        | `*`                                                                              | npm `prettier@{version}`                                                                                                                                           |
+| `markdownlint`            | check, fix                                                                                        | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                   |
+| `taplo`                   | check, fix                                                                                        | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
+| `hadolint`                | check                                                                                             | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                         |
+| `gitleaks`                | check                                                                                             | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                             |
+| `trivy`                   | check                                                                                             | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
+| `osv-scanner`             | check                                                                                             | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                 |
+| `semgrep`                 | check                                                                                             | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                           |
+| `rustfmt`                 | check, fix                                                                                        | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                 |
+| `cargo-fmt`               | check, fix                                                                                        | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                 |
+| `clippy`                  | check                                                                                             | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                  |
+| `check-json`              | check                                                                                             | `*.json`                                                                         | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-toml`              | check                                                                                             | `*.toml` `**/Cargo.lock` `**/poetry.lock` `**/uv.lock`                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-xml`               | check                                                                                             | `*.xml`                                                                          | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-yaml`              | check                                                                                             | `*.yaml` `*.yml` `**/.clang-format` `**/.clang-tidy`                             | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `check-docstring-first`   | check                                                                                             | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
+| `trailing-whitespace`     | check, fix                                                                                        | `*`                                                                              | built in                                                                                                                                                           |
+| `mixed-line-ending`       | check, fix                                                                                        | `*`                                                                              | built in                                                                                                                                                           |
+| `check-added-large-files` | check                                                                                             | `*`                                                                              | built in                                                                                                                                                           |
+| `check-merge-conflict`    | check                                                                                             | `*`                                                                              | built in                                                                                                                                                           |
+| `check-symlinks`          | check                                                                                             | the project, in one run                                                          | built in                                                                                                                                                           |
+| `forbid-submodules`       | check                                                                                             | the project, in one run                                                          | built in                                                                                                                                                           |
+| `forbid-new-submodules`   | check                                                                                             | the project, in one run                                                          | built in                                                                                                                                                           |
+| `upx`                     | `toolkeeper_upx()`, `toolkeeper upx`, `toolkeeper command upx`                                    |                                                                                  | the executable `upx-{version}-{arch}_linux/upx` of the release archive `https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz` |
+| `doxygen`                 | `toolkeeper_doxygen()`, `toolkeeper doxygen`, `toolkeeper command doxygen`                        |                                                                                  | apt `doxygen={given}*`                                                                                                                                             |
+| `ccache`                  | `toolkeeper_ccache()`, `toolkeeper ccache`, `toolkeeper command ccache`                           |                                                                                  | apt `ccache={given}*`                                                                                                                                              |
+| `sccache`                 | `toolkeeper sccache`, `toolkeeper command sccache`                                                |                                                                                  | apt `sccache={given}*`                                                                                                                                             |
+| `llvm-cov`                | `toolkeeper_coverage_report()`, `toolkeeper coverage`, `toolkeeper command llvm-cov`              |                                                                                  | apt `llvm-{major}`, from LLVM's repository when versioned                                                                                                          |
 
 - `check` and `fix` are what [`run`](#run) does with the tool, and so what
   the `check-` targets of the [CMake](#cmake) and [make](#make) fragments,
@@ -355,8 +366,8 @@ and what the image installs.
   executable itself, each with its options, and `-` for a tool that has
   none and that a build calls through a CMake function alone.
 - A name that ends in `()` is a function of the [CMake](#cmake) module, and
-  `toolkeeper upx`, `doxygen` and `coverage` are the
-  [commands](#build-commands) those functions run.
+  one that begins with `toolkeeper` a [command](#build-commands), for a
+  build of any kind.
 - In a recipe `{major}` is the first number of the manifest's version,
   `{version}` the whole of it, widened for pip (`24` to `24.*`), and
   `{given}` the version as written. Without a version the recipe ends
@@ -437,10 +448,10 @@ why.
 
 ### Build tools
 
-upx, doxygen, ccache and llvm-cov are in the catalogue as tools a build
-calls and no tier runs, and clang-tidy is a check that a build calls too. A
-manifest names one with its version, and the first four without `tiers`,
-which are an error for them:
+upx, doxygen, ccache, sccache and llvm-cov are in the catalogue as tools a
+build calls and no tier runs, and clang-tidy is a check that a build calls
+too. A manifest names one with its version, and the first five without
+`tiers`, which are an error for them:
 
 - `toolkeeper image` installs it in the [share](#the-share), which an image
   that builds the project copies. One that is a distribution package is in
@@ -714,8 +725,9 @@ toolkeeper_ccache()                  # then the targets
 - A launcher the build names already, as
   `-DCMAKE_CXX_COMPILER_LAUNCHER=sccache` does, is kept, and the configure
   step says so.
-- The cache's directory, size and other settings are ccache's own, read
-  from its environment and configuration.
+- The compiler is started with the words `toolkeeper command ccache`
+  prints. [Build commands](#build-commands) says where the cache's settings
+  are read and what prints its statistics.
 
 #### clang-tidy
 
@@ -915,6 +927,40 @@ find dist -type f -print0 | xargs -0 -n 1 -P 8 toolkeeper upx --test --input
 one that keeps UPX quiet does there too. A file that is not packed fails
 both, as one that is damaged does.
 
+A compiler cache is started by the build itself, ahead of the compiler.
+`toolkeeper command <tool>` prints the command line of a tool the build
+calls, its path and then what the manifest's `config` and `args` add:
+
+```make
+CC := $(shell toolkeeper command ccache) gcc
+```
+
+ccache stores what C, C++, Objective-C and CUDA compilers write. It passes
+a Rust compile on without storing it; sccache stores those, and cargo takes
+it from the environment:
+
+```bash
+RUSTC_WRAPPER=$(toolkeeper command sccache) cargo build --release
+```
+
+- Where the tool is not usable, nothing is printed on standard output, the
+  reason is on standard error and the exit code is 2. Both lines then
+  compile without a cache.
+- Each word is a line, as it is and without quotes, so a script reads them
+  whole with `mapfile -t`. `$(shell)` joins them with spaces, which suits a
+  path and arguments that hold none. `RUSTC_WRAPPER` is a path alone:
+  sccache then has no `args` in the manifest.
+- `toolkeeper ccache` with `--stats`, `--zero` or `--clear` prints the
+  cache's statistics, sets them to zero or empties the cache; sccache has
+  the first two.
+- The cache's directory, size and other settings are the tool's own, read
+  from its environment and configuration: `CCACHE_DIR` and `SCCACHE_DIR`
+  name the directory, which an image mounts or a CI job keeps, and
+  `CCACHE_DISABLE=1` compiles without ccache for one build.
+- sccache stores no crate that is compiled incrementally, as cargo's `dev`
+  profile does the workspace's own, and none that is linked, such as an
+  executable or a procedural macro.
+
 ### Make
 
 ```make
@@ -941,31 +987,85 @@ The fragment names no build directory. A tool that needs the compile
 database is given one through the variable:
 `make check-clang-tidy TOOLKEEPER_OPTS="--manifest toolkeeper.toml --build-dir build"`.
 
-The fragment's targets are the checks. A recipe that packs, documents or
-reports coverage calls the [build command](#build-commands) for it.
+The fragment's targets are the checks. A recipe that packs, documents,
+reports coverage or compiles through a cache calls the
+[build command](#build-commands) for it.
 
 ### Sanitizer builds
+
+```bash
+toolkeeper flags sanitizers asan ubsan           # to compile with
+toolkeeper flags sanitizers asan ubsan --link    # to link with
+toolkeeper flags sanitizers asan --rust          # for RUSTFLAGS
+```
+
+The command prints the flags, one to a line, and every kind of build asks it
+for them: `-fsanitize=<names>`, `-fno-sanitize-recover=all` and
+`-fno-omit-frame-pointer`, for the compile and the link alike, or with
+`--rust` `-Zsanitizer=<names>` and `-Cforce-frame-pointers=yes`. It reads no
+manifest: the sanitizers are the compiler's, and each build directory
+chooses its own.
+
+- The names are words, or stand between commas. They are the compiler's own
+  and go to it as written: it says which it has and which combine.
+  `asan`, `tsan`, `ubsan`, `msan`, `lsan` and `rtsan` are read as address,
+  thread, undefined, memory, leak and realtime. With none nothing is
+  printed. A name that holds more than letters, digits, `-` and `_` is
+  refused with exit 2.
+- A finding ends the process with a failure status, so the test that meets
+  it fails: each runtime does so by itself, and `-fno-sanitize-recover=all`
+  has undefined behaviour, which is otherwise printed and passed over, do it
+  too. No runtime option such as `ASAN_OPTIONS` is needed for that, and
+  those a project does set are its own, as are optimization and debug
+  information.
+
+In CMake:
 
 ```cmake
 toolkeeper_sanitizers()              # then the targets
 ```
 
-`toolkeeper_sanitizers([<name>...])` compiles and links every target made
-after the call, in its directory and below, with the sanitizers named in
-the call, or without any with those the cache variable
-`TOOLKEEPER_SANITIZER` lists. Empty, as it is by default, nothing is added:
-the call stays in the project and each build directory chooses, with
-`-DTOOLKEEPER_SANITIZER=address,undefined`.
+- `toolkeeper_sanitizers([<name>...])` compiles and links every target made
+  after the call, in its directory and below, with those flags, for the
+  sanitizers named in the call, or without any for those the cache variable
+  `TOOLKEEPER_SANITIZER` lists, between commas or semicolons. Empty, as it
+  is by default, nothing is added: the call stays in the project and each
+  build directory chooses, with `-DTOOLKEEPER_SANITIZER=address,undefined`.
+- The configure step links an empty program with the flags, and stops with
+  the compiler's message when that fails: a sanitizer the compiler does not
+  have, two it does not combine, or a runtime library that is not installed.
+- There is no form for named targets, since a sanitizer's runtime has to be
+  in the whole program.
 
-- The names are the compiler's own, between commas or semicolons, and go
-  to it as written: what it refuses fails the build in its words. `asan`,
-  `tsan`, `ubsan`, `msan`, `lsan` and `rtsan` are read as address, thread,
-  undefined, memory, leak and realtime. The flags are `-fsanitize=<names>`,
-  `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, so a finding
-  ends the process with a failure status and the test that meets it fails.
-- Nothing else is set: optimization, debug information and runtime options
-  such as `ASAN_OPTIONS` stay the project's. There is no form for named
-  targets, since a sanitizer's runtime has to be in the whole program.
+In a Makefile, whose `$(shell)` goes on with no flags when the command
+fails unless its status is read:
+
+```make
+SANITIZERS := $(shell toolkeeper flags sanitizers $(SANITIZER))
+ifneq ($(.SHELLSTATUS),0)
+$(error no flags for the sanitizers $(SANITIZER))
+endif
+CFLAGS   += $(SANITIZERS)
+CXXFLAGS += $(SANITIZERS)
+LDFLAGS  += $(shell toolkeeper flags sanitizers $(SANITIZER) --link)
+```
+
+With cargo, on a nightly toolchain, which alone takes the flag:
+
+```bash
+flags=$(toolkeeper flags sanitizers asan --rust) &&
+  RUSTFLAGS=$(echo $flags) cargo +nightly test --target x86_64-unknown-linux-gnu
+```
+
+- cargo splits `RUSTFLAGS` at spaces alone, and the unquoted `echo` puts the
+  lines on one.
+- `--target` keeps the flags from build scripts and procedural macros,
+  which cargo otherwise builds with them too. `tsan` and `msan` need the
+  standard library built with them as well: `-Zbuild-std`, and the
+  toolchain's `rust-src`.
+- C sources a build script compiles with the `cc` crate take the flags of
+  the C compiler from `TARGET_CFLAGS` and `TARGET_CXXFLAGS`:
+  `TARGET_CFLAGS="$(echo $(toolkeeper flags sanitizers asan))"`.
 
 A sanitizer run joins a tier as a project command, with a build directory
 of its own. It runs where the compiler is, which is not the generated
@@ -1344,9 +1444,10 @@ The [examples](#examples) show a job.
   otherwise follows. The check is then unusable for that run, not a
   finding; run it again.
 - The build functions are CMake's. A Makefile calls the
-  [build commands](#build-commands) for UPX, Doxygen and the coverage
-  report, and starts its compiler through ccache, beside clang-tidy, or
-  with sanitizer and coverage flags, by lines of its own.
+  [build commands](#build-commands) for UPX, Doxygen, the coverage report
+  and the compiler cache, asks for the flags of a
+  [sanitizer build](#sanitizer-builds), and starts its compiler beside
+  clang-tidy, or with coverage flags, by lines of its own.
 - `toolkeeper_upx()` and `toolkeeper_clang_tidy_cuda()` called from another
   directory than the one that creates the target, or with an alias, are
   stopped by CMake. With a multi-configuration generator every

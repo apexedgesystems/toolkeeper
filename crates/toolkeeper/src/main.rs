@@ -5,6 +5,7 @@ mod api;
 mod build;
 mod builtin;
 mod emit;
+mod flags;
 mod git;
 mod hook;
 mod manifest;
@@ -43,6 +44,15 @@ Commands:
                  when Doxygen fails
   coverage       write a coverage report with the manifest's llvm-cov; exit 1
                  when one of LLVM's tools fails
+  flags sanitizers [<name>...]
+                 print the flags that build with the sanitizers named, address
+                 or asan, one to a line, and nothing for none; it reads no
+                 manifest
+  command        command <tool>: print the command line of a tool the build
+                 calls, one word a line, as for ccache ahead of a compiler
+  ccache         act on the cache of the manifest's ccache: --stats, --zero or
+                 --clear; exit 1 when ccache fails
+  sccache        the same for sccache, which has no --clear
 
 Options:
   --help, -h          print this text, with a command or without one
@@ -90,6 +100,12 @@ Options:
   --ignore <regex>    coverage: leave out the source files whose path matches
   --mcdc              coverage: show MC/DC in the annotated sources
   --quiet             coverage: show what llvm-cov warns of only when it fails
+  --link              flags: those of the link, in place of the compile's
+  --rust              flags: those of rustc, for RUSTFLAGS, in place of a C or
+                      C++ compiler's
+  --stats             ccache, sccache: print the cache's statistics
+  --zero              ccache, sccache: set the statistics to zero
+  --clear             ccache: empty the cache
   -- <args>           run: arguments added to the one tool --tool selects;
                       upx: arguments for UPX; doxygen: settings, each KEY=value;
                       coverage: the instrumented executables and libraries
@@ -97,7 +113,7 @@ Options:
 
 /// The commands `USAGE` lists. A first word that is none of them is refused
 /// before the manifest is looked for.
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 16] = [
     "run",
     "list",
     "files",
@@ -110,6 +126,10 @@ const COMMANDS: [&str; 12] = [
     "upx",
     "doxygen",
     "coverage",
+    "flags",
+    "command",
+    "ccache",
+    "sccache",
 ];
 
 /* ----------------------------- Types ----------------------------- */
@@ -124,9 +144,11 @@ struct Opts {
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
-    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`.
+    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`, `--link`,
+    /// `--rust`, `--stats`, `--zero`, `--clear`.
     switches: Vec<String>,
     hook: Option<String>,
+    /// What follows `--`, or the words of `flags`: its subject and names.
     extra: Vec<String>,
     report: Option<PathBuf>,
     summary: Option<PathBuf>,
@@ -171,6 +193,9 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
         "--config" => &["doxygen"],
         "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
+        "--link" | "--rust" => &["flags"],
+        "--stats" | "--zero" => &["ccache", "sccache"],
+        "--clear" => &["ccache"],
         _ => &[],
     }
 }
@@ -193,6 +218,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     // would check one.
     let mut given = Vec::new();
     while let Some(flag) = args.next() {
+        if o.command == "flags" && !flag.starts_with('-') {
+            o.extra.push(flag);
+            continue;
+        }
         let commands = commands_of(&flag);
         if !commands.is_empty() && !commands.contains(&o.command.as_str()) {
             return Err(format!("{flag} does not apply to `{}`", o.command));
@@ -200,6 +229,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         if flag == "--" {
             o.extra = args.collect();
             break;
+        }
+        // The one word that is no option: the tool `command` is asked for.
+        if o.command == "command" && !flag.starts_with('-') {
+            if !o.tools.is_empty() {
+                return Err("command takes one tool".to_owned());
+            }
+            o.tools.push(flag);
+            continue;
         }
         if flag != "--tool" && flag != "--input" {
             if given.contains(&flag) {
@@ -231,7 +268,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
             "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
-            | "--allow-unpacked" | "--catalogue" | "--unpack" | "--test" | "--mcdc" | "--quiet" => {
+            | "--allow-unpacked" | "--catalogue" | "--unpack" | "--test" | "--mcdc" | "--quiet"
+            | "--link" | "--rust" | "--stats" | "--zero" | "--clear" => {
                 o.switches.push(flag);
             }
             other => return Err(format!("unknown option `{other}`")),
@@ -252,6 +290,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     }
     if o.on("--catalogue") && (given.len() > 1 || !o.tools.is_empty()) {
         return Err("--catalogue reads no manifest; give it alone".to_owned());
+    }
+    if o.command == "flags" && given.iter().any(|g| g == "--manifest" || g == "--root") {
+        return Err("flags reads no manifest; it takes no --manifest and no --root".to_owned());
     }
     // The prefix begins every target's name, so it is held to what a name
     // may be, and to a first character the build tools do not read as an
@@ -600,8 +641,8 @@ fn run_tools(
     ran.and(written).map(|()| report.code)
 }
 
-/// One of the commands a build calls, `upx`, `doxygen` or `coverage`, with
-/// what the command line gave it.
+/// One of the commands a build calls, `upx`, `doxygen`, `coverage`, `command`,
+/// `ccache` or `sccache`, with what the command line gave it.
 fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
     match o.command.as_str() {
         "upx" => {
@@ -631,6 +672,17 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
             let config = o.config.as_deref();
             build::doxygen(project, root, config, &o.inputs, output, &o.extra)
         }
+        "command" => {
+            let name = o.tools.first().ok_or("command needs the name of a tool")?;
+            build::command(project, root, name)
+        }
+        "ccache" | "sccache" => match o.switches.as_slice() {
+            [action] => build::cache(project, root, &o.command, action),
+            _ => Err(format!(
+                "{} does one thing at a time: give one option",
+                o.command
+            )),
+        },
         _ => {
             let (Some(profiles), Some(output)) = (&o.profiles, &o.output) else {
                 return Err("coverage needs --profiles and --output".to_owned());
@@ -660,6 +712,16 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
     }
     if o.on("--catalogue") {
         show(&api::commands(&Project::catalogue()?.tools));
+        return Ok(0);
+    }
+    if o.command == "flags" {
+        // The sanitizers' flags are the same for the link as for the compile.
+        let flags = flags::of(&o.extra, o.on("--rust"))?;
+        show(
+            &flags
+                .iter()
+                .fold(String::new(), |out, flag| out + flag + "\n"),
+        );
         return Ok(0);
     }
     let canonical = |p: &PathBuf| {
@@ -733,7 +795,9 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             hook::install(&project, &manifest, &root, o.on("--image"))?,
             0,
         ),
-        "upx" | "doxygen" | "coverage" => return build_command(&o, &project, &root),
+        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" => {
+            return build_command(&o, &project, &root);
+        }
         "remove-hooks" => (hook::remove(&root)?, 0),
         other => return Err(format!("unknown command `{other}`")),
     };

@@ -1,8 +1,9 @@
 //! What a build calls beside compiling: packing a linked file with UPX, or
 //! unpacking or testing a packed one, generating documentation with Doxygen,
-//! and writing a coverage report with LLVM's tools. Each runs the tool the
-//! manifest names, at the version it names, with the manifest's `args` ahead
-//! of the call's own. The tool's output is the build's.
+//! writing a coverage report with LLVM's tools, and the compiler cache. Each
+//! runs the tool the manifest names, at the version it names, with the
+//! manifest's `args` ahead of the call's own. The tool's output is the
+//! build's.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -106,6 +107,44 @@ fn profiles(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /* ----------------------------- API ----------------------------- */
+
+/// Print the command line of the manifest's tool `name`, which a build puts
+/// into a command of its own: the path, then what the manifest's `config`
+/// and `args` add, one word a line. A compiler cache is called this way: the
+/// build starts it ahead of the compiler, and toolkeeper runs once for a
+/// build and not once for a source.
+pub fn command(project: &Project, root: &Path, name: &str) -> Result<u8, String> {
+    let (tool, bin) = tool(project, name, root)?;
+    if tool.build.is_none() {
+        return Err(format!(
+            "no build calls {name}: `toolkeeper run --tool {name}` runs it"
+        ));
+    }
+    let mut text = String::new();
+    for word in std::iter::once(bin.to_string_lossy().into_owned()).chain(tool.build_args(root)) {
+        if word.contains('\n') {
+            return Err(format!(
+                "{name}: {word:?} holds a line break, and a word is a line"
+            ));
+        }
+        let _ = writeln!(text, "{word}");
+    }
+    crate::show(&text);
+    Ok(0)
+}
+
+/// Act on the cache of ccache or sccache, as `name` says: print its
+/// statistics, set them to zero or empty it. The manifest's `args` are not
+/// given: ccache reads settings from them only ahead of a compiler.
+pub fn cache(project: &Project, root: &Path, name: &str, action: &str) -> Result<u8, String> {
+    let (_, bin) = tool(project, name, root)?;
+    let flag = match action {
+        "--stats" => "--show-stats",
+        "--zero" => "--zero-stats",
+        other => other,
+    };
+    Ok(u8::from(!ran(Command::new(bin).arg(flag), false)?))
+}
 
 /// Do `what` with `input`, by UPX: in place, or into `output`. UPX writes
 /// into a directory that exists and not over a file, so the directory of

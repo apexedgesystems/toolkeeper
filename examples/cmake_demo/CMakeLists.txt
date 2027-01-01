@@ -11,14 +11,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ------------------------------------------------------------------------------
-# Sanitizers
-# ------------------------------------------------------------------------------
-
-# For the targets below, when TOOLKEEPER_SANITIZER names any.
-include(../../cmake/Toolkeeper.cmake)
-toolkeeper_sanitizers()
-
-# ------------------------------------------------------------------------------
 # Check targets
 # ------------------------------------------------------------------------------
 
@@ -28,6 +20,14 @@ execute_process(
   COMMAND ${TOOLKEEPER} cmake --manifest ${CMAKE_SOURCE_DIR}/toolkeeper.toml
   OUTPUT_FILE ${CMAKE_BINARY_DIR}/toolkeeper.cmake COMMAND_ERROR_IS_FATAL ANY)
 include(${CMAKE_BINARY_DIR}/toolkeeper.cmake)
+
+# ------------------------------------------------------------------------------
+# Sanitizers
+# ------------------------------------------------------------------------------
+
+# For the targets below, when TOOLKEEPER_SANITIZER names any.
+include(../../cmake/Toolkeeper.cmake)
+toolkeeper_sanitizers()
 
 # ------------------------------------------------------------------------------
 # Compiler launcher

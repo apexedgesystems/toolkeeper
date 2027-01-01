@@ -169,6 +169,23 @@ function(_toolkeeper_tool _name _out _required _consequence)
   endif()
 endfunction()
 
+# _toolkeeper_flags(<out> <word>...)
+#
+# Sets <out> to the list of what `toolkeeper flags <word>...` prints. The
+# call needs no manifest, so it may stand ahead of toolkeeper_init().
+function(_toolkeeper_flags _out)
+  get_property(_toolkeeper GLOBAL PROPERTY TOOLKEEPER_COMMAND)
+  if("${_toolkeeper}" STREQUAL "")
+    _toolkeeper_executable(_toolkeeper)
+  endif()
+  execute_process(
+    COMMAND "${_toolkeeper}" flags ${ARGN}
+    OUTPUT_VARIABLE _flags OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+  string(REPLACE "\n" ";" _flags "${_flags}")
+  set(${_out} "${_flags}" PARENT_SCOPE)
+endfunction()
+
 # _toolkeeper_arguments(<usage> <keyword>...)
 #
 # After cmake_parse_arguments() with the prefix _arg: refuses a <keyword>

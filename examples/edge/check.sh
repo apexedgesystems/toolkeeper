@@ -1089,7 +1089,7 @@ expect "cmake takes --prefix, and its targets select by tool and by tier" 0 $? \
 mkdir bare
 out=$(cd bare && "$TK" list --catalogue 2>&1)
 expect "list --catalogue prints the commands of each catalogue tool without a manifest" 0 $? \
-	'^black:toolkeeper run --tool black;black:toolkeeper run --tool black --fix;ccache:-;upx:toolkeeper upx --input <file> .*;$' \
+	'^black:toolkeeper run --tool black;black:toolkeeper run --tool black --fix;ccache:toolkeeper ccache --stats | --zero | --clear;ccache:toolkeeper command ccache;upx:toolkeeper upx --input <file> .*;upx:toolkeeper command upx;$' \
 	"$(printf '%s\n' "$out" | grep -e '^black	' -e '^ccache	' -e '^upx	' | tr '\t\n' ':;')"
 for o in "--manifest m4.toml" "--tool db" "--tier g"; do
 	# shellcheck disable=SC2086
@@ -3174,10 +3174,100 @@ beside_refused "ccache: with REQUIRED the configure step stops there instead" "t
 beside_refused "clang-tidy: and so for clang-tidy beside the compile" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' 'toolkeeper_clang_tidy(REQUIRED)'
 beside_refused "clang-tidy: and on the CUDA sources" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu REQUIRED)'
 
-# --- sanitizer builds from the CMake module ----------------------------------------
-# A C program with a signed overflow, compiled through
-# toolkeeper_sanitizers() and run as a project command.
+# --- the command, ccache and sccache commands, with stand-ins ----------------------------
+# The stand-in records each call and starts the compiler it is given, past
+# the settings ahead of it as ccache takes them.
+rm -rf "$W/cache"
+mkdir -p "$W/cache/two words"
+cd "$W/cache" || {
+	echo "check.sh: could not enter $W/cache" >&2
+	exit 2
+}
+cat >ccache <<'S'
+#!/bin/sh
+printf '%s\n' "$*" >>"$0.calls"
+[ ! -e "$0.refuse" ] || exit 3
+case $1 in -*) exit ;; esac
+while :; do case $1 in *=*) shift ;; *) break ;; esac done
+exec "$@"
+S
+chmod +x ccache
+cp ccache sccache
+cp ccache "two words/ccache"
+printf 'int main(void) { return 0; }\n' >app.c
+printf '[tool.ccache]\nbin = "%s/ccache"\nargs = ["max_size=5G", "compression=false"]\n[tool.sccache]\nbin = "%s/sccache"\n' "$PWD" "$PWD" >toolkeeper.toml
+# shellcheck disable=SC2016
+printf 'CC := $(shell "%s" command ccache) cc\napp: app.c\n\t$(CC) -o $@ app.c\n' "$TK" >Makefile
+out=$("$TK" command ccache 2>&1)
+expect "command: a tool's path and the manifest's args are printed, each word a line" 0 $? \
+	"^$PWD/ccache;max_size=5G;compression=false$" "$(printf '%s' "$out" | tr '\n' ';')"
+out=$("$TK" command sccache 2>&1)
+expect "command: a tool without args is its path alone, as RUSTC_WRAPPER takes it" 0 $? "^$PWD/sccache$" "$out"
+out=$(make 2>&1)
+expect "ccache: a Makefile starts its compiler through what was printed" 0 "$(code ./app)" '^max_size=5G compression=false cc -o app app.c$' "$(cat ccache.calls)"
+printf 'cmake_minimum_required(VERSION 3.24)\nproject(p C)\ninclude("%s/../cmake/Toolkeeper.cmake")\ntoolkeeper_init()\ntoolkeeper_ccache()\nadd_executable(app app.c)\n' "$EXAMPLES" >CMakeLists.txt
+rm -f ccache.calls
+out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1 && cmake --build build 2>&1)
+expect "ccache: toolkeeper_ccache() starts the compiler with the same words" 0 $? '^max_size=5G compression=false /.* -c .*/app.c$' "$(cat ccache.calls)"
+rm -f ccache.calls
+for o in --stats --zero --clear; do "$TK" ccache $o || echo "failed $o" >>ccache.calls; done
+for o in --stats --zero; do "$TK" sccache $o || echo "failed $o" >>sccache.calls; done
+expect "ccache, sccache: statistics, zeroing and clearing are each one call of the tool, without the manifest's args" 0 0 \
+	'^--show-stats --zero-stats --clear --show-stats --zero-stats [.]$' "$(cat ccache.calls sccache.calls | tr '\n' ' ')."
+out=$("$TK" sccache --clear 2>&1)
+expect "sccache: it has no way to empty its cache, so --clear is refused" 2 $? '^toolkeeper: --clear does not apply to .sccache.$' "$out"
+out=$("$TK" ccache --stats --zero 2>&1)
+expect "ccache: two things at once are refused" 2 $? '^toolkeeper: ccache does one thing at a time: give one option$' "$out"
+touch ccache.refuse
+"$TK" ccache --stats
+expect "ccache: a ccache that fails is exit 1" 1 $?
+rm ccache.refuse
+printf '[tool.ccache]\nbin = "%s/two words/ccache"\n' "$PWD" >toolkeeper.toml
+out=$("$TK" command ccache 2>&1)
+expect "command: a path with a space is one line, without quotes" 0 $? "^$PWD/two words/ccache$" "$out"
+printf '[tool.ccache]\nbin = "%s/gone"\n' "$PWD" >toolkeeper.toml
+out=$("$TK" command ccache 2>err)
+expect "command: where the tool is not installed nothing is printed, and the reason is on standard error" 2 $? \
+	"^ toolkeeper: ccache: .$PWD/gone. is not installed, or not executable$" "$out $(cat err)"
+rm -f app
+out=$(make 2>&1)
+expect "ccache: and the Makefile compiles without it" 0 "$(code ./app)" '^cc -o app app.c$' "$out"
+out=$("$TK" command sccache 2>&1)
+expect "command: a tool the manifest does not name is refused" 2 $? '^toolkeeper: tool .sccache. is not in the manifest$' "$out"
+out=$("$TK" command 2>&1)
+expect "command: so is a call without a tool" 2 $? '^toolkeeper: command needs the name of a tool$' "$out"
+out=$("$TK" command ccache ccache 2>&1)
+expect "command: and one with two" 2 $? '^toolkeeper: command takes one tool$' "$out"
+printf '[tool.own]\nrun = "true"\n[tool.clang-tidy]\nbin = "%s/ccache"\nconfig = "tidy.yaml"\n' "$PWD" >toolkeeper.toml
+out=$("$TK" command clang-tidy 2>&1)
+expect "command: a check that a build calls too is given the manifest's config" 0 $? "^$PWD/ccache;--config-file=$PWD/tidy.yaml$" "$(printf '%s' "$out" | tr '\n' ';')"
+out=$("$TK" command own 2>&1)
+expect "command: a tool no build calls is refused, with what runs it" 2 $? '^toolkeeper: no build calls own: .toolkeeper run --tool own. runs it$' "$out"
+printf '[tool.ccache]\nbin = "%s/ccache"\nargs = ["a\\nb"]\n' "$PWD" >toolkeeper.toml
+out=$("$TK" command ccache 2>&1)
+expect "command: an argument with a line break, which would be two words, is refused" 2 $? '^toolkeeper: ccache: .*holds a line break' "$out"
+
+# --- sanitizer builds ---------------------------------------------------------------
+# The flags `toolkeeper flags sanitizers` prints, in a directory with no manifest,
+# and a C program with a signed overflow built with them: by a Makefile, and
+# through toolkeeper_sanitizers() by CMake, run as a project command.
 fresh
+gives() { # <label> <wanted line> <arguments>...
+	local label=$1 want=$2 out
+	shift 2
+	out=$("$TK" flags sanitizers "$@" 2>&1)
+	expect "sanitizers: $label" 0 $? "^\[$want\]\$" "[$(printf '%s' "$out" | tr '\n' ' ')]"
+}
+gives "the flags of two, a short name and the compiler's own, as words" \
+	"-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" asan undefined
+gives "and the link is given the same" \
+	"-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" --link asan,undefined
+gives "with --rust they are those of rustc" "-Zsanitizer=address -Cforce-frame-pointers=yes" asan --rust
+gives "and with none named there are none" "" ""
+out=$("$TK" flags sanitizers "address;ls" 2>&1)
+expect "sanitizers: a name a shell would read as more than a word is refused" 2 $? 'is not the name of a sanitizer' "$out"
+out=$("$TK" flags sanitizers asan --manifest toolkeeper.toml 2>&1)
+expect "sanitizers: no manifest is read, and one named is refused" 2 $? '^toolkeeper: flags reads no manifest' "$out"
 cat >CMakeLists.txt <<T
 cmake_minimum_required(VERSION 3.24)
 project(edge LANGUAGES C)
@@ -3196,10 +3286,24 @@ int main(int argc, char **argv) {
 	return big == 0;
 }
 T
+cat >Makefile <<'T'
+SANITIZERS := $(shell "$(TOOLKEEPER)" flags sanitizers "$(SANITIZER)")
+ifneq ($(.SHELLSTATUS),0)
+$(error no flags for the sanitizers $(SANITIZER))
+endif
+made: overflow.c
+	$(CC) $(CFLAGS) $(SANITIZERS) -o $@ $<
+T
+made=""
+for sanitizer in "" ubsan "a;b"; do
+	make -B TOOLKEEPER="$TK" SANITIZER="$sanitizer" made >make.log 2>&1 && ./made 2>>make.log
+	made="$made$? $(grep -c 'runtime error: signed integer overflow' make.log), "
+done
+expect "sanitizers: a Makefile builds plain with none named, with the one named, and stops at a name refused" 0 0 '^0 0, 1 1, 2 0, $' "$made"
 built() { # <name> <cmake options>: a tool that configures, builds and runs the program
 	cat <<T
 [tool.$1]
-run = ["sh", "-c", "cmake -S . -B build/$1 $2 >/dev/null && cmake --build build/$1 && build/$1/overflow"]
+run = ["sh", "-c", "cmake -S . -B build/$1 '-DTOOLKEEPER_EXECUTABLE=$TK' $2 >/dev/null && cmake --build build/$1 && build/$1/overflow"]
 T
 }
 {
@@ -3218,16 +3322,33 @@ for form in commas semicolons; do
 	expect "sanitizers: two named between $form, the overflow is reported and fails the tool" 1 $? "runtime error: signed integer overflow" "$out"
 done
 out=$("$TK" run --manifest san.toml --tool nosuch 2>&1)
-expect "sanitizers: a name the compiler does not know fails the build, in the compiler's words" 1 $? "error: .*nosuch" "$out"
+expect "sanitizers: a name the compiler does not know stops the configure step, in the compiler's words" 1 $? "toolkeeper: the C compiler builds no program with -fsanitize=nosuch" "$out"
 out=$("$TK" run --manifest san.toml --tool short 2>&1)
 expect "sanitizers: a short name is the sanitizer so called" 1 $? "runtime error: signed integer overflow" "$out"
 out=$("$TK" run --manifest san.toml --tool mixed 2>&1)
 expect "sanitizers: and so it is between commas, after a name of the compiler's" 1 $? "runtime error: signed integer overflow" "$out"
-out=$(cmake -S . -B build/flags -DTOOLKEEPER_SANITIZER=ubsan 2>&1 && cmake --build build/flags --verbose 2>&1)
+out=$(cmake -S . -B build/flags -DTOOLKEEPER_EXECUTABLE="$TK" -DTOOLKEEPER_SANITIZER=ubsan 2>&1 && cmake --build build/flags --verbose 2>&1)
 expect "sanitizers: the compile and the link are each given the sanitizers, no recovery and frame pointers" 0 $? '^2$' \
 	"$(printf '%s\n' "$out" | grep -c -e ' -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ')"
 out=$("$TK" run --manifest san.toml --tool named 2>&1)
 expect "sanitizers: named in the call, they are the ones built with, and the cache entry is not read" 1 $? "runtime error: signed integer overflow" "$out"
+# A compiler without the runtime: it compiles with the sanitizer and links
+# nothing with it, until the runtime is there.
+cat >bare-cc <<T
+#!/bin/sh
+case " \$* " in
+*" -c "*) ;;
+*" -fsanitize="*) [ -e "$PWD/runtime" ] || { echo "ld: cannot find libclang_rt" >&2; exit 1; } ;;
+esac
+exec cc "\$@"
+T
+chmod +x bare-cc
+bare() { cmake -S . -B build/bare -DCMAKE_C_COMPILER="$PWD/bare-cc" -DTOOLKEEPER_EXECUTABLE="$TK" -DTOOLKEEPER_SANITIZER=ubsan 2>&1; }
+out=$(bare)
+expect "sanitizers: a runtime that is not installed stops the configure step, in the linker's words" 1 $? 'ld: cannot find libclang_rt' "$out"
+touch runtime
+out=$(bare)
+expect "sanitizers: and once it is installed the next one in that build directory goes on" 0 $? '^-- toolkeeper: sanitizers -fsanitize=undefined ' "$out"
 
 # --- a run's exit status, output order and batches -------------------------------
 # A run's exit status, the order of its output and its batches.

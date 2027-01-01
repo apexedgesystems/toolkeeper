@@ -9,7 +9,7 @@ use crate::manifest::Tool;
 
 /// The commands beside `run` that call a tool: the tool, and the command
 /// with its options as the README writes them.
-const COMMANDS: [(&str, &str); 3] = [
+const COMMANDS: [(&str, &str); 5] = [
     (
         "upx",
         "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
@@ -23,13 +23,16 @@ const COMMANDS: [(&str, &str); 3] = [
         "coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] \
          -- <object>...",
     ),
+    ("ccache", "ccache --stats | --zero | --clear"),
+    ("sccache", "sccache --stats | --zero"),
 ];
 
 /* ----------------------------- API ----------------------------- */
 
 /// The commands a project calls for each of `tools`, one a line, as
-/// `tool<TAB>command`. A tool the executable has no command for, which a
-/// build reaches through a CMake function alone, has `-` in its place.
+/// `tool<TAB>command`: a run of the tool to check and to fix, the commands
+/// of its own, and for a tool a build calls the command that prints its
+/// command line. A tool with none has `-` in their place.
 pub fn commands(tools: &[Tool]) -> String {
     let mut out = String::new();
     for tool in tools {
@@ -43,6 +46,10 @@ pub fn commands(tools: &[Tool]) -> String {
         }
         let own = COMMANDS.iter().filter(|(of, _)| of == name);
         calls.extend(own.map(|(_, command)| format!("toolkeeper {command}")));
+        // What a build puts into a command of its own.
+        if tool.build.is_some() {
+            calls.push(format!("toolkeeper command {name}"));
+        }
         if calls.is_empty() {
             calls.push("-".to_owned());
         }
@@ -63,12 +70,12 @@ mod tests {
 
     /// The tools the executable has no command for: known gaps, one line
     /// each. The line goes when the tool has its command.
-    const NO_COMMAND: [&str; 1] = ["ccache"];
+    const NO_COMMAND: [&str; 0] = [];
 
     /// The options of a tool or a compiler that the CMake module writes
     /// itself: known gaps, by file. A word goes when the function takes it
     /// from the executable.
-    const IN_CMAKE: [(&str, &str); 15] = [
+    const IN_CMAKE: [(&str, &str); 12] = [
         ("ToolkeeperClangTidy.cmake", "--cuda-gpu-arch"),
         ("ToolkeeperClangTidy.cmake", "--cuda-path"),
         ("ToolkeeperClangTidy.cmake", "--sysroot"),
@@ -81,9 +88,6 @@ mod tests {
         ("ToolkeeperCoverage.cmake", "-fcoverage-mapping"),
         ("ToolkeeperCoverage.cmake", "-fcoverage-mcdc"),
         ("ToolkeeperCoverage.cmake", "-fprofile-instr-generate"),
-        ("ToolkeeperSanitizers.cmake", "-fno-omit-frame-pointer"),
-        ("ToolkeeperSanitizers.cmake", "-fno-sanitize-recover"),
-        ("ToolkeeperSanitizers.cmake", "-fsanitize"),
     ];
 
     /// The options in the module that are no tool's: cargo's, which builds
@@ -134,7 +138,12 @@ mod tests {
             .lines()
             .any(|l| l.split_whitespace().next() == Some(option));
         let of = crate::commands_of(option);
-        let runs = |command: &&str| text.contains(&format!("}}\" {command} "));
+        // A command the text runs itself, or through the module's helper
+        // that is named after it.
+        let runs = |command: &&str| {
+            text.contains(&format!("}}\" {command} "))
+                || text.contains(&format!("_toolkeeper_{command}("))
+        };
         listed && (of.is_empty() || of.iter().any(runs))
     }
 
@@ -157,7 +166,15 @@ mod tests {
                 .map(|call| match call.strip_prefix("toolkeeper run --tool ") {
                     Some(run) if run.ends_with(" --fix") => "fix".to_owned(),
                     Some(_) => "check".to_owned(),
-                    None => call.split(' ').take(2).collect::<Vec<_>>().join(" "),
+                    // A command by its name, and `command` with its tool.
+                    None => {
+                        let words = if call.starts_with("toolkeeper command ") {
+                            3
+                        } else {
+                            2
+                        };
+                        call.split(' ').take(words).collect::<Vec<_>>().join(" ")
+                    }
                 })
                 .collect();
             let row = format!("| `{name}` ");
