@@ -20,7 +20,8 @@
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list. So is a command without
 #               `{files}`, when a file matches.
-# config_args   placed first when the manifest sets `config`.
+# config_args   placed first when the manifest sets `config`, which is refused
+#               for a check that has none and names no `{config}` in `args`.
 # env           variables the check is started with.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
@@ -306,13 +307,12 @@ rustup = "clippy"
 [cargo-llvm-cov]
 check = ["llvm-cov"]
 version_args = ["llvm-cov", "--version"]
-build = true
 archive      = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz"
 archive_path = "cargo-llvm-cov"
 
 [cargo-test]
 bin   = "cargo"
-check = ["test", "{packages}", "{args}"]
+check = ["test", "{packages}"]
 version_bin = "rustc"
 rustup = "cargo"
 
@@ -320,7 +320,7 @@ rustup = "cargo"
 # place of any a project's .cargo/config.toml gives.
 [cargo-doc]
 bin   = "cargo"
-check = ["doc", "{packages}", "--no-deps", "--config", 'build.rustdocflags=["-D", "warnings"]', "{args}"]
+check = ["doc", "{packages}", "--no-deps", "--config", 'build.rustdocflags=["-D", "warnings"]']
 version_bin = "rustc"
 rustup = "cargo"
 
@@ -328,7 +328,7 @@ rustup = "cargo"
 # database at every run. The release has a static build for one of the two
 # architectures only, so the image takes the other kind for both.
 [cargo-audit]
-check = ["audit", "{args}"]
+check = ["audit"]
 archive      = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v{version}/cargo-audit-{machine}-unknown-linux-gnu-v{version}.tgz"
 archive_path = "cargo-audit-{machine}-unknown-linux-gnu-v{version}/cargo-audit"
 

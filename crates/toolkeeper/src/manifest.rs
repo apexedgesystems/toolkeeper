@@ -28,6 +28,14 @@ pub enum OnFinding {
     Report,
 }
 
+/// What a tool needs of a run beside its files.
+#[derive(Clone, Copy, Debug, Deserialize)]
+enum Need {
+    /// The compile database in the directory `--build-dir` names.
+    #[serde(rename = "compile-db")]
+    CompileDb,
+}
+
 /// A command given either as one string, split on whitespace, or as a list.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged, expecting = "a string or a list of strings")]
@@ -119,7 +127,7 @@ struct ToolEntry {
     bin: Option<String>,
     run: Option<Cmd>,
     fix: Option<Cmd>,
-    needs: Option<String>,
+    needs: Option<Need>,
     /// The directory the tool runs in, for one that runs once.
     dir: Option<String>,
 }
@@ -136,7 +144,7 @@ struct ToolDef {
     fix: Option<Vec<String>>,
     config_args: Vec<String>,
     env: BTreeMap<String, String>,
-    needs: Option<String>,
+    needs: Option<Need>,
     serial: bool,
     unread: Option<String>,
     declares: Option<String>,
@@ -278,10 +286,22 @@ pub struct Tool {
 }
 
 impl Tool {
+    /// Whether the tool is given its files, in batches, when it checks or,
+    /// with `fix`, when it fixes: it has `files`, and that command holds
+    /// `{files}`. Any other command runs once, for the whole project;
+    /// `files` then say which files make it run.
+    pub fn batched(&self, fix: bool) -> bool {
+        let command = if fix { &self.fix } else { &self.check };
+        !self.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
+    }
+
     /// Whether the image's share installs the tool, and not the tools
-    /// image: a build calls it, or it reads a build's compile database.
+    /// image: a build calls it, it reads a build's compile database, or it
+    /// comes from a release archive, which the share alone unpacks.
     pub fn in_share(&self) -> bool {
-        self.build.is_some() || self.needs_compile_db
+        self.build.is_some()
+            || self.needs_compile_db
+            || matches!(self.recipe, Recipe::Archive { .. })
     }
 
     /// Whether the executable is a file of the project's own, as one a
@@ -414,7 +434,8 @@ fn resolve(
     // The manifest's own command runs as written. A catalogue entry of its
     // name says how the image installs the tool and how its version is
     // asked, and nothing of how it is run.
-    if entry.run.is_some() {
+    let own_run = entry.run.is_some();
+    if own_run {
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
         def.env.clear();
         def.declares = None;
@@ -445,20 +466,22 @@ fn resolve(
         Some(recipe) => recipe,
         None => return Err(format!("catalogue `{name}` has no install recipe")),
     };
-    if !entry.with.is_empty() && !matches!(recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
-        return Err(format!(
-            "tool `{name}`: `with` adds packages beside a pip or node tool only"
-        ));
-    }
-    // A catalogue entry without `check` is provided to the build. No run
-    // calls it, so a tier that named it would check nothing.
-    if check.is_none() && !entry.tiers.is_empty() {
-        return Err(format!(
-            "tool `{name}` is provided to the build, not run: it takes no `tiers`"
-        ));
-    }
     let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
 
+    // A catalogue check that would be given no config is not run as though
+    // it had read one.
+    let named = || entry.args.iter().chain(fix.iter().flatten());
+    if entry.config.is_some()
+        && !own_run
+        && check.is_some()
+        && def.config_args.is_empty()
+        && !named().any(|a| a.contains("{config}"))
+    {
+        return Err(format!(
+            "tool `{name}`: the catalogue knows no option that names its `config`; give the \
+             option in `args`"
+        ));
+    }
     let lead: Vec<String> = if entry.config.is_some() {
         def.config_args
     } else {
@@ -467,22 +490,6 @@ fn resolve(
     let files = entry.files.unwrap_or(def.files);
     for command in check.iter_mut().chain(fix.as_mut()) {
         place(command, &lead, &entry.args);
-    }
-
-    // Files are given by their path from the root, and a tool no run calls
-    // has no directory to be in.
-    let given = |c: &Option<Vec<String>>| c.iter().flatten().any(|a| a == "{files}");
-    let batched = !files.is_empty() && (given(&check) || given(&fix));
-    if entry.dir.is_some() && (batched || check.is_none()) {
-        return Err(format!(
-            "tool `{name}`: `dir` is for a tool that runs once, without a file list"
-        ));
-    }
-
-    let needs = entry.needs.or(def.needs);
-    match needs.as_deref() {
-        None | Some("compile-db") => {}
-        Some(other) => return Err(format!("tool `{name}`: unknown `needs = \"{other}\"`")),
     }
 
     // A pattern that is no glob is the manifest's error, whichever command
@@ -508,7 +515,7 @@ fn resolve(
         env: def.env,
         dir: entry.dir,
         build,
-        needs_compile_db: needs.is_some(),
+        needs_compile_db: entry.needs.or(def.needs).is_some(),
         serial: def.serial,
         unread: def.unread,
         declares: def.declares,
@@ -517,14 +524,40 @@ fn resolve(
         full_only: false,
         name,
     };
-    if !tool.with.is_empty() && tool.in_project() {
+    agree(&tool)?;
+    Ok(tool)
+}
+
+/// Refuse a key that would do nothing for what `tool` turned out to be.
+fn agree(tool: &Tool) -> Result<(), String> {
+    let name = &tool.name;
+    // No run calls a provided tool, so a tier that named it would check
+    // nothing.
+    if tool.check.is_none() && !tool.tiers.is_empty() {
         return Err(format!(
-            "tool `{}`: `with` names packages the image installs, and `bin` an executable of the \
-             project's own",
-            tool.name
+            "tool `{name}` is provided to the build, not run: it takes no `tiers`"
         ));
     }
-    Ok(tool)
+    // Files are given by their path from the root, and a tool no run calls
+    // has no directory to be in.
+    let batched = tool.batched(false) || tool.batched(true);
+    if tool.dir.is_some() && (batched || tool.check.is_none()) {
+        return Err(format!(
+            "tool `{name}`: `dir` is for a tool that runs once, without a file list"
+        ));
+    }
+    if !tool.with.is_empty() && !matches!(tool.recipe, Recipe::Pip(_) | Recipe::Npm(_)) {
+        return Err(format!(
+            "tool `{name}`: `with` adds packages beside a pip or node tool only"
+        ));
+    }
+    if !tool.with.is_empty() && tool.in_project() {
+        return Err(format!(
+            "tool `{name}`: `with` names packages the image installs, and `bin` an executable of \
+             the project's own"
+        ));
+    }
+    Ok(())
 }
 
 /// `patterns` as one matcher, or the pattern that is not a glob.
@@ -611,7 +644,7 @@ impl Project {
             })?;
             if tool.in_share() || matches!(tool.recipe, Recipe::Builtin | Recipe::Project) {
                 return Err(format!(
-                    "[image] full_only: the tools image does not install `{name}`"
+                    "[image] full_only: the tools image does not install `{name}` itself"
                 ));
             }
             tool.full_only = true;

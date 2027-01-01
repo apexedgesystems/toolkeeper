@@ -136,6 +136,9 @@ entry that begins with **Breaking:**.
   in the project, such as `node_modules/.bin/prettier`. Name the executable
   without a directory to have the image's.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `config` on a catalogue check that has no config flag, such
+  as `shellcheck`, is refused, where it did nothing. Name the file in `args`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** A Rust tool's `version` that disagrees with the project's
   `rust-toolchain.toml` is refused. Leave `version` out.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))

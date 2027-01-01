@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use serde_json::json;
+
 /* ----------------------------- Constants ----------------------------- */
 
 /// The most of one tool's output a report keeps, in bytes.
@@ -53,27 +55,6 @@ pub struct Request<'a> {
 
 /* ----------------------------- Helpers ----------------------------- */
 
-/// `text` as a JSON string, quotes included.
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// `text` cut to at most `limit` bytes at a character boundary, and whether
 /// anything was cut.
 fn limited(text: &str, limit: usize) -> (&str, bool) {
@@ -93,36 +74,35 @@ impl Report {
     /// The report as JSON. `schema` changes when a field's meaning does; a
     /// field that is added leaves the others as they were.
     pub fn json(&self, request: &Request) -> String {
-        let tier = request.tier.map_or("null".to_owned(), json_string);
-        let lost = self.lost.as_deref().map_or("null".to_owned(), json_string);
-        let stopped = self.stopped.as_deref();
-        let stopped = stopped.map_or("null".to_owned(), json_string);
         let mut out = format!(
             "{{\n  \"schema\": 1,\n  \"toolkeeper\": {},\n  \"manifest\": {},\n  \"root\": {},\n  \
-             \"tier\": {tier},\n  \"staged\": {},\n  \"fix\": {},\n  \"exit_code\": {},\n  \
-             \"output_error\": {lost},\n  \"stopped\": {stopped},\n  \"seconds\": {:.3},\n  \
+             \"tier\": {},\n  \"staged\": {},\n  \"fix\": {},\n  \"exit_code\": {},\n  \
+             \"output_error\": {},\n  \"stopped\": {},\n  \"seconds\": {:.3},\n  \
              \"tools\": [",
-            json_string(env!("CARGO_PKG_VERSION")),
-            json_string(request.manifest),
-            json_string(request.root),
+            json!(env!("CARGO_PKG_VERSION")),
+            json!(request.manifest),
+            json!(request.root),
+            json!(request.tier),
             request.staged,
             request.fix,
             self.code,
+            json!(self.lost),
+            json!(self.stopped),
             self.secs
         );
         for (i, e) in self.entries.iter().enumerate() {
             let (output, cut) = limited(&e.output, OUTPUT_LIMIT);
-            let reason = e.reason.as_deref().map_or("null".to_owned(), json_string);
             let _ = write!(
                 out,
-                "{}\n    {{\"name\": {}, \"result\": {}, \"reason\": {reason}, \"files\": {}, \
+                "{}\n    {{\"name\": {}, \"result\": {}, \"reason\": {}, \"files\": {}, \
                  \"seconds\": {:.3}, \"output\": {}, \"output_truncated\": {cut}}}",
                 if i == 0 { "" } else { "," },
-                json_string(&e.name),
-                json_string(e.result),
+                json!(e.name),
+                json!(e.result),
+                json!(e.reason),
                 e.files,
                 e.secs,
-                json_string(output)
+                json!(output)
             );
         }
         out.push_str("\n  ]\n}\n");
@@ -206,16 +186,7 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, OUTPUT_LIMIT, Report, Request, SUMMARY_LINES, json_string, limited};
-
-    /// @test A JSON string escapes quotes, backslashes and control characters.
-    #[test]
-    fn a_json_string_escapes_quotes_backslashes_and_control_characters() {
-        assert_eq!(
-            json_string("a\"b\\c\n\t\u{1}\u{e9}"),
-            "\"a\\\"b\\\\c\\n\\t\\u0001\u{e9}\""
-        );
-    }
+    use super::{Entry, OUTPUT_LIMIT, Report, Request, SUMMARY_LINES, limited};
 
     /// @test Output over the limit is cut at a character boundary.
     #[test]

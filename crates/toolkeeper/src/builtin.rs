@@ -82,26 +82,24 @@ fn with_one_line_ending(data: &[u8]) -> Vec<u8> {
     if crlf == 0 || lf == 0 {
         return data.to_vec();
     }
-    let mut out = Vec::with_capacity(data.len() + lf);
+    with_ending(data, if crlf > lf { b"\r\n" } else { b"\n" })
+}
+
+/// `data` with every line ending made `\n`.
+fn with_lf(data: &[u8]) -> Vec<u8> {
+    with_ending(data, b"\n")
+}
+
+/// `data` with every line ending, `\n` or `\r\n`, made `ending`.
+fn with_ending(data: &[u8], ending: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
     for line in data.split_inclusive(|&b| b == b'\n') {
         let Some(text) = line.strip_suffix(b"\n") else {
             out.extend_from_slice(line);
             continue;
         };
         out.extend_from_slice(text.strip_suffix(b"\r").unwrap_or(text));
-        out.extend_from_slice(if crlf > lf { b"\r\n" } else { b"\n" });
-    }
-    out
-}
-
-/// `data` with every line ending made `\n`.
-fn with_lf(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    for line in data.split_inclusive(|&b| b == b'\n') {
-        match line.strip_suffix(b"\r\n") {
-            Some(text) => out.extend_from_slice(&[text, b"\n"].concat()),
-            None => out.extend_from_slice(line),
-        }
+        out.extend_from_slice(ending);
     }
     out
 }

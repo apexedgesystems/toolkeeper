@@ -3931,7 +3931,11 @@ expect "with its output kept for a summary as well" 0 $? "^$PWD\$" "$out"
 # --- what a manifest may hold -----------------------------------------------------
 # What a manifest may hold, and what its keys take from the catalogue.
 fresh
-bad_manifest "a needs that is not compile-db is refused" 'tool .x.: unknown .needs = "other".' $'[tool.x]\nrun = "true"\nneeds = "other"'
+bad_manifest "a needs that is not compile-db is refused" 'unknown variant .other., expected .compile-db.' $'[tool.x]\nrun = "true"\nneeds = "other"'
+bad_manifest "a config no option of the catalogue's names is refused" "tool .shellcheck.: the catalogue knows no option that names its .config." $'[tool.shellcheck]\nconfig = "rc"'
+printf '[tool.shellcheck]\nconfig = "rc"\nargs = ["--rcfile={config}"]\n[tool.doxygen]\nconfig = "Doxyfile"\n' >config.toml
+out=$("$TK" list --manifest config.toml 2>&1)
+expect "one the manifest's args name is taken, and so is a provided tool's" 0 $? '^doxygen .*provided' "$out"
 bad_manifest "an empty run is refused" "tool .x.: .run. is empty" $'[tool.x]\nrun = []'
 bad_manifest "an on_finding that is neither fail nor report is refused" "unknown variant .warn." $'[tool.x]\nrun = "true"\non_finding = "warn"'
 for name in fix doctor; do
@@ -4534,15 +4538,16 @@ cp every.toml toolkeeper.toml
 expect "full image: a manifest that leaves no tool out has one service, and no stage beside the tools image's" 0 0 '^0 1$' \
 	"$(cat toolkeeper.Dockerfile docker-compose.toolkeeper.yml | grep -c -e full -e 'AS tools$') $(grep -c '^    image: ' docker-compose.toolkeeper.yml)"
 while IFS='|' read -r name why; do
-	printf '[image]\nfull_only = ["%s"]\n[tool.ccache]\n[tool.clang-tidy]\n[tool.check-symlinks]\n[tool.own]\nrun = "true"\n' "$name" >toolkeeper.toml
+	printf '[image]\nfull_only = ["%s"]\n[tool.ccache]\n[tool.cargo-audit]\nversion = "0.23.0"\n[tool.clang-tidy]\n[tool.check-symlinks]\n[tool.own]\nrun = "true"\n' "$name" >toolkeeper.toml
 	out=$("$TK" list 2>&1)
 	expect "full image: $name, which the tools image would not install, is refused" 2 $? "\[image\] full_only: $why" "$out"
 done <<'T'
 absent|tool .absent. is not in the manifest$
-ccache|the tools image does not install .ccache.$
-clang-tidy|the tools image does not install .clang-tidy.$
-check-symlinks|the tools image does not install .check-symlinks.$
-own|the tools image does not install .own.$
+cargo-audit|the tools image does not install .cargo-audit. itself$
+ccache|the tools image does not install .ccache. itself$
+clang-tidy|the tools image does not install .clang-tidy. itself$
+check-symlinks|the tools image does not install .check-symlinks. itself$
+own|the tools image does not install .own. itself$
 T
 # What the manifest says of findings holds for every run but one that says
 # otherwise itself, and a tool that cannot run is unusable either way.

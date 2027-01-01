@@ -103,8 +103,8 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 - A tool given files runs in parallel batches, about one per job, of at
   most 1,000 files or 128 KiB of paths, and at least 4 files where there are
   that many. Only a failing batch's output is printed, and with `--verbose`
-  a passing one's as well. A tool the catalogue marks `serial` (cppcheck,
-  mypy, rustfmt) is given every file in one invocation.
+  a passing one's as well. A tool the [catalogue](#catalogue) lists with
+  "in one invocation" is given every file at once.
 - When checking, the tools given files run at the same time and share
   `--jobs` processes; their output is printed in the order of their names.
   A tool's time includes its wait for a free process, so the times do not
@@ -228,6 +228,9 @@ project, or reads each tool's `result` in the [report](#reports).
 
 ### Manifest
 
+The smallest useful manifest is the one of the [Quick Start](#quick-start):
+a tier and a tool in it. This one shows the other tables and keys:
+
 ```toml
 include = ["src/**", "README.md"]    # globs tools may be given; omitted: every file
 exclude = ["**/.auto/**"]            # globs no tool is given
@@ -278,21 +281,21 @@ args    = ["--best"]
 
 The keys of a `[tool.<name>]` table:
 
-| Key          | Meaning                                                                                                                                         | Default                                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                                               | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
-| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`. A Rust tool's comes from [`rust-toolchain.toml`](#cargo-projects). | Any version.                                                           |
-| `on_finding` | `fail` or `report`.                                                                                                                             | `fail`                                                                 |
-| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`.                                             | None.                                                                  |
-| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                    | None.                                                                  |
-| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                        | The catalogue's; none for a project tool.                              |
-| `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                  | The project root.                                                      |
-| `exclude`    | Globs of files this tool is not given.                                                                                                          | None.                                                                  |
-| `run`        | The command, executable first: a list, or one string split on whitespace.                                                                       | The catalogue's; required for any other name.                          |
-| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                       | The catalogue's; else the tool has no fix mode.                        |
-| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root.                      | The catalogue's, or `run`'s first word.                                |
-| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                   | The catalogue's.                                                       |
-| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                     | None.                                                                  |
+| Key          | Meaning                                                                                                                                                  | Default                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                                                        | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
+| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`. A Rust tool's comes from [`rust-toolchain.toml`](#cargo-projects).          | Any version.                                                           |
+| `on_finding` | `fail` or `report`.                                                                                                                                      | `fail`                                                                 |
+| `config`     | A config file, passed with the tool's config flag, and as `{config}`. Refused for a catalogue check without such a flag, unless `args` names `{config}`. | None.                                                                  |
+| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                             | None.                                                                  |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                                 | The catalogue's; none for a project tool.                              |
+| `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                           | The project root.                                                      |
+| `exclude`    | Globs of files this tool is not given.                                                                                                                   | None.                                                                  |
+| `run`        | The command, executable first: a list, or one string split on whitespace.                                                                                | The catalogue's; required for any other name.                          |
+| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                                | The catalogue's; else the tool has no fix mode.                        |
+| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root.                               | The catalogue's, or `run`'s first word.                                |
+| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                            | The catalogue's.                                                       |
+| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                              | None.                                                                  |
 
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
@@ -364,7 +367,7 @@ and what the image installs.
 | `semgrep`                 | check                                                                                                                      | the project, in one run                                                          | pip `semgrep=={version}`                                                                                                                                                                                                                    |
 | `rustfmt`                 | check, fix                                                                                                                 | `*.rs`, in one invocation                                                        | Rust toolchain component `rustfmt`                                                                                                                                                                                                          |
 | `cargo-fmt`               | check, fix                                                                                                                 | the project, in one run                                                          | Rust toolchain component `rustfmt`                                                                                                                                                                                                          |
-| `cargo-llvm-cov`          | check, `toolkeeper command cargo-llvm-cov`                                                                                 | the project, in one run                                                          | the executable `cargo-llvm-cov` of the release archive `https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz`                                                           |
+| `cargo-llvm-cov`          | check                                                                                                                      | the project, in one run                                                          | the executable `cargo-llvm-cov` of the release archive `https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz`                                                           |
 | `clippy`                  | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `clippy`                                                                                                                                                                                                           |
 | `cargo-test`              | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `cargo`                                                                                                                                                                                                            |
 | `cargo-doc`               | check                                                                                                                      | the project, in one run                                                          | Rust toolchain component `cargo`                                                                                                                                                                                                            |
@@ -421,7 +424,9 @@ and what the image installs.
   [A project's own packages](#a-projects-own-packages) says. `eslint` is
   given every file in one run, so `--max-warnings` in its `args` counts
   over all of them, and passes over the files the project's configuration
-  ignores. `tsc` runs `tsc --noEmit`, and `args = ["-p", "<dir>"]` names
+  ignores. It finds the configuration above each file by itself. One named
+  with `config` has its patterns read from the root, so leave `config` out
+  for a configuration below it. `tsc` runs `tsc --noEmit`, and `args = ["-p", "<dir>"]` names
   the directory of the `tsconfig.json`.
 - `actionlint` checks the shell steps of a workflow with shellcheck where
   one is on the path, as it is in an image whose manifest names
@@ -715,14 +720,8 @@ too. A manifest names one with its version, and the first five without
   commit is a staged one, and is `skipped` when none is; its row counts
   them and `toolkeeper files` lists them. A tool's `run` and `fix` are
   each read alone, so one may take the files and the other not. A
-  catalogue tool that reads the whole project takes `files` for this:
-
-  ```toml
-  [tool.cargo-fmt]
-  files = ["*.rs", "Cargo.toml"]       # at a commit: only when one is staged
-  tiers = ["commit"]
-  ```
-
+  catalogue tool that reads the whole project takes `files` for this, as
+  `cargo-fmt` does under [Cargo projects](#cargo-projects).
 - A symlink, and a file below a symlinked directory, is in no list, so a
   fix never writes through one.
 - A file whose name begins with `-` is passed as `./<name>`, so no tool
@@ -1616,8 +1615,8 @@ docker compose -f docker-compose.toolkeeper.yml run --rm toolkeeper-full run --t
   `unusable`: keep it out of the tiers run there, a hook's above all.
 - A tool is named there only if the tools image would install it. A
   built-in check, a project command, and what [the share](#the-share)
-  installs are refused. Without `full_only` neither the stage nor the
-  service is written.
+  installs, a tool from a release archive among it, are refused. Without
+  `full_only` neither the stage nor the service is written.
 
 #### The share
 

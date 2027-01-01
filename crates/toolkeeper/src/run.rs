@@ -105,6 +105,18 @@ pub enum Outcome {
     Skipped(&'static str),
 }
 
+impl Outcome {
+    /// What two calls of one tool come to: one that did not run to its end
+    /// outranks one with findings, and the first of two such stands.
+    fn and(self, next: Self) -> Self {
+        if next == Self::Pass || matches!(self, Self::Unusable(_)) {
+            self
+        } else {
+            next
+        }
+    }
+}
+
 /// One entry of a compile database, as far as it is read here.
 #[derive(serde::Deserialize)]
 struct Compiled {
@@ -374,8 +386,9 @@ fn output(command: &mut Command) -> std::io::Result<Output> {
 /// Run `bin` over `files` in parallel batches, each process holding a slot.
 /// Returns the worst of the batches' outcomes, and the failing batches'
 /// output in file order; an error when a batch could not be started or a
-/// built-in check did not complete. A serial tool is given every file in one invocation, and when
-/// they do not fit one command line the error is the system's.
+/// built-in check did not complete. A serial tool is given every file in one
+/// invocation, and when they do not fit one command line the error is the
+/// system's.
 fn run_batches(
     bin: &Path,
     template: &[String],
@@ -456,10 +469,7 @@ fn run_batches(
         .flatten()
     {
         let (outcome, mut text) = cell?;
-        // A batch that did not run to its end outranks one with findings.
-        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
-            worst = outcome;
-        }
+        worst = worst.and(outcome);
         // The first output is taken as it is and not copied.
         if shown.is_empty() {
             shown = text;
@@ -520,9 +530,7 @@ fn run_declared(
         command.extend(config.map(|path| option(&path.to_string_lossy())));
         command.extend_from_slice(template);
         let (outcome, mut said) = run_batches(bin, &command, tool, ctx, slots, &files)?;
-        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
-            worst = outcome;
-        }
+        worst = worst.and(outcome);
         shown.append(&mut said);
     }
     Ok((worst, shown))
@@ -617,7 +625,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     };
     // A tool that reads the compile database is given the files it holds.
     let matched = match ctx.build_dir.as_deref() {
-        Some(dir) if tool.needs_compile_db && batched(tool, ctx.fix) => {
+        Some(dir) if tool.needs_compile_db && tool.batched(ctx.fix) => {
             match compiled(&ctx.root, dir, matched) {
                 Ok(held) if held.is_empty() => {
                     let why = "the compile database holds none of its files";
@@ -639,7 +647,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     // a long project command shows its progress as it goes. Only a tool that
     // ran to its end can have findings: one that could not be started, one a
     // signal ended, or a built-in check that did not complete, is unusable.
-    let ran = if batched(tool, ctx.fix) {
+    let ran = if tool.batched(ctx.fix) {
         match &tool.declares {
             Some(option) => run_declared(&bin, (option, template), tool, ctx, slots, &matched),
             None => run_batches(&bin, template, tool, ctx, slots, &matched),
@@ -723,15 +731,6 @@ fn compiled(root: &Path, build_dir: &Path, files: Vec<String>) -> Result<Vec<Str
     }
     let given = |f: &String| held.contains(&root.join(f));
     Ok(files.into_iter().filter(given).collect())
-}
-
-/// Whether `tool` is given its files, in batches, when it checks or when it
-/// fixes: it has `files`, and that command holds `{files}`. Any other
-/// command runs once, for the whole project; `files` then say which files
-/// make it run.
-fn batched(tool: &Tool, fix: bool) -> bool {
-    let command = if fix { &tool.fix } else { &tool.check };
-    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
 }
 
 /* ----------------------------- API ----------------------------- */
@@ -981,7 +980,7 @@ pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, Stri
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
     let (reading, whole): (Vec<usize>, Vec<usize>) =
-        (0..tools.len()).partition(|&i| batched(tools[i], ctx.fix));
+        (0..tools.len()).partition(|&i| tools[i].batched(ctx.fix));
     let scope = if tools.iter().all(|t| t.files.is_empty()) {
         Vec::new()
     } else {
@@ -1104,7 +1103,7 @@ pub fn files(
 mod tests {
     use std::cell::Cell;
 
-    use super::{Ctx, batched, package_name, run, version_in, version_ok};
+    use super::{Ctx, package_name, run, version_in, version_ok};
     use crate::manifest::Project;
 
     thread_local! {
@@ -1193,9 +1192,9 @@ mod tests {
         )
         .unwrap();
         let tool = |name: &str| project.tools.iter().find(|t| t.name == name).unwrap();
-        assert!(batched(tool("each"), false));
-        assert!(!batched(tool("each"), true));
-        assert!(!batched(tool("whole"), false));
+        assert!(tool("each").batched(false));
+        assert!(!tool("each").batched(true));
+        assert!(!tool("whole").batched(false));
     }
 
     /// @test The first dotted number of a version banner is the version.
