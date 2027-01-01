@@ -121,7 +121,7 @@ image_path = "/bin/shellcheck"
 
 # --diff names each file it would change; --quiet alone says nothing.
 [black]
-files = ["*.py"]
+files = ["*.py", "*.pyi"]
 check = ["--check", "--diff", "--quiet", "{files}"]
 fix   = ["--quiet", "{files}"]
 config_args = ["--config", "{config}"]
@@ -146,6 +146,24 @@ check = ["{files}"]
 config_args = ["--config-file", "{config}"]
 serial = true
 pip   = "mypy=={version}"
+
+# The linter and the formatter of one executable, as two entries: a project
+# may take either. --config is read ahead of the subcommand as well as after.
+[ruff]
+files = ["*.py", "*.pyi"]
+check = ["check", "--quiet", "{files}"]
+fix   = ["check", "--fix", "--quiet", "{files}"]
+config_args = ["--config", "{config}"]
+pip   = "ruff=={version}"
+
+# --diff names each file it would change and fails when there is one.
+[ruff-format]
+bin   = "ruff"
+files = ["*.py", "*.pyi"]
+check = ["format", "--diff", "--quiet", "{files}"]
+fix   = ["format", "--quiet", "{files}"]
+config_args = ["--config", "{config}"]
+pip   = "ruff=={version}"
 
 # Given every file; it skips the kinds it does not format.
 [prettier]

@@ -336,10 +336,12 @@ and what the image installs.
 | `cmake-lint`              | check                                                                                                                      | `**/CMakeLists.txt` `*.cmake`                                                    | pip `cmakelang[YAML]=={version}`                                                                                                                                   |
 | `shfmt`                   | check, fix                                                                                                                 | `*.sh` `*.bash`                                                                  | the executable `/bin/shfmt` of the image `mvdan/shfmt:v{version}`                                                                                                  |
 | `shellcheck`              | check                                                                                                                      | `*.sh` `*.bash`                                                                  | the executable `/bin/shellcheck` of the image `koalaman/shellcheck:v{version}`                                                                                     |
-| `black`                   | check, fix                                                                                                                 | `*.py`                                                                           | pip `black=={version}`                                                                                                                                             |
+| `black`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `black=={version}`                                                                                                                                             |
 | `isort`                   | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `isort=={version}`                                                                                                                                             |
 | `flake8`                  | check                                                                                                                      | `*.py`                                                                           | pip `flake8=={version}`                                                                                                                                            |
 | `mypy`                    | check                                                                                                                      | `*.py` `*.pyi`, in one invocation                                                | pip `mypy=={version}`                                                                                                                                              |
+| `ruff`                    | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                              |
+| `ruff-format`             | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                              |
 | `prettier`                | check, fix                                                                                                                 | `*`                                                                              | npm `prettier@{version}`                                                                                                                                           |
 | `markdownlint`            | check, fix                                                                                                                 | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                   |
 | `taplo`                   | check, fix                                                                                                                 | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
@@ -384,9 +386,10 @@ and what the image installs.
   ahead of the placeholder, and an image is taken at its tag `latest`. A
   release archive is the one of its version, which the manifest then
   gives, and `{arch}` is the image's architecture, `amd64` or `arm64`.
-- Python tools share one virtual environment, cmake-format with cmake-lint
-  and the five syntax checks with each other one package; the Rust tools'
-  version is the toolchain's. llvm-cov's package brings llvm-profdata.
+- Python tools share one virtual environment, cmake-format with
+  cmake-lint, ruff with ruff-format and the five syntax checks with each
+  other one package; the Rust tools' version is the toolchain's.
+  llvm-cov's package brings llvm-profdata.
 
 - `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
   Its `args`, and the arguments after `--` on the command line, are cargo's
@@ -404,6 +407,27 @@ and what the image installs.
   does not compile. A warning beside those is advice: the tool passes, and
   `--verbose` shows it. `args = ["--warnings-as-errors=*"]` makes every
   warning a finding.
+- `black`, `isort`, `flake8`, `mypy` and `ruff` read their settings from
+  the project by themselves: flake8 from `.flake8`, the others from a
+  `pyproject.toml` in the root. Settings kept there are also what an
+  editor and the tool started by hand use, and the manifest then names
+  the version alone. Neither sees a setting in `args`. black and isort
+  take the settings of one run from the place of the files they are given,
+  which a settings file below the root makes different from run to run:
+  name such a file with `config`.
+- Those five are installed for toolkeeper and need no place among the
+  project's own Python dependencies. A second version there is ahead on
+  the path in an active virtual environment, and the tool is then
+  `unusable` for its version.
+- `mypy` sees the project's sources and the stub packages of `with`; an
+  import of anything else is missing to it, which its setting
+  `ignore_missing_imports` allows. To check against the project's own
+  dependencies, install them and name their interpreter, as
+  `python_executable = ".venv/bin/python"` in its settings. Stubs are then
+  read from that environment, and those of `with` are not.
+- A test runner such as pytest imports the project and its dependencies, so
+  it is installed with them and is a command of the project's own:
+  `run = ["uv", "run", "--frozen", "pytest"]`.
 - `include-what-you-use` runs `iwyu_tool` on the files with the compile
   database, and with `--error`, so that a suggested change is a finding;
   `on_finding = "report"` makes it advice. Its `args` are `iwyu_tool`'s,
@@ -1452,6 +1476,10 @@ The [examples](#examples) show a job.
   from that release's tag, which lacks what was added since. Name the
   commit in `[image] toolkeeper_rev`, and in `GIT_TAG` where CMake fetches
   the repository.
+- A Python tool whose environment lacks a `with` package is `unusable`. The
+  package is looked for by its name, and its version is not compared. One
+  given with a marker, by address or by path is not looked for, nor is one
+  beside a node tool or beside an executable that is no Python script.
 - hadolint reports a node package without a version in the generated
   Dockerfile (DL3016): a project that lints that file gives each node tool
   a `version`, and each `with` package beside one its own.

@@ -152,27 +152,44 @@ fn executable(path: &Path) -> bool {
         && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS) != Err(rustix::io::Errno::ACCESS)
 }
 
-/// The version of the Python package that installed the script `bin`, asked
-/// of the interpreter the script names on its first line.
-fn pip_version(bin: &Path, package: &str) -> Option<String> {
+/// What the Python program `code` prints when the interpreter the script
+/// `bin` names on its first line runs it with `args`. Nothing when that is
+/// a shell, which would read the code as commands.
+fn ask_python(bin: &Path, code: &str, args: &[&str]) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(bin).ok()?)
         .read_line(&mut line)
         .ok()?;
     let mut python = line.strip_prefix("#!")?.split_whitespace();
-    let name = package.split(['=', '{', '[']).next()?;
+    if python.clone().any(|word| word.ends_with("sh")) {
+        return None;
+    }
     let query = output(
         Command::new(python.next()?)
             .args(python)
-            .args([
-                "-c",
-                "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
-                name,
-            ])
+            .args(["-c", code])
+            .args(args)
             .stdin(Stdio::null()),
     );
     let out = query.ok().filter(|o| o.status.success())?;
-    version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The version of the Python package that installed the script `bin`.
+fn pip_version(bin: &Path, package: &str) -> Option<String> {
+    let name = package.split(['=', '{', '[']).next()?;
+    let code = "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))";
+    version_in(&ask_python(bin, code, &[name])?).map(str::to_owned)
+}
+
+/// The name of the Python package `package` asks for, when the text says it
+/// without a condition: a requirement with a marker may be one pip leaves
+/// out, and an address or a path names no package.
+fn package_name(package: &str) -> Option<&str> {
+    let inside = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let (name, rest) = package.split_at(package.find(|c| !inside(c)).unwrap_or(package.len()));
+    let named = rest.is_empty() || rest.starts_with(['[', '<', '>', '=', '!', '~', '@', ' ']);
+    (named && !rest.contains(';') && name.contains(char::is_alphanumeric)).then_some(name)
 }
 
 /// The arguments of one invocation of `tool` over `files`: `template` with
@@ -745,7 +762,10 @@ pub fn installed(tool: &Tool, root: &Path) -> Result<PathBuf, String> {
             None => return Err("version unknown".to_owned()),
         }
     }
-    Ok(bin)
+    match tool.lacks(&bin) {
+        Some(package) => Err(format!("`{package}` is not installed beside it")),
+        None => Ok(bin),
+    }
 }
 
 /// The usable binary for `tool`, or why it cannot be run here.
@@ -779,6 +799,27 @@ impl Tool {
         major
             .and_then(|m| which(&format!("{}-{m}", self.bin), root))
             .or_else(|| which(&self.bin, root))
+    }
+
+    /// The first `with` package the Python environment of the installed
+    /// binary says it does not hold. A linter runs without its plugin and
+    /// passes what the plugin would have found. An executable that is no
+    /// Python script has no environment to ask, and then none is missing.
+    pub fn lacks(&self, bin: &Path) -> Option<String> {
+        let names: Vec<&str> = match self.recipe {
+            Recipe::Pip(_) => self.with.iter().filter_map(|p| package_name(p)).collect(),
+            _ => Vec::new(),
+        };
+        if names.is_empty() {
+            return None;
+        }
+        let code = "import importlib.metadata as m, sys\n\
+                    have = {d.metadata['Name'].lower().replace('_', '-').replace('.', '-') \
+                    for d in m.distributions() if d.metadata['Name']}\n\
+                    print(*(n for n in sys.argv[1:] \
+                    if n.lower().replace('_', '-').replace('.', '-') not in have))";
+        let said = ask_python(bin, code, &names)?;
+        said.split_whitespace().next().map(str::to_owned)
     }
 
     /// The version the installed binary reports, when it reports one. A
@@ -961,7 +1002,7 @@ pub fn files(
 mod tests {
     use std::cell::Cell;
 
-    use super::{Ctx, batched, run, version_in, version_ok};
+    use super::{Ctx, batched, package_name, run, version_in, version_ok};
     use crate::manifest::Project;
 
     thread_local! {
@@ -1076,5 +1117,23 @@ mod tests {
         assert!(version_ok("21.1.8", "21.1.8"));
         assert!(!version_ok("2", "21.1.8"));
         assert!(!version_ok("21.2", "21.1.8"));
+    }
+
+    /// @test The name is what a requirement begins with. One with a marker,
+    /// an address and a path are not asked after.
+    #[test]
+    fn a_requirement_names_its_package() {
+        for (package, name) in [
+            ("flake8-bugbear", Some("flake8-bugbear")),
+            ("flake8_bugbear==24.12.12", Some("flake8_bugbear")),
+            ("black[d]", Some("black")),
+            ("setuptools<81", Some("setuptools")),
+            ("plugin @ https://example.org/p.whl", Some("plugin")),
+            ("tomli; python_version < '3.11'", None),
+            ("git+https://example.org/p", None),
+            ("./plugin", None),
+        ] {
+            assert_eq!(package_name(package), name, "{package}");
+        }
     }
 }

@@ -41,6 +41,8 @@ entry that begins with **Breaking:**.
 - `toolkeeper sbom --output <file>`, which writes a CycloneDX bill of
   materials of the project with the manifest's Trivy.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `ruff` and `ruff-format` are in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
   through the manifest's ccache and run its clang-tidy beside each compile
@@ -97,6 +99,13 @@ entry that begins with **Breaking:**.
 - **Breaking:** `include-what-you-use` has findings for a file it could not
   read for its precompiled header, where it passed. Give `--build-dir` a
   build without precompiled headers. It reads the database's `*.c` files too.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A Python tool whose environment lacks a `with` package is
+  unusable, and `doctor` says so, where it ran without its plugin. Install
+  the package beside the tool.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The black check reads `*.pyi` files as well. Give
+  `files = ["*.py"]` to leave them out.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** The clang-tidy check no longer passes
   `--warnings-as-errors=*`: it fails on what the project's configuration

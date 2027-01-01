@@ -4008,6 +4008,7 @@ black|c|--config cfg --check --diff --quiet a.py|--config cfg --quiet a.py
 isort|c|--settings-path cfg --check-only --diff a.py|--settings-path cfg a.py
 flake8|c|--config cfg a.py|
 mypy|c|--config-file cfg a.py|
+ruff|c|--config cfg check --quiet a.py|--config cfg check --fix --quiet a.py
 prettier|c|--config cfg --check --ignore-unknown @A|--config cfg --write --ignore-unknown --log-level warn @A
 markdownlint|c|--config cfg a.md|--config cfg --fix a.md
 hadolint|c|--config cfg Dockerfile|
@@ -4019,6 +4020,47 @@ check-yaml||a.yaml|
 check-docstring-first||a.py|
 rustfmt|c|--config-path cfg --check a.rs|--config-path cfg a.rs
 T
+
+# ruff's formatter is the same executable under an entry of its own, and one
+# package of the image with the linter.
+printf '[tool.ruff]\nversion = "0.15.0"\n[tool.ruff-format]\nversion = "0.15.0"\nconfig = "cfg"\n[tool.black]\n' >ruff.toml
+stand_in "$CAT/ruff" "ruff 0.15.0" "echo \"ruff \$*\" >>\"$CAT/calls\""
+rm -f "$CAT/calls"
+for how in "" --fix; do
+	PATH="$CAT:$PATH" "$TK" run --manifest ruff.toml --tool ruff-format ${how:+"$how"} >/dev/null 2>&1
+done
+expect "catalogue: ruff-format checks with a diff and fixes with the executable ruff" 0 \
+	"$(code cmp "$CAT/calls" <(printf 'ruff --config cfg format %s--quiet a.py\n' '--diff ' ''))" . "$(cat "$CAT/calls" 2>&1)"
+"$TK" image --manifest ruff.toml >/dev/null
+expect "and the image installs the two as one package" 0 0 '^1$' "$(grep -c 'ruff==0.15.0' toolkeeper.Dockerfile)"
+touch a.pyi
+expect "a stub file is among the files of black and of both of ruff's entries" 0 0 '^3$' \
+	"$("$TK" files --manifest ruff.toml | grep -c 'a\.pyi$')"
+
+# --- a Python tool without its plugin ---------------------------------------------
+# A linter passes what its missing plugin would have found. The package is
+# asked of the interpreter the tool's script names: here the system's, whose
+# search path holds one plugin and not the other.
+fresh
+mkdir -p bin site/edge_plugin-1.0.dist-info
+printf 'Metadata-Version: 2.1\nName: edge_plugin\nVersion: 1.0\n' >site/edge_plugin-1.0.dist-info/METADATA
+printf '#!%s\nprint("7.1.1")\n' "$(command -v python3)" >bin/flake8
+chmod +x bin/flake8
+: >a.py
+plugin() { # <command> <with>...: what toolkeeper says of flake8 with these beside it
+	printf '[tool.flake8]\nversion = "7.1.1"\nwith = [%s]\n' "$2" >toolkeeper.toml
+	PYTHONPATH="$PWD/site" PATH="$PWD/bin:$PATH" "$TK" "$1" --tool flake8 2>&1
+}
+out=$(plugin run '"edge-plugin==1.0", "edge-absent"')
+expect "a Python tool whose with package is not installed is unusable, and the package is named" 2 $? \
+	'^flake8 .*UNUSABLE: .edge-absent. is not installed beside it$' "$out"
+out=$(plugin doctor '"edge-absent"')
+expect "and doctor says so" 2 $? '^flake8 .*found 7.1.1 .*LACKS A PACKAGE' "$out"
+out=$(plugin run '"Edge.Plugin[x]>=1", "edge-absent; python_version < \"3\""')
+expect "one that is installed is found under any spelling of its name, and one with a marker is not asked after" 0 $? '^flake8 .*pass$' "$out"
+stand_in bin/flake8 7.1.1 "exit 0"
+out=$(plugin run '"edge-absent"')
+expect "an executable that is no Python script has no environment to ask, and runs" 0 $? '^flake8 .*pass$' "$out"
 
 # --- the files of a tool that reads the compile database --------------------------
 # Such a tool is given the files the database holds: for another one it would

@@ -919,6 +919,7 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
             (None, _, _) => "MISSING",
             (Some(_), Some(w), Some(f)) if !version_ok(w, f) => "WRONG VERSION",
             (Some(_), Some(_), None) => "VERSION UNKNOWN",
+            (Some(p), _, _) if t.lacks(p).is_some() => "LACKS A PACKAGE",
             _ if no_db => "NO COMPILE DB",
             _ => "ok",
         };
