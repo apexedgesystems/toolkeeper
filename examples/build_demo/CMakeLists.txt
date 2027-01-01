@@ -59,7 +59,7 @@ option(DEMO_COVERAGE "Instrument the library and its test, and define the covera
 if(DEMO_COVERAGE)
   toolkeeper_coverage(greet greet_test MCDC)
   set_tests_properties(greet PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/greet.profraw")
-  toolkeeper_coverage_report(coverage OBJECTS greet_test MCDC)
+  toolkeeper_coverage_report(coverage OBJECTS greet_test)
 endif()
 
 # ------------------------------------------------------------------------------

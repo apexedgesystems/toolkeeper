@@ -1134,7 +1134,7 @@ expect "an unknown option is named as unknown" 2 $? "unknown option .--nosuch." 
 # A second value would replace the first: of two tiers the failing one would
 # not run, and the passing one would be the whole result.
 out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
-expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool, --input and --per may be$" "$out"
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool, --input, --per, --floor, --group may be$" "$out"
 for o in --manifest --root --build-dir --hook --jobs --report --summary; do
 	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
 	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
@@ -1823,6 +1823,14 @@ expect "share: it holds toolkeeper, and the CMake package toolkeeper writes ther
 expect "share: a tool from a release archive has a stage for each architecture, and the build takes its own" 0 0 \
 	"^FROM scratch AS amd64-upx ADD https://github.com/upx/upx/releases/download/v5.1.0/upx-5.1.0-amd64_linux.tar.xz /archive FROM scratch AS arm64-upx ADD https://github.com/upx/upx/releases/download/v5.1.0/upx-5.1.0-arm64_linux.tar.xz /archive FROM \${TARGETARCH}-upx AS upx-archive \$" \
 	"$(grep -B4 -m1 ' AS upx-archive$' toolkeeper.Dockerfile | tr '\n' ' ')"
+printf '[tool.cargo-llvm-cov]\nversion = "0.8.7"\n' >machine.toml
+"$TK" image --manifest machine.toml >/dev/null
+# shellcheck disable=SC2016
+expect "share: an address that names the processor as uname does has its two names, one for each architecture" 0 0 \
+	'^FROM scratch AS amd64-cargo-llvm-cov ADD [^ ]*/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz /archive FROM scratch AS arm64-cargo-llvm-cov ADD [^ ]*-aarch64-unknown-linux-gnu.tar.gz /archive FROM ${TARGETARCH}-' \
+	"$(grep -B4 -m1 ' AS cargo-llvm-cov-archive$' toolkeeper.Dockerfile | tr '\n' ' ')"
+rm machine.toml
+"$TK" image >/dev/null
 expect "share: the build mounts the archive and gives a script its architecture, having installed xz for an archive packed with it" 0 0 \
 	"^1 ARG TARGETARCH RUN --mount=type=bind,from=upx-archive,source=/archive,target=/tmp/upx sh /tmp/unpack.sh \"\${TARGETARCH}\" \$" \
 	"$(grep -c '^DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xz-utils$' toolkeeper.Dockerfile) $(grep -A2 '^ARG TARGETARCH$' toolkeeper.Dockerfile | tr -s '\n\\ ' ' ')"
@@ -2906,8 +2914,8 @@ doxygen_refused "with REQUIRED the configure step stops there instead" 'toolkeep
 # The two stand-ins record their arguments in one file, in the order they
 # were started. llvm-profdata writes the merged profile it is asked for,
 # and llvm-cov the page or the figures; each fails while a file named
-# refuse- and its kind is beside it, and llvm-cov warns while one named
-# warn is.
+# refuse- and its kind is beside it, llvm-cov at its pages alone with
+# refuse-show, and llvm-cov warns while one named warn is.
 P="$W/coverage"
 rm -rf "$P"
 mkdir -p "$P/llvm" "$P/run/deep" "$P/elsewhere"
@@ -2921,14 +2929,23 @@ cat >llvm/llvm-cov-21 <<'S'
 printf 'llvm-cov %s\n' "$*" >>"${0%/*}/calls"
 [ -e "${0%/*}/warn" ] && echo "warning: 1 functions have mismatched data" >&2
 [ -e "${0%/*}/refuse-cov" ] && exit 1
+[ "$1" = show ] && [ -e "${0%/*}/refuse-show" ] && exit 1
 for a; do
 	case $a in
 	-output-dir=*) mkdir -p "${a#*=}" && echo page >"${a#*=}/index.html" ;;
 	esac
 done
-[ "$1" = export ] && echo "figures of $2"
+case "$*" in
+*-summary-only*) cat "${0%/*}/summary" ;;
+export*) echo "figures of $2" ;;
+esac
 exit 0
 S
+# The summary the stand-in prints: <regions covered of 10> <decisions>.
+llvm_summary() {
+	printf '{"data":[{"files":[{"filename":"/src/a.c","summary":{"lines":{"count":200,"covered":115},"functions":{"count":4,"covered":4},"branches":{"count":0,"covered":0},"regions":{"count":10,"covered":%s},"mcdc":{"count":%s,"covered":0}}}]}]}\n' "$1" "$2" >llvm/summary
+}
+llvm_summary 6 0
 cat >llvm/llvm-profdata-21 <<'S'
 #!/bin/sh
 printf 'llvm-profdata %s\n' "$*" >>"${0%/*}/calls"
@@ -2946,7 +2963,7 @@ printf '[tool.llvm-cov]\nbin = "%s/llvm/llvm-cov-21"\nversion = "21"\n' "$P" >to
 : >elsewhere/c.profraw
 ln -s ../elsewhere run/linked
 out=$("$TK" coverage 2>&1)
-expect "coverage: the command needs the directory of profiles and the one it writes into" 2 $? '^toolkeeper: coverage needs --profiles and --output$' "$out"
+expect "coverage: the command needs the directory of profiles and the one it writes into" 2 $? '^toolkeeper: coverage needs --profiles and --output to write a report, or one --input to read one$' "$out"
 out=$("$TK" coverage --profiles elsewhere --output out 2>&1)
 expect "coverage: no executable or library after -- is refused" 2 $? \
 	'^toolkeeper: coverage reads the instrumented executables and libraries after .--.: none is given$' "$out"
@@ -2956,27 +2973,37 @@ expect "coverage: a directory without a profile is refused: the programs have no
 expect "coverage: and neither tool was started, nor the output directory made" 1 "$(code test -e out)" '^0$' "$(lines_of llvm/calls)"
 out=$("$TK" coverage --profiles run --output out -- app lib.so gone 2>&1)
 expect "coverage: an object that is not there is left out, by name, and the report is of the rest" 0 $? \
-	"^toolkeeper: gone is not there, and is left out coverage of 2 profile(s): $P/out/html/index.html, lcov.info, summary.json$" "$(printf '%s' "$out" | tr '\n' ' ')"
+	"^toolkeeper: gone is not there, and is left out coverage of 2 profile(s): $P/out/html/index.html, lcov.info, summary.json ### toolkeeper: coverage of .out/summary.json.: no floor " "$(printf '%s' "$out" | tr '\n' ' ')"
 expect "coverage: the profiles are every .profraw file under the directory, through no linked one, named in a file" 0 "$(
 	code cmp out/profiles.txt <(printf '%s\n' "$P/run/b.profraw" "$P/run/deep/a.profraw")
 )"
 merged="-instr-profile=$P/out/merged.profdata"
-expect "coverage: llvm-profdata, found beside llvm-cov under its suffix, merges them; llvm-cov writes the pages, the LCOV figures and the summary" 0 "$(
+expect "coverage: llvm-profdata, found beside llvm-cov under its suffix, merges them; llvm-cov writes the summary, the pages with one for each directory, and the LCOV figures" 0 "$(
 	code cmp llvm/calls <(printf '%s\n' "llvm-profdata merge -sparse -f $P/out/profiles.txt -o $P/out/merged.profdata" \
-		"llvm-cov show app -object=lib.so $merged -format=html -output-dir=$P/out/html" \
-		"llvm-cov export app -object=lib.so $merged -format=lcov" \
-		"llvm-cov export app -object=lib.so $merged -summary-only -format=text")
+		"llvm-cov export app -object=lib.so $merged -summary-only -format=text" \
+		"llvm-cov show app -object=lib.so $merged -format=html -output-dir=$P/out/html -show-directory-coverage" \
+		"llvm-cov export app -object=lib.so $merged -format=lcov")
 )"
-expect "coverage: what llvm-cov prints of the figures and the summary is in their files" 0 0 '^page figures of app figures of app $' \
-	"$(cat out/html/index.html out/lcov.info out/summary.json | tr '\n' ' ')"
+expect "coverage: what llvm-cov prints of the figures and the summary is in their files" 0 "$(code cmp llvm/summary out/summary.json)" '^page figures of app $' \
+	"$(cat out/html/index.html out/lcov.info | tr '\n' ' ')"
 : >llvm/calls
 printf 'args = ["-num-threads=1"]\n' >>toolkeeper.toml
-out=$("$TK" coverage --profiles run --output out --ignore '/usr/.*' --mcdc -- app 2>&1)
-expect "coverage: --ignore and the manifest's args go to each llvm-cov call, and --mcdc to the pages" 0 "$(
-	code cmp <(grep '^llvm-cov ' llvm/calls) <(printf '%s\n' "llvm-cov show app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=html -output-dir=$P/out/html -show-mcdc" \
-		"llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=lcov" \
-		"llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -summary-only -format=text")
+llvm_summary 6 2
+out=$("$TK" coverage --profiles run --output out --ignore '/usr/.*' -- app 2>&1)
+expect "coverage: --ignore and the manifest's args go to each llvm-cov call, and MC/DC is in the pages where it was recorded" 0 "$(
+	code cmp <(grep '^llvm-cov ' llvm/calls) <(printf '%s\n' "llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -summary-only -format=text" \
+		"llvm-cov show app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=html -output-dir=$P/out/html -show-directory-coverage -show-mcdc -show-mcdc-summary" \
+		"llvm-cov export app $merged -ignore-filename-regex=/usr/.* -num-threads=1 -format=lcov")
 )"
+llvm_summary 6 0
+sed 's/21\.1\.0/17.0.6/' llvm/llvm-cov-21 >llvm/llvm-cov-17
+cp llvm/llvm-profdata-21 llvm/llvm-profdata-17
+chmod +x llvm/llvm-cov-17
+sed 's/21/17/g' toolkeeper.toml >seventeen.toml
+: >llvm/calls
+"$TK" coverage --manifest seventeen.toml --profiles run --output out -- app >/dev/null 2>&1
+expect "coverage: an llvm-cov older than 18 knows no pages for directories and is asked for none" 0 $? \
+	"^llvm-cov show app $merged -num-threads=1 -format=html -output-dir=$P/out/html\$" "$(grep '^llvm-cov show ' llvm/calls)"
 out=$("$TK" coverage --profiles run --output out -- gone also-gone 2>&1)
 expect "coverage: with none of the objects there it stops: they are not built" 2 $? \
 	'toolkeeper: none of the instrumented executables and libraries is there: build them, and run them, first$' "$out"
@@ -2990,16 +3017,15 @@ touch llvm/refuse-cov
 out=$("$TK" coverage --profiles run --output out -- app 2>&1)
 expect "coverage: an llvm-cov that fails is exit status 1, and no report is announced" 1 $? '^0$' "$(printf '%s' "$out" | grep -c '^coverage of ')"
 touch llvm/warn
-out=$("$TK" coverage --profiles run --output out --quiet -- app 2>&1)
-expect "coverage: with --quiet an llvm-cov that fails still shows what it wrote" 1 $? '^warning: 1 functions have mismatched data$' "$out"
 rm llvm/refuse-cov
 out=$("$TK" coverage --profiles run --output out -- app 2>&1)
-expect "coverage: what llvm-cov warns of is shown, once for each of its three calls" 0 $? '^3 1$' \
+expect "coverage: what llvm-cov warns of is shown once, and not again for each of its calls" 0 $? '^1 1$' \
 	"$(printf '%s\n' "$out" | grep -c '^warning: 1 functions have mismatched data$') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
-out=$("$TK" coverage --profiles run --output out --quiet -- app 2>&1)
-expect "coverage: and with --quiet none of it is, where the report is written" 0 $? '^0 1$' \
-	"$(printf '%s\n' "$out" | grep -c '^warning: ') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
-rm llvm/warn
+touch llvm/refuse-show
+out=$("$TK" coverage --profiles run --output out -- app 2>&1)
+expect "coverage: a later call that fails shows what it wrote" 1 $? '^2 0$' \
+	"$(printf '%s\n' "$out" | grep -c '^warning: 1 functions have mismatched data$') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
+rm llvm/warn llvm/refuse-show
 mv llvm/llvm-profdata-21 llvm/llvm-profdata
 out=$("$TK" coverage --profiles run --output out -- app 2>&1)
 expect "coverage: an llvm-cov with no llvm-profdata of its suffix beside it is refused" 2 $? "^toolkeeper: $P/llvm/llvm-profdata-21 is not there, beside llvm-cov$" "$out"
@@ -3009,6 +3035,84 @@ sed -i 's|llvm-cov-21"|llvm-cov"|' toolkeeper.toml
 "$TK" coverage --profiles run --output out -- app >/dev/null 2>&1
 expect "coverage: one without a suffix has the llvm-profdata without one" 0 $? '^llvm-profdata merge ' "$(head -n 1 llvm/calls)"
 rm -r out
+# An object that holds maps, in sections named as Clang names them.
+for name in one two; do
+	printf '__attribute__((section("%s"), used)) static const char %s[] = "'$name' %s";\n' __llvm_covmap a maps __llvm_covfun b functions __llvm_prf_names c names >"$name.c"
+	cc -shared -fPIC -o "$name.so" "$name.c"
+done
+: >llvm/calls
+"$TK" coverage --profiles run --output out -- one.so app two.so >/dev/null 2>&1
+expect "coverage: the maps of the objects go to llvm-cov as one, which holds them in order, and a file without any as itself" 0 $? \
+	"^llvm-cov export $P/out/maps.o -object=app .*-summary-only.* one maps two maps one functions two functions one names two names \$" \
+	"$(sed -n 2p llvm/calls) $(tr -s '\0' '\n' <out/maps.o | grep -a '^\(one\|two\) ' | tr '\n' ' ')"
+# The flags, which are the same in a directory without a manifest, the
+# profiles of an earlier run, and the figures of any tool.
+flags() { # <label> <the flags, a pattern> <argument>...
+	local label=$1 want=$2 out
+	shift 2
+	out=$(cd / && "$TK" flags "$@" 2>&1)
+	expect "flags: $label" 0 $? "$want" "$(printf '%s' "$out" | tr '\n' '/')"
+}
+flags "coverage is Clang's source-based instrumentation, a word a line, with no manifest" '^-fprofile-instr-generate/-fcoverage-mapping/-fprofile-update=atomic$' coverage
+flags "with --mcdc its record of MC/DC too" '^-fprofile-instr-generate/-fcoverage-mapping/-fprofile-update=atomic/-fcoverage-mcdc$' coverage --mcdc
+flags "with --link the runtime alone" '^-fprofile-instr-generate$' coverage --mcdc --link
+out=$("$TK" flags 2>&1)
+expect "flags: a subject is needed" 2 $? '^toolkeeper: flags needs a subject: sanitizers or coverage$' "$out"
+out=$("$TK" flags nosuch 2>&1)
+expect "flags: and is one there is" 2 $? '^toolkeeper: flags has no subject .nosuch.; it has sanitizers and coverage$' "$out"
+out=$("$TK" flags coverage --rust 2>&1)
+expect "flags: coverage has none for rustc, and says what sets them" 2 $? "^toolkeeper: flags coverage gives Clang's; cargo-llvm-cov sets rustc's$" "$out"
+out=$("$TK" flags sanitizers address --mcdc 2>&1)
+expect "flags: the sanitizers take no MC/DC" 2 $? '^toolkeeper: --mcdc is for flags coverage$' "$out"
+out=$("$TK" flags coverage lines 2>&1)
+expect "flags: coverage takes no name" 2 $? '^toolkeeper: flags coverage takes no name$' "$out"
+mkdir -p old/deep
+: >old/a.profraw
+: >old/deep/b.profraw
+: >old/notes.txt
+ln -s ../elsewhere old/linked
+out=$("$TK" coverage --clean --profiles old 2>&1)
+expect "coverage: --clean removes the .profraw files under the directory, through no linked one, and nothing else" 0 $? \
+	'^removed 2 profile(s) elsewhere/c.profraw old/notes.txt $' "$out $(find old elsewhere -type f | sort | tr '\n' ' ')"
+out=$("$TK" coverage --clean --profiles nosuch 2>&1)
+expect "coverage: --clean finds none in a directory that is not there" 0 $? '^removed 0 profile(s)$' "$out"
+out=$("$TK" coverage --clean --profiles old --output out 2>&1)
+expect "coverage: --clean beside an option of the report is refused" 2 $? '^toolkeeper: coverage --clean takes --profiles and nothing else$' "$out"
+printf 'SF:a.py\nDA:1,1\nLF:3\nLH:1\nend_of_record\nSF:b.py\nLF:1\nLH:1\nend_of_record\n' >py.lcov
+out=$("$TK" coverage --input py.lcov --floor lines=50 --summary job.md 2>&1)
+expect "coverage: an LCOV file's sources are summed, and a figure at its floor passes" 0 $? '^### toolkeeper: coverage of .py.lcov.: passed .*| lines | 50.00% | 2 of 4 | 50% | $' "$(printf '%s\n' "$out" | tr '\n' ' ')"
+out=$("$TK" coverage --input llvm/summary --floor lines=58 --floor regions=60 --summary job.md 2>&1)
+expect "coverage: llvm-cov's summary is read too, and one figure under its floor is exit status 1, by name" 1 $? '^toolkeeper: lines 57.50% is under the floor of 58%$' "$out"
+# shellcheck disable=SC2016
+expect "coverage: the summary holds both tables, without what was not counted" 0 "$(
+	code cmp job.md <(printf '%s\n' '### toolkeeper: coverage of `py.lcov`: passed' '' '| Metric | Covered | Count | Floor |' '| --- | --- | --- | --- |' \
+		'| lines | 50.00% | 2 of 4 | 50% |' '' '### toolkeeper: coverage of `llvm/summary`: under a floor' '' '| Metric | Covered | Count | Floor |' '| --- | --- | --- | --- |' \
+		'| lines | 57.50% | 115 of 200 | 58% |' '| functions | 100.00% | 4 of 4 | none |' '| regions | 60.00% | 6 of 10 | 60% |' '')
+)"
+coverage_figures_refused() { # <label> <reason pattern> <argument>...
+	local label=$1 why=$2 out
+	shift 2
+	out=$("$TK" coverage "$@" 2>&1)
+	expect "coverage: $label" 2 $? "$why" "$out"
+}
+coverage_figures_refused "an option of the report beside --input is refused" '^toolkeeper: coverage needs --profiles and --output' --input py.lcov --ignore x
+out=$("$TK" coverage --profiles run --output out --floor lines=58 -- app 2>&1)
+expect "coverage: a report is held to the floors as it is written" 1 $? '^toolkeeper: lines 57.50% is under the floor of 58%$' "$out"
+coverage_figures_refused "a floor under what the file does not count is refused: nothing would be checked" \
+	'^toolkeeper: --floor regions=1: the figures count no regions, so there is nothing to check$' --input py.lcov --floor regions=1
+coverage_figures_refused "so is a floor that is no metric and percentage" '^toolkeeper: --floor line=5: a floor is <metric>=<percent>, the metric one of lines, functions, branches, regions, mcdc$' --input py.lcov --floor line=5
+coverage_figures_refused "and one over 100" '^toolkeeper: --floor lines=101: a floor is ' --input py.lcov --floor lines=101
+coverage_figures_refused "and a second floor for one metric" '^toolkeeper: --floor lines=2: lines has a floor already$' --input py.lcov --floor lines=1 --floor lines=2
+coverage_figures_refused "a file that holds no figures is refused" "^toolkeeper: toolkeeper.toml: no coverage figures; an LCOV file or llvm-cov's JSON summary holds them$" --input toolkeeper.toml
+coverage_figures_refused "two files of figures are refused" '^toolkeeper: coverage needs --profiles and --output to write a report, or one --input to read one$' --input py.lcov --input llvm/summary
+# A cargo project's coverage is a run of cargo-llvm-cov, which is cargo's
+# subcommand and is given the word itself.
+# shellcheck disable=SC2016
+stand_in llvm/cargo-llvm-cov "" '[ "$*" = "llvm-cov --version" ] && echo "cargo-llvm-cov 0.8.7" && exit
+echo "$*" >"$0.args"'
+printf '[tool.cargo-llvm-cov]\nbin = "%s/llvm/cargo-llvm-cov"\nversion = "0.8.7"\nargs = ["--workspace"]\n' "$P" >cargo.toml
+out=$("$TK" run --manifest cargo.toml --tool cargo-llvm-cov -- --lcov 2>&1)
+expect "coverage: a run of cargo-llvm-cov gives it the manifest's args and the command line's" 0 $? '^llvm-cov --workspace --lcov$' "$(cat llvm/cargo-llvm-cov.args)"
 # The functions. The compiler's name is the project's to read once its
 # language is enabled, so the cases set it to say which compiler builds.
 printf 'int main(void) { return 0; }\n' >app.c
@@ -3037,7 +3141,7 @@ message(STATUS "directory: \${_compile} / \${_link}")
 T
 }
 coverage_configure() { cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1; }
-compile='$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate;-fcoverage-mapping>'
+compile='$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate;-fcoverage-mapping;-fprofile-update=atomic>'
 link='$<$<LINK_LANGUAGE:C,CXX>:-fprofile-instr-generate>'
 coverage_project Clang 'toolkeeper_coverage(app flags)'
 out=$(coverage_configure)
@@ -3062,11 +3166,15 @@ coverage_refused() { # <label> <reason pattern> <the compiler's name> <the call 
 	expect "coverage: $1" 1 $? "$2" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
 }
 coverage_refused "with REQUIRED it stops there instead" 'toolkeeper: coverage is REQUIRED and the C compiler is GNU: the instrumentation is Clang.s' GNU 'toolkeeper_coverage(app REQUIRED)'
+coverage_project Clang 'set_property(GLOBAL PROPERTY TOOLKEEPER_COMMAND "")
+toolkeeper_coverage(app)'
+out=$(coverage_configure)
+expect "coverage: the flags need no manifest, so toolkeeper_init() need not have run" 0 $? "^-- app: $compile / $link\$" "$out"
 coverage_refused "a name that is no target is refused" 'toolkeeper: toolkeeper_coverage(nosuch) names no target' Clang 'toolkeeper_coverage(nosuch)'
 # The report target. It builds nothing: the programs are the ones that
 # wrote the profiles.
 : >llvm/calls
-coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app extra/lib.so IGNORE "/usr/.*" MCDC)'
+coverage_project Clang 'toolkeeper_coverage_report(report OBJECTS app extra/lib.so IGNORE "/usr/.*")'
 rm -rf build
 coverage_configure >/dev/null
 mkdir build/tests
@@ -3078,7 +3186,7 @@ expect "coverage: the report target does not build what it reports on, and with 
 cmake --build build >/dev/null 2>&1
 out=$(cmake --build build --target report 2>&1)
 expect "coverage: built, it reads the profiles under the build directory and writes into its name under the binary directory" 0 $? \
-	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -ignore-filename-regex=/usr/.\* -num-threads=1 -format=html -output-dir=$P/build/report/html -show-mcdc\$" "$(grep '^llvm-cov show ' llvm/calls)"
+	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -ignore-filename-regex=/usr/.\* -num-threads=1 -format=html -output-dir=$P/build/report/html -show-directory-coverage\$" "$(grep '^llvm-cov show ' llvm/calls)"
 expect "coverage: the profiles being those of the build directory" 0 "$(code cmp build/report/profiles.txt <(printf '%s\n' "$P/build/tests/unit.profraw"))"
 out=$(cmake --build build --target clean 2>&1)
 expect "coverage: the build's clean removes the report" 0 $? '^left=$' "left=$(ls build/report 2>/dev/null)"
@@ -3088,15 +3196,14 @@ out=$(coverage_configure >/dev/null && cmake --build build --target app >/dev/nu
 expect "coverage: PROFILES and OUTPUT are taken from the binary directory" 0 $? \
 	"^llvm-profdata merge -sparse -f $P/build/site/coverage/profiles.txt -o $P/build/site/coverage/merged.profdata\$" "$(head -n 1 llvm/calls)"
 : >llvm/calls
-touch llvm/warn
 coverage_project Clang 'add_library(parts OBJECT app.c)
-toolkeeper_coverage_report(report OBJECTS flags app parts QUIET)'
+toolkeeper_coverage_report(report OBJECTS flags app parts GROUPS app /src)'
 out=$(coverage_configure 2>&1 && cmake --build build --target app >/dev/null 2>&1 && cmake --build build --target report 2>&1)
 expect "coverage: an interface or object library among OBJECTS has no file and is left out, its code being in what uses it" 0 $? \
-	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -num-threads=1 -format=html -output-dir=$P/build/report/html\$" "$(grep '^llvm-cov show ' llvm/calls)"
-expect "coverage: QUIET keeps what llvm-cov warns of out of the build" 0 0 '^0 1$' \
-	"$(printf '%s\n' "$out" | grep -c '^warning: ') $(printf '%s\n' "$out" | grep -c '^coverage of ')"
-rm llvm/warn
+	"^llvm-cov show $P/build/app -instr-profile=$P/build/report/merged.profdata -num-threads=1 -format=html -output-dir=$P/build/report/html -show-directory-coverage\$" "$(grep '^llvm-cov show ' llvm/calls)"
+# shellcheck disable=SC2016
+expect "coverage: GROUPS gives the figures of a target's source directory, and of a directory, a row each" 0 0 \
+	'^| `.` | - | - | - | - | - | | `/src` | 57.50% | 100.00% | - | 60.00% | - | $' "$(printf '%s\n' "$out" | grep '^| `' | tr '\n' ' ')"
 coverage_refused "a report of no objects is refused" 'toolkeeper: toolkeeper_coverage_report(report) takes the instrumented targets after OBJECTS' Clang 'toolkeeper_coverage_report(report)'
 coverage_refused "so is OBJECTS with none after it" 'toolkeeper_coverage_report(report) takes .*: OBJECTS has no value' Clang 'toolkeeper_coverage_report(report OBJECTS)'
 printf '[tool.quick]\nrun = "true"\n' >toolkeeper.toml

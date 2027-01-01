@@ -62,6 +62,16 @@ entry that begins with **Breaking:**.
 - `toolkeeper doxygen` counts Doxygen's warnings, fails on them with
   `--warnings-as-errors`, and generates only what has changed.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper coverage --input`, which reads the figures of an LCOV file
+  or of llvm-cov's summary, and `--floor`, `--group` and `--summary`, which
+  hold figures to a least percentage, print them for each directory named
+  and append them to a CI job summary.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper flags coverage`, which prints Clang's instrumentation flags,
+  and `toolkeeper coverage --clean`, which removes earlier runs' profiles.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cargo-llvm-cov` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper upx`, `toolkeeper doxygen` and `toolkeeper coverage`, the
   commands those functions run, for a build without CMake.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))

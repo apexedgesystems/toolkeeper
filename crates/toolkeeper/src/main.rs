@@ -4,8 +4,10 @@
 mod api;
 mod build;
 mod builtin;
+mod covmap;
 mod doxygen;
 mod emit;
+mod figures;
 mod flags;
 mod git;
 mod hook;
@@ -43,12 +45,15 @@ Commands:
                  a packed one; exit 1 when UPX does not
   doxygen        generate documentation with the manifest's Doxygen; exit 1
                  when Doxygen fails, or warns under --warnings-as-errors
-  coverage       write a coverage report with the manifest's llvm-cov; exit 1
-                 when one of LLVM's tools fails
+  coverage       write a coverage report with the manifest's llvm-cov, or with
+                 --input read one of any language, and print its figures; exit
+                 1 when one is under its --floor or one of LLVM's tools fails
   flags sanitizers [<name>...]
                  print the flags that build with the sanitizers named, address
                  or asan, one to a line, and nothing for none; it reads no
                  manifest
+  flags coverage print the flags that have Clang record coverage, one to a
+                 line; it reads no manifest
   command        command <tool>: print the command line of a tool the build
                  calls, one word a line, as for ccache ahead of a compiler
   ccache         act on the cache of the manifest's ccache: --stats, --zero or
@@ -79,7 +84,8 @@ Options:
   --verbose           run: print what a tool given files prints when it passes
                       too, not only when it fails
   --report <file>     run: write the results as JSON
-  --summary <file>    run: append the results as Markdown (a CI job summary)
+  --summary <file>    run, coverage: append the results as Markdown (a CI
+                      job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - or . (default: check-)
   --catalogue         list: print the commands a project calls for each tool of the
@@ -94,7 +100,8 @@ Options:
                       for its checksum, and write the lock file
   --image             install-hooks: the hooks run their tier in the tools image
   --input <path>      upx: the one file it takes; doxygen: a file or directory it
-                      reads, repeatable
+                      reads, repeatable; coverage: the figures to read in place of
+                      writing a report, an LCOV file or a summary.json
   --output <path>     upx: the file written, in place of the input being changed
                       where it is; doxygen, coverage: the directory written into;
                       sbom: the file written
@@ -110,9 +117,10 @@ Options:
   --warnings-as-errors
                       doxygen: exit 1 when Doxygen warned
   --profiles <dir>    coverage: the directory searched for .profraw files
+  --clean             coverage: remove the .profraw files under --profiles, and
+                      do no more
   --ignore <regex>    coverage: leave out the source files whose path matches
-  --mcdc              coverage: show MC/DC in the annotated sources
-  --quiet             coverage: show what llvm-cov warns of only when it fails
+  --mcdc              flags coverage: record MC/DC as well
   --link              flags: those of the link, in place of the compile's
   --rust              flags: those of rustc, for RUSTFLAGS, in place of a C or
                       C++ compiler's
@@ -123,6 +131,11 @@ Options:
   --cuda-arch <n>     clang-tidy: the GPU architecture --cuda compiles for, 89 or
                       sm_89 (default: Clang's)
   --allow-findings    clang-tidy: what it reports is printed and is no error
+  --floor <metric=percent>
+                      coverage: the least that may be covered of lines,
+                      functions, branches, regions or mcdc; repeatable
+  --group <dir>       coverage: a directory whose own figures are printed too;
+                      repeatable
   -- <args>           run: arguments added to the one tool --tool selects;
                       upx: arguments for UPX; doxygen: settings, each KEY=value;
                       coverage: the instrumented executables and libraries;
@@ -154,6 +167,9 @@ const COMMANDS: [&str; 18] = [
     "sbom",
 ];
 
+/// The options that may be given more than once.
+const REPEATED: [&str; 5] = ["--tool", "--input", "--per", "--floor", "--group"];
+
 /* ----------------------------- Types ----------------------------- */
 
 #[derive(Default)]
@@ -166,8 +182,8 @@ struct Opts {
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
-    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`, `--link`,
-    /// `--rust`, `--stats`, `--zero`, `--clear`, `--allow-findings`,
+    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--link`, `--rust`,
+    /// `--stats`, `--zero`, `--clear`, `--clean`, `--allow-findings`,
     /// `--warnings-as-errors`.
     switches: Vec<String>,
     hook: Option<String>,
@@ -188,6 +204,8 @@ struct Opts {
     ignore: Option<String>,
     cuda: Option<PathBuf>,
     cuda_arch: Option<String>,
+    floors: Vec<String>,
+    groups: Vec<PathBuf>,
 }
 
 impl Opts {
@@ -206,7 +224,8 @@ fn commands_of(option: &str) -> &'static [&'static str] {
     match option {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
-        "--fix" | "--hook" | "--on-finding" | "--report" | "--summary" | "--verbose" => &["run"],
+        "--fix" | "--hook" | "--on-finding" | "--report" | "--verbose" => &["run"],
+        "--summary" => &["run", "coverage"],
         "--jobs" => &["run", "doxygen"],
         "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
         "--staged" => &["run", "files"],
@@ -215,12 +234,12 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--catalogue" => &["list"],
         "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
-        "--input" => &["upx", "doxygen"],
+        "--input" => &["upx", "doxygen", "coverage"],
         "--output" => &["upx", "doxygen", "coverage", "sbom"],
         "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
         "--per" | "--warnings-as-errors" => &["doxygen"],
-        "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
-        "--link" | "--rust" => &["flags"],
+        "--profiles" | "--ignore" | "--clean" | "--floor" | "--group" => &["coverage"],
+        "--mcdc" | "--link" | "--rust" => &["flags"],
         "--stats" | "--zero" => &["ccache", "sccache"],
         "--clear" => &["ccache"],
         "--cuda" | "--cuda-arch" | "--allow-findings" => &["clang-tidy"],
@@ -241,7 +260,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     if !COMMANDS.contains(&o.command.as_str()) {
         return Err(format!("unknown command `{}`", o.command));
     }
-    // Every option but `--tool`, `--input` and `--per` is given once. A second value
+    // Every option but those of `REPEATED` is given once. A second value
     // would replace the first without a word, and a run asked for two tiers
     // would check one.
     let mut given = Vec::new();
@@ -266,10 +285,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             o.tools.push(flag);
             continue;
         }
-        if !["--tool", "--input", "--per"].contains(&flag.as_str()) {
+        if !REPEATED.contains(&flag.as_str()) {
             if given.contains(&flag) {
                 return Err(format!(
-                    "{flag} is given twice; only --tool, --input and --per may be"
+                    "{flag} is given twice; only {} may be",
+                    REPEATED.join(", ")
                 ));
             }
             given.push(flag.clone());
@@ -302,6 +322,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--per" => o.per.push(value()?),
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
+            "--floor" => o.floors.push(value()?),
+            "--group" => o.groups.push(value()?.into()),
             "--cuda" => o.cuda = Some(value()?.into()),
             "--cuda-arch" => o.cuda_arch = Some(value()?),
             "--fix"
@@ -315,12 +337,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             | "--unpack"
             | "--test"
             | "--mcdc"
-            | "--quiet"
             | "--link"
             | "--rust"
             | "--stats"
             | "--zero"
             | "--clear"
+            | "--clean"
             | "--allow-findings"
             | "--warnings-as-errors" => {
                 o.switches.push(flag);
@@ -705,6 +727,53 @@ fn run_tools(
     ran.and(written).map(|()| report.code)
 }
 
+/// The `coverage` command: write a report from the profiles, or take the
+/// figures of the one `--input`; then print them beside their floors, and
+/// append them to the summary when asked. With `--clean` only the profiles
+/// of earlier runs are removed.
+fn coverage(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
+    let reports = o.output.is_some() || o.ignore.is_some() || !o.extra.is_empty();
+    let figures = [o.inputs.len(), o.floors.len(), o.groups.len()] != [0; 3] || o.summary.is_some();
+    if o.on("--clean") {
+        return match &o.profiles {
+            Some(profiles) if !reports && !figures => build::coverage_clean(profiles),
+            _ => Err("coverage --clean takes --profiles and nothing else".to_owned()),
+        };
+    }
+    let from = match (o.inputs.as_slice(), &o.profiles, &o.output) {
+        ([input], None, _) if !reports => input.clone(),
+        ([], Some(profiles), Some(output)) => {
+            let ignore = o.ignore.as_deref();
+            let code = build::coverage(project, root, profiles, output, ignore, &o.extra)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            output.join("summary.json")
+        }
+        _ => {
+            return Err(
+                "coverage needs --profiles and --output to write a report, or one --input to \
+                 read one"
+                    .to_owned(),
+            );
+        }
+    };
+    let figures = figures::Figures::read(&from)?;
+    let (mut text, under) = figures.check(&from.to_string_lossy(), &o.floors)?;
+    if !o.groups.is_empty() {
+        text.push_str(&figures.by_directory(&o.groups, root)?);
+    }
+    show(&text);
+    for why in &under {
+        complain(why);
+    }
+    if let Some(path) = &o.summary {
+        write_file(path, &text, true)
+            .map_err(|why| format!("could not write the summary: {why}"))?;
+    }
+    Ok(u8::from(!under.is_empty()))
+}
+
 /// One of the commands a build calls, with what the command line gave it.
 fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
     match o.command.as_str() {
@@ -771,24 +840,14 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
             let output = o.output.as_deref().ok_or("sbom needs --output")?;
             build::sbom(project, root, output, &o.extra)
         }
-        _ => {
-            let (Some(profiles), Some(output)) = (&o.profiles, &o.output) else {
-                return Err("coverage needs --profiles and --output".to_owned());
-            };
-            let how = build::Cover {
-                ignore: o.ignore.as_deref(),
-                mcdc: o.on("--mcdc"),
-                quiet: o.on("--quiet"),
-            };
-            build::coverage(project, root, profiles, output, &how, &o.extra)
-        }
+        _ => coverage(o, project, root),
     }
 }
 
-/// Paths on the command line are taken from the directory toolkeeper is
-/// started in, once, here; the commands then use them as given. Paths in the
-/// manifest are taken from the project root.
-fn dispatch(mut o: Opts) -> Result<u8, String> {
+/// Do what the command line asks where that reads no manifest: write the
+/// CMake package, list the catalogue's commands, print a build's flags.
+/// Whether it was one of those.
+fn without_manifest(o: &Opts) -> Result<bool, String> {
     if let Some(dir) = &o.package {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         for (name, text) in emit::cmake_package(&exe)? {
@@ -796,20 +855,34 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             write_file(&path, &text, false)?;
             show(&format!("wrote {}\n", path.display()));
         }
-        return Ok(0);
+        return Ok(true);
     }
     if o.on("--catalogue") {
         show(&api::commands(&Project::catalogue()?.tools));
-        return Ok(0);
+        return Ok(true);
     }
     if o.command == "flags" {
-        // The sanitizers' flags are the same for the link as for the compile.
-        let flags = flags::of(&o.extra, o.on("--rust"))?;
+        let kind = flags::Kind {
+            link: o.on("--link"),
+            rust: o.on("--rust"),
+            mcdc: o.on("--mcdc"),
+        };
+        let flags = flags::of(&o.extra, kind)?;
         show(
             &flags
                 .iter()
                 .fold(String::new(), |out, flag| out + flag + "\n"),
         );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Paths on the command line are taken from the directory toolkeeper is
+/// started in, once, here; the commands then use them as given. Paths in the
+/// manifest are taken from the project root.
+fn dispatch(mut o: Opts) -> Result<u8, String> {
+    if without_manifest(&o)? {
         return Ok(0);
     }
     let canonical = |p: &PathBuf| {

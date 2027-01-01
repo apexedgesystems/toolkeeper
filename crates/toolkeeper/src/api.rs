@@ -9,7 +9,7 @@ use crate::manifest::Tool;
 
 /// The commands beside `run` that call a tool: the tool, and the command
 /// with its options as the README writes them.
-const COMMANDS: [(&str, &str); 7] = [
+const COMMANDS: [(&str, &str); 9] = [
     (
         "upx",
         "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
@@ -20,9 +20,15 @@ const COMMANDS: [(&str, &str); 7] = [
     ),
     (
         "llvm-cov",
-        "coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] \
-         -- <object>...",
+        "coverage --profiles <dir> --output <dir> [--ignore <regex>] \
+         [--floor <metric=percent>]... [--group <dir>]... [--summary <file>] -- <object>...",
     ),
+    (
+        "llvm-cov",
+        "coverage --input <file> [--floor <metric=percent>]... [--group <dir>]... \
+         [--summary <file>]",
+    ),
+    ("llvm-cov", "coverage --clean --profiles <dir>"),
     (
         "clang-tidy",
         "clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--allow-findings] -- <source>... \
@@ -81,15 +87,12 @@ mod tests {
     /// The options of a tool or a compiler that the CMake module writes
     /// itself: known gaps, by file. A word goes when the function takes it
     /// from the executable.
-    const IN_CMAKE: [(&str, &str); 8] = [
+    const IN_CMAKE: [(&str, &str); 5] = [
         ("ToolkeeperClangTidy.cmake", "--sysroot"),
         ("ToolkeeperClangTidy.cmake", "-D"),
         ("ToolkeeperClangTidy.cmake", "-I"),
         ("ToolkeeperClangTidy.cmake", "-isystem"),
         ("ToolkeeperClangTidy.cmake", "-std"),
-        ("ToolkeeperCoverage.cmake", "-fcoverage-mapping"),
-        ("ToolkeeperCoverage.cmake", "-fcoverage-mcdc"),
-        ("ToolkeeperCoverage.cmake", "-fprofile-instr-generate"),
     ];
 
     /// The options in the module that are no tool's: cargo's, which builds
@@ -161,7 +164,7 @@ mod tests {
         let mut none = Vec::new();
         for tool in Project::catalogue().unwrap().tools {
             let name = &tool.name;
-            let listed: Vec<String> = listing
+            let mut listed: Vec<String> = listing
                 .lines()
                 .filter_map(|l| l.strip_prefix(&format!("{name}\t")))
                 .filter(|call| *call != "-")
@@ -179,6 +182,8 @@ mod tests {
                     }
                 })
                 .collect();
+            // A command with several forms is named once.
+            listed.dedup();
             let row = format!("| `{name}` ");
             let row = table.lines().find(|l| l.starts_with(&row)).unwrap();
             let named: Vec<&str> = row.split('|').nth(2).unwrap().trim().split(", ").collect();

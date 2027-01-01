@@ -55,7 +55,8 @@
 #               executable, at `archive_path` in it. `{version}` is the
 #               manifest's version as written, which such a tool must have,
 #               and `{arch}` the architecture the image is built for, as
-#               docker names it: amd64, arm64.
+#               docker names it: amd64, arm64. In the address `{machine}` is
+#               the same as `uname -m` names it: x86_64, aarch64.
 
 [clang-format]
 files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]
@@ -296,6 +297,16 @@ bin   = "cargo"
 check = ["clippy", "--workspace", "--all-targets", "{files}", "--", "-D", "warnings"]
 version_bin = "rustc"
 rustup = "clippy"
+
+# Coverage of a cargo project: it builds and runs the tests and writes what
+# its `args` ask for. It calls the llvm-cov of the Rust toolchain, whose
+# component llvm-tools-preview is the project's to install with cargo.
+[cargo-llvm-cov]
+check = ["llvm-cov"]
+version_args = ["llvm-cov", "--version"]
+build = true
+archive      = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz"
+archive_path = "cargo-llvm-cov"
 
 # --- Syntax checks from the pre-commit-hooks Python package ---------------
 

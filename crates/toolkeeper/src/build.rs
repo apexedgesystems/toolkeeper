@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::covmap::Maps;
+use crate::figures::Figures;
 use crate::manifest::{OnFinding, Project, Tool};
 use crate::run::installed;
 
@@ -21,16 +23,6 @@ pub enum Upx {
     Unpack,
     /// Check that it is a packed file that unpacks whole, and write nothing.
     Test,
-}
-
-/// How a coverage report is written.
-pub struct Cover<'a> {
-    /// Leave out the source files whose path matches.
-    pub ignore: Option<&'a str>,
-    /// Show modified condition/decision coverage in the annotated sources.
-    pub mcdc: bool,
-    /// Show what llvm-cov warns of only when it fails.
-    pub quiet: bool,
 }
 
 /* ----------------------------- Helpers ----------------------------- */
@@ -237,23 +229,38 @@ pub fn sbom(project: &Project, root: &Path, output: &Path, args: &[String]) -> R
     Ok(u8::from(!ran(&mut command, false)?))
 }
 
+/// Remove every profile under `dir`, so that the next report counts only
+/// the programs run after it. A directory that is not there holds none.
+pub fn coverage_clean(dir: &Path) -> Result<u8, String> {
+    let mut raw = Vec::new();
+    if dir.try_exists().map_err(at(dir))? {
+        profiles(dir, &mut raw)?;
+    }
+    for path in &raw {
+        std::fs::remove_file(path).map_err(at(path))?;
+    }
+    crate::show(&format!("removed {} profile(s)\n", raw.len()));
+    Ok(0)
+}
+
 /// Write a coverage report into the directory `output` from the profiles
 /// under `profiles`, which the instrumented programs wrote, and from
 /// `objects`, the instrumented executables and libraries that hold the
-/// coverage maps: the merged profile, annotated sources as HTML, the
-/// figures as LCOV and a summary as JSON.
+/// coverage maps: the merged profile, annotated sources as HTML with the
+/// figures of each directory, the figures as LCOV and a summary as JSON.
+/// Source files whose path matches `ignore` are left out.
 ///
 /// llvm-profdata is the file beside llvm-cov under the same suffix: the
 /// two come as one package and read one format.
 ///
 /// llvm-cov has no switch for its warnings, and each of its calls repeats
-/// them: `how.quiet` keeps them for a call that fails.
+/// them: the first call's are shown, and another's when it fails.
 pub fn coverage(
     project: &Project,
     root: &Path,
     profiles_dir: &Path,
     output: &Path,
-    how: &Cover,
+    ignore: Option<&str>,
     objects: &[String],
 ) -> Result<u8, String> {
     let (tool, cov) = tool(project, "llvm-cov", root)?;
@@ -281,7 +288,7 @@ pub fn coverage(
     for object in absent {
         crate::complain(&format!("{object} is not there, and is left out"));
     }
-    let Some((first, rest)) = built.split_first() else {
+    if built.is_empty() {
         return Err(if objects.is_empty() {
             "coverage reads the instrumented executables and libraries after `--`: none is given"
         } else {
@@ -289,9 +296,24 @@ pub fn coverage(
              them, first"
         }
         .to_owned());
-    };
+    }
     let output = absolute(output)?;
     std::fs::create_dir_all(&output).map_err(at(&output))?;
+    // The maps go to llvm-cov as one object. Where there are none to take,
+    // in a static library for one, llvm-cov is given the file itself.
+    let mut maps = Maps::default();
+    let mut read = Vec::new();
+    for object in built {
+        let path = Path::new(object);
+        if !maps.take(&std::fs::read(path).map_err(at(path))?) {
+            read.push(object.clone());
+        }
+    }
+    if !maps.is_empty() {
+        let path = output.join("maps.o");
+        std::fs::write(&path, maps.object()).map_err(at(&path))?;
+        read.insert(0, path.to_string_lossy().into_owned());
+    }
     // The profiles are named in a file: a build's worth of them is more
     // than one command line holds.
     let list = output.join("profiles.txt");
@@ -304,30 +326,39 @@ pub fn coverage(
         return Ok(1);
     }
     let lead = tool.build_args(root);
-    let report = |kind: &str, more: &[&str], into: Option<&Path>| -> Result<bool, String> {
-        let mut command = Command::new(&cov);
-        command.arg(kind).arg(first);
-        command.args(rest.iter().map(|o| format!("-object={o}")));
-        command.arg(format!("-instr-profile={}", merged.display()));
-        command.args(how.ignore.map(|i| format!("-ignore-filename-regex={i}")));
-        command.args(&lead).args(more);
-        if let Some(into) = into {
-            command.stdout(std::fs::File::create(into).map_err(at(into))?);
-        }
-        ran(&mut command, how.quiet)
-    };
+    let report =
+        |kind: &str, more: &[&str], into: Option<&Path>, quiet: bool| -> Result<bool, String> {
+            let mut command = Command::new(&cov);
+            command.arg(kind).arg(&read[0]);
+            command.args(read[1..].iter().map(|o| format!("-object={o}")));
+            command.arg(format!("-instr-profile={}", merged.display()));
+            command.args(ignore.map(|i| format!("-ignore-filename-regex={i}")));
+            command.args(&lead).args(more);
+            if let Some(into) = into {
+                command.stdout(std::fs::File::create(into).map_err(at(into))?);
+            }
+            ran(&mut command, quiet)
+        };
+    let summary = output.join("summary.json");
+    let only = ["-summary-only", "-format=text"];
+    if !report("export", &only, Some(&summary), false)? {
+        return Ok(1);
+    }
+    let figures = Figures::read(&summary)?;
     let html = format!("-output-dir={}", output.join("html").display());
     let mut show = vec!["-format=html", &html];
-    if how.mcdc {
-        show.push("-show-mcdc");
+    // A page for each directory with its figures, from LLVM 18 on.
+    let version = tool.installed_version(&cov).unwrap_or_default();
+    let major = version.split('.').next().and_then(|m| m.parse().ok());
+    if major.is_some_and(|major: u32| major >= 18) {
+        show.push("-show-directory-coverage");
     }
-    let done = report("show", &show, None)?
-        && report("export", &["-format=lcov"], Some(&output.join("lcov.info")))?
-        && report(
-            "export",
-            &["-summary-only", "-format=text"],
-            Some(&output.join("summary.json")),
-        )?;
+    if figures.mcdc() {
+        show.extend(["-show-mcdc", "-show-mcdc-summary"]);
+    }
+    let lcov = output.join("lcov.info");
+    let done = report("show", &show, None, true)?
+        && report("export", &["-format=lcov"], Some(&lcov), true)?;
     if done {
         crate::show(&format!(
             "coverage of {} profile(s): {}/html/index.html, lcov.info, summary.json\n",

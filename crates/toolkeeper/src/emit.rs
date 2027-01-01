@@ -32,9 +32,10 @@ const PREFIX: &str = "/opt/toolkeeper";
 /// The node image that node tools are installed with, when none is named.
 const NODE: &str = "22-bookworm-slim";
 
-/// The architectures a release archive is fetched for, under docker's names
-/// for them. An image for another has no stage to take the archive from.
-const ARCHS: [&str; 2] = ["amd64", "arm64"];
+/// The architectures a release archive is fetched for, each under docker's
+/// name for it and the processor's own, which `uname -m` prints. An image
+/// for another has no stage to take the archive from.
+const ARCHS: [(&str, &str); 2] = [("amd64", "x86_64"), ("arm64", "aarch64")];
 
 /// The CMake module: the functions a project calls, as file name and text.
 /// The first file includes the others, one for each tool a build calls. The
@@ -440,8 +441,8 @@ impl Archives {
         };
         let fill =
             |text: &str, arch: &str| text.replace("{version}", version).replace("{arch}", arch);
-        for arch in ARCHS {
-            let url = fill(url, arch);
+        for (arch, machine) in ARCHS {
+            let url = fill(url, arch).replace("{machine}", machine);
             let sum = digest(&url)?.map(|sum| format!("--checksum={sum} "));
             let _ = writeln!(
                 self.stages,

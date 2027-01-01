@@ -17,8 +17,9 @@ include_guard(GLOBAL)
 # the instrumentation to what links it, in this build only. With MCDC the
 # instrumentation also records modified condition/decision coverage. A
 # program built so writes a .profraw file when it ends, where
-# LLVM_PROFILE_FILE says or as default.profraw where it ran. The
-# instrumentation is Clang's: with another compiler nothing is instrumented.
+# LLVM_PROFILE_FILE says or as default.profraw where it ran. The flags are
+# those `toolkeeper flags coverage` prints. The instrumentation is Clang's:
+# with another compiler nothing is instrumented.
 function(toolkeeper_coverage)
   cmake_parse_arguments(PARSE_ARGV 0 _arg "MCDC;REQUIRED" "" "")
   foreach(_lang C CXX)
@@ -30,12 +31,14 @@ function(toolkeeper_coverage)
       return()
     endif()
   endforeach()
-  set(_flags -fprofile-instr-generate -fcoverage-mapping)
+  set(_mcdc "")
   if(_arg_MCDC)
-    list(APPEND _flags -fcoverage-mcdc)
+    set(_mcdc --mcdc)
   endif()
-  set(_compile "$<$<COMPILE_LANGUAGE:C,CXX>:${_flags}>")
-  set(_link "$<$<LINK_LANGUAGE:C,CXX>:-fprofile-instr-generate>")
+  _toolkeeper_flags(_compile coverage ${_mcdc})
+  _toolkeeper_flags(_link coverage --link)
+  set(_compile "$<$<COMPILE_LANGUAGE:C,CXX>:${_compile}>")
+  set(_link "$<$<LINK_LANGUAGE:C,CXX>:${_link}>")
   if(NOT DEFINED _arg_UNPARSED_ARGUMENTS)
     add_compile_options("${_compile}")
     add_link_options("${_link}")
@@ -57,25 +60,26 @@ function(toolkeeper_coverage)
 endfunction()
 
 # toolkeeper_coverage_report(<name> OBJECTS <target or file>... [PROFILES <dir>]
-#                            [OUTPUT <dir>] [IGNORE <regex>] [MCDC] [QUIET] [REQUIRED])
+#                            [OUTPUT <dir>] [IGNORE <regex>]
+#                            [GROUPS <target or dir>...] [REQUIRED])
 #
 # Defines the target <name>, which writes a coverage report with the
 # manifest's llvm-cov: every .profraw file under PROFILES, the build
 # directory unless named, merged and laid over OBJECTS, the instrumented
 # executables and libraries. OUTPUT, <name> under the current binary
-# directory unless named, then holds the annotated sources as HTML, the
-# figures as lcov.info and a summary as summary.json. IGNORE leaves out the
-# source files whose path matches it, and MCDC shows modified
-# condition/decision coverage in the annotated sources. With QUIET what
-# llvm-cov warns of is shown only when it fails.
+# directory unless named, then holds the annotated sources as HTML with the
+# figures of each directory, the figures as lcov.info and a summary as
+# summary.json. IGNORE leaves out the source files whose path matches it.
+# The figures are printed, and with GROUPS those of each directory named, or
+# of a target's source directory, as well.
 #
 # The target builds nothing: it reports on the programs as they are, which
 # are the ones that wrote the profiles, and leaves out one that is not there.
 function(toolkeeper_coverage_report _name)
-  cmake_parse_arguments(PARSE_ARGV 1 _arg "MCDC;QUIET;REQUIRED" "PROFILES;OUTPUT;IGNORE" "OBJECTS")
+  cmake_parse_arguments(PARSE_ARGV 1 _arg "REQUIRED" "PROFILES;OUTPUT;IGNORE" "OBJECTS;GROUPS")
   _toolkeeper_arguments(
-    "toolkeeper_coverage_report(${_name}) takes OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [MCDC] [QUIET] [REQUIRED]"
-    PROFILES OUTPUT IGNORE OBJECTS)
+    "toolkeeper_coverage_report(${_name}) takes OBJECTS <target or file>... [PROFILES <dir>] [OUTPUT <dir>] [IGNORE <regex>] [GROUPS <target or dir>...] [REQUIRED]"
+    PROFILES OUTPUT IGNORE OBJECTS GROUPS)
   if(NOT DEFINED _arg_OBJECTS)
     message(FATAL_ERROR "toolkeeper: toolkeeper_coverage_report(${_name}) takes the instrumented targets after OBJECTS")
   endif()
@@ -93,12 +97,13 @@ function(toolkeeper_coverage_report _name)
   if(DEFINED _arg_IGNORE)
     list(APPEND _more --ignore "${_arg_IGNORE}")
   endif()
-  if(_arg_MCDC)
-    list(APPEND _more --mcdc)
-  endif()
-  if(_arg_QUIET)
-    list(APPEND _more --quiet)
-  endif()
+  foreach(_group IN LISTS _arg_GROUPS)
+    if(TARGET "${_group}")
+      get_target_property(_group "${_group}" SOURCE_DIR)
+    endif()
+    cmake_path(ABSOLUTE_PATH _group BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    list(APPEND _more --group "${_group}")
+  endforeach()
   # A target's file by its directory and name: the whole path in one
   # expression would have the report build the target first. An interface
   # or object library has no file: its code is in the targets that use it.

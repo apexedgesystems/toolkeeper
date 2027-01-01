@@ -166,7 +166,8 @@ pub enum Recipe {
     /// One executable taken from a release archive: the archive's address,
     /// the executable's path in it, and the name `bin` it is installed
     /// under. `{arch}` in the first two is the architecture the image is
-    /// built for, as docker names it.
+    /// built for, as docker names it, and `{machine}` in the first the same
+    /// as `uname -m` does.
     Archive {
         url: String,
         path: String,
