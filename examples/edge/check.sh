@@ -2337,9 +2337,9 @@ rm upx.refuse
 # The command the function's build step is, given by hand: what it refuses
 # before UPX is started, and what it exits with.
 out=$("$TK" upx 2>&1)
-expect "upx: the command packs one file, and says so when it is given none" 2 $? '^toolkeeper: upx packs one file: give one --input$' "$out"
+expect "upx: the command takes one file, and says so when it is given none" 2 $? '^toolkeeper: upx takes one file: give one --input$' "$out"
 out=$("$TK" upx --input app.c --input upx 2>&1)
-expect "upx: or two" 2 $? '^toolkeeper: upx packs one file: give one --input$' "$out"
+expect "upx: or two" 2 $? '^toolkeeper: upx takes one file: give one --input$' "$out"
 out=$("$TK" upx --input nosuch 2>&1)
 expect "upx: an input that is no file is refused" 2 $? "^toolkeeper: --input $P/nosuch: not a file$" "$out"
 printf 'whole\n' >file
@@ -2348,7 +2348,7 @@ ln -s file link
 for same in file ./file build/../file link; do
 	out=$("$TK" upx --input file --output "$same" 2>&1)
 	expect "upx: the output $same is the input, which is refused and left whole" 2 $? \
-		'^toolkeeper: --output names the input; leave it out to pack in place whole$' "$(printf '%s' "$out" | tr '\n' ' ') $(cat file)"
+		'^toolkeeper: --output names the input; leave it out to write in place whole$' "$(printf '%s' "$out" | tr '\n' ' ') $(cat file)"
 done
 expect "upx: and UPX was started for none of them" 0 0 '^0$' "$(wc -c <upx.calls)"
 touch upx.refuse
@@ -2356,7 +2356,32 @@ touch upx.refuse
 expect "upx: a file UPX does not pack is exit status 1, a finding and no error of the call" 1 $?
 "$TK" upx --input file --allow-unpacked >/dev/null 2>&1
 expect "upx: and 0 with --allow-unpacked" 0 $?
-rm upx.refuse file link
+out=$("$TK" upx --unpack --input file 2>&1)
+expect "upx: a file UPX does not unpack is exit status 1, and the message says so" 1 $? "^toolkeeper: UPX did not unpack $P/file$" "$out"
+out=$("$TK" upx --test --input file 2>&1)
+expect "upx: so is one that fails its test" 1 $? "^toolkeeper: $P/file does not pass UPX's test of a packed file$" "$out"
+for how in unpack test; do
+	out=$("$TK" upx "--$how" --input file --allow-unpacked 2>&1)
+	expect "upx: --allow-unpacked, which would pass it, is refused with --$how" 2 $? \
+		'^toolkeeper: --allow-unpacked is for packing: not with --unpack or --test$' "$out"
+done
+rm upx.refuse
+: >upx.calls
+"$TK" upx --unpack --input file --output back/file -- -k >/dev/null 2>&1
+expect "upx: --unpack has UPX unpack into the output, in a directory made for it" 0 $? "^-q -k -d -o $P/back/file $P/file$" "$(cat upx.calls)"
+: >upx.calls
+"$TK" upx --unpack --input back/file >/dev/null 2>&1
+expect "upx: or in place" 0 $? "^-q -d $P/back/file$" "$(cat upx.calls)"
+: >upx.calls
+"$TK" upx --test --input file >/dev/null 2>&1
+expect "upx: --test has UPX test the file" 0 $? "^-q -t $P/file$" "$(cat upx.calls)"
+: >upx.calls
+out=$("$TK" upx --test --input file --output back/file 2>&1)
+expect "upx: and is refused an output, which it would not write" 2 $? '^toolkeeper: --test writes nothing: give no --output$' "$out"
+out=$("$TK" upx --test --unpack --input file 2>&1)
+expect "upx: one call unpacks or tests, not both" 2 $? '^toolkeeper: give one of --unpack and --test$' "$out"
+expect "upx: and UPX was started for neither" 0 0 '^0$' "$(wc -c <upx.calls)"
+rm -r back file link
 mkdir old
 stand_in old/upx "upx 4.2.2" "exit 0"
 printf '[tool.upx]\nbin = "%s/old/upx"\nversion = "5"\n' "$P" >old.toml

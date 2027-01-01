@@ -37,8 +37,8 @@ Commands:
   image          write a Dockerfile and a compose file for an image of the tools
   install-hooks  write the git hooks [hooks] names; each runs its tier
   remove-hooks   remove the git hooks toolkeeper wrote
-  upx            pack a linked file with the manifest's UPX; exit 1 when UPX
-                 does not pack it
+  upx            pack a linked file with the manifest's UPX, or unpack or test
+                 a packed one; exit 1 when UPX does not
   doxygen        generate documentation with the manifest's Doxygen; exit 1
                  when Doxygen fails
   coverage       write a coverage report with the manifest's llvm-cov; exit 1
@@ -75,12 +75,15 @@ Options:
                       each image the Dockerfile names, fetch each release archive
                       for its checksum, and write the lock file
   --image             install-hooks: the hooks run their tier in the tools image
-  --input <path>      upx: the file to pack; doxygen: a file or directory it
+  --input <path>      upx: the one file it takes; doxygen: a file or directory it
                       reads, repeatable
-  --output <path>     upx: the packed file, in place of packing the input where
-                      it is; doxygen, coverage: the directory written into
+  --output <path>     upx: the file written, in place of the input being changed
+                      where it is; doxygen, coverage: the directory written into
   --allow-unpacked    upx: a file UPX does not pack is no error: it stays as it
                       was, and --output becomes a copy of it
+  --unpack            upx: write the file as it was before it was packed
+  --test              upx: check that the file is packed and unpacks whole, and
+                      write nothing
   --config <file>     doxygen: the Doxyfile the inputs, the output and the
                       settings are laid over (default: the manifest's `config`)
   --profiles <dir>    coverage: the directory searched for .profraw files
@@ -121,7 +124,7 @@ struct Opts {
     tools: Vec<String>,
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
-    /// `--catalogue`, `--mcdc`, `--quiet`.
+    /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`.
     switches: Vec<String>,
     hook: Option<String>,
     extra: Vec<String>,
@@ -165,7 +168,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--image" => &["install-hooks"],
         "--input" => &["upx", "doxygen"],
         "--output" => &["upx", "doxygen", "coverage"],
-        "--allow-unpacked" => &["upx"],
+        "--allow-unpacked" | "--unpack" | "--test" => &["upx"],
         "--config" => &["doxygen"],
         "--profiles" | "--ignore" | "--mcdc" | "--quiet" => &["coverage"],
         _ => &[],
@@ -228,7 +231,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
             "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
-            | "--allow-unpacked" | "--catalogue" | "--mcdc" | "--quiet" => o.switches.push(flag),
+            | "--allow-unpacked" | "--catalogue" | "--unpack" | "--test" | "--mcdc" | "--quiet" => {
+                o.switches.push(flag);
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -601,10 +606,25 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
     match o.command.as_str() {
         "upx" => {
             let [input] = o.inputs.as_slice() else {
-                return Err("upx packs one file: give one --input".to_owned());
+                return Err("upx takes one file: give one --input".to_owned());
             };
+            let output = o.output.as_deref();
             let allow = o.on("--allow-unpacked");
-            build::upx(project, root, input, o.output.as_deref(), allow, &o.extra)
+            let what = match (o.on("--unpack"), o.on("--test")) {
+                (false, false) => build::Upx::Pack { allow },
+                _ if allow => {
+                    return Err(
+                        "--allow-unpacked is for packing: not with --unpack or --test".into(),
+                    );
+                }
+                (true, true) => return Err("give one of --unpack and --test".to_owned()),
+                (true, false) => build::Upx::Unpack,
+                (false, true) if output.is_some() => {
+                    return Err("--test writes nothing: give no --output".to_owned());
+                }
+                (false, true) => build::Upx::Test,
+            };
+            build::upx(project, root, input, output, &what, &o.extra)
         }
         "doxygen" => {
             let output = o.output.as_deref().ok_or("doxygen needs --output")?;

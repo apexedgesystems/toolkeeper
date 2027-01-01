@@ -12,7 +12,7 @@ use crate::manifest::Tool;
 const COMMANDS: [(&str, &str); 3] = [
     (
         "upx",
-        "upx --input <file> [--output <file>] [--allow-unpacked] [-- <args>]",
+        "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
     ),
     (
         "doxygen",
@@ -174,11 +174,13 @@ mod tests {
             }
         }
         assert_eq!(none, NO_COMMAND);
+        // A bar inside a cell of the table is written with a backslash.
+        let cells = readme.replace("\\|", "|");
         for (tool, command) in COMMANDS {
             assert!(listing.contains(&format!("{tool}\ttoolkeeper {command}\n")));
             assert!(crate::COMMANDS.contains(&command.split(' ').next().unwrap()));
             assert!(
-                readme.contains(&format!("| `toolkeeper {command}`")),
+                cells.contains(&format!("| `toolkeeper {command}`")),
                 "{command}"
             );
         }

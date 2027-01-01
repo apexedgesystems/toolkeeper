@@ -137,7 +137,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `cmake`         | `toolkeeper cmake [--prefix <text>]`                                                                       | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and where each [build tool](#build-tools) is. |
 | `cmake`         | `toolkeeper cmake --package <dir>`                                                                         | Writes the package `find_package(Toolkeeper)` reads into `<dir>`. It reads no manifest and takes no other option.    |
 | `make`          | `toolkeeper make [--prefix <text>]`                                                                        | Prints a [make](#make) fragment with a target per tool and per tier.                                                 |
-| `upx`           | `toolkeeper upx --input <file> [--output <file>] [--allow-unpacked] [-- <args>]`                           | Packs a linked file with the manifest's UPX.                                                                         |
+| `upx`           | `toolkeeper upx --input <file> [--output <file>] [--unpack \| --test \| --allow-unpacked] [-- <args>]`     | Packs a linked file with the manifest's UPX, or unpacks or tests a packed one.                                       |
 | `doxygen`       | `toolkeeper doxygen --output <dir> [--config <file>] [--input <path>]... [-- <KEY=value>...]`              | Generates documentation with the manifest's Doxygen.                                                                 |
 | `coverage`      | `toolkeeper coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] -- <object>...` | Writes a coverage report with the manifest's llvm-cov.                                                               |
 
@@ -163,8 +163,10 @@ The options of `run` alone are in its table.
 | `--image`           | `install-hooks`                     | The hooks run their tier in the tools image (optional).                                                                                                                                                                                     |
 | `--catalogue`       | `list`                              | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not; given alone.                                                                                                                          |
 | `--package <dir>`   | `cmake`                             | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                    |
-| `--input <path>`    | `upx`, `doxygen`                    | `upx`: the file to pack. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                                    |
-| `--output <path>`   | `upx`, `doxygen`, `coverage`        | `upx`: the packed file, in place of packing the input where it is (optional). `doxygen`, `coverage`: the directory written into.                                                                                                            |
+| `--input <path>`    | `upx`, `doxygen`                    | `upx`: the one file it takes. `doxygen`: a file or directory it reads; repeatable (optional).                                                                                                                                               |
+| `--output <path>`   | `upx`, `doxygen`, `coverage`        | `upx`: the file written, in place of the input being changed where it is (optional). `doxygen`, `coverage`: the directory written into.                                                                                                     |
+| `--unpack`          | `upx`                               | Write the file as it was before it was packed (optional).                                                                                                                                                                                   |
+| `--test`            | `upx`                               | Check that the file is packed and unpacks whole, and write nothing (optional).                                                                                                                                                              |
 | `--allow-unpacked`  | `upx`                               | A file UPX does not pack is no error (optional).                                                                                                                                                                                            |
 | `--config <file>`   | `doxygen`                           | The Doxyfile (default: the manifest's `config`).                                                                                                                                                                                            |
 | `--profiles <dir>`  | `coverage`                          | The directory searched for `.profraw` files.                                                                                                                                                                                                |
@@ -888,6 +890,8 @@ build without CMake runs the same commands:
 
 ```bash
 toolkeeper upx --input build/app --output dist/app -- --best
+toolkeeper upx --test --input dist/app
+toolkeeper upx --unpack --input dist/app --output build/app.unpacked
 toolkeeper doxygen --output build/docs --input include --input src -- GENERATE_LATEX=NO
 toolkeeper coverage --profiles build --output build/coverage --mcdc -- build/app_test
 ```
@@ -898,6 +902,18 @@ its function is described as doing above. It exits 0 when the work is
 done, 1 when the tool ran and failed, and 2 when it could not be run: the
 manifest does not name it, it is not installed or is at another version,
 or the command line is wrong.
+
+`toolkeeper upx` takes one file a call, so a directory of them is the
+shell's to walk. xargs goes on past a file that fails, and then exits with
+a status that is not 0:
+
+```bash
+find dist -type f -print0 | xargs -0 -n 1 -P 8 toolkeeper upx --test --input
+```
+
+`--unpack` and `--test` are given the manifest's `args` as packing is, so
+one that keeps UPX quiet does there too. A file that is not packed fails
+both, as one that is damaged does.
 
 ### Make
 

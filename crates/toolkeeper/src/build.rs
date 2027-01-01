@@ -1,8 +1,8 @@
-//! What a build calls beside compiling: packing a linked file with UPX,
-//! generating documentation with Doxygen, and writing a coverage report with
-//! LLVM's tools. Each runs the tool the manifest names, at the version it
-//! names, with the manifest's `args` ahead of the call's own. The tool's
-//! output is the build's.
+//! What a build calls beside compiling: packing a linked file with UPX, or
+//! unpacking or testing a packed one, generating documentation with Doxygen,
+//! and writing a coverage report with LLVM's tools. Each runs the tool the
+//! manifest names, at the version it names, with the manifest's `args` ahead
+//! of the call's own. The tool's output is the build's.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -13,6 +13,18 @@ use crate::manifest::{Project, Tool};
 use crate::run::installed;
 
 /* ----------------------------- Types ----------------------------- */
+
+/// What `upx` does with its file.
+pub enum Upx {
+    /// Pack it. With `allow` a file UPX does not pack is no error: it stays
+    /// as it was, and the output becomes a copy of it, so what a later step
+    /// collects is there either way.
+    Pack { allow: bool },
+    /// Write the file as it was before it was packed.
+    Unpack,
+    /// Check that it is a packed file that unpacks whole, and write nothing.
+    Test,
+}
 
 /// How a coverage report is written.
 pub struct Cover<'a> {
@@ -95,17 +107,15 @@ fn profiles(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /* ----------------------------- API ----------------------------- */
 
-/// Pack `input` with UPX: in place, or into `output`. UPX writes into a
-/// directory that exists and not over a file, so the directory of `output`
-/// is made and an earlier `output` removed first. With `allow` a file UPX
-/// does not pack is no error: it stays as it was, and `output` becomes a
-/// copy of it, so what a later step collects is there either way.
+/// Do `what` with `input`, by UPX: in place, or into `output`. UPX writes
+/// into a directory that exists and not over a file, so the directory of
+/// `output` is made and an earlier `output` removed first.
 pub fn upx(
     project: &Project,
     root: &Path,
     input: &Path,
     output: Option<&Path>,
-    allow: bool,
+    what: &Upx,
     args: &[String],
 ) -> Result<u8, String> {
     let (tool, bin) = tool(project, "upx", root)?;
@@ -116,11 +126,18 @@ pub fn upx(
     let output = output.map(absolute).transpose()?;
     let mut command = Command::new(bin);
     command.args(tool.build_args(root)).args(args);
+    // UPX packs unless it is told otherwise. It takes the arguments for
+    // packing, which the manifest's are, beside either of the other two.
+    command.args(match what {
+        Upx::Pack { .. } => None,
+        Upx::Unpack => Some("-d"),
+        Upx::Test => Some("-t"),
+    });
     if let Some(output) = &output {
         // The earlier output is removed below, so one that is the input by
         // another path, or by a link, would take the input with it.
         if matches!((output.canonicalize(), input.canonicalize()), (Ok(o), Ok(i)) if o == i) {
-            return Err("--output names the input; leave it out to pack in place".to_owned());
+            return Err("--output names the input; leave it out to write in place".to_owned());
         }
         if let Some(dir) = output.parent() {
             std::fs::create_dir_all(dir).map_err(at(dir))?;
@@ -135,8 +152,14 @@ pub fn upx(
         return Ok(0);
     }
     let input = input.display();
-    if !allow {
-        crate::complain(&format!("UPX did not pack {input}"));
+    let failure = match what {
+        Upx::Pack { allow: true } => None,
+        Upx::Pack { allow: false } => Some(format!("UPX did not pack {input}")),
+        Upx::Unpack => Some(format!("UPX did not unpack {input}")),
+        Upx::Test => Some(format!("{input} does not pass UPX's test of a packed file")),
+    };
+    if let Some(failure) = failure {
+        crate::complain(&failure);
         return Ok(1);
     }
     match &output {

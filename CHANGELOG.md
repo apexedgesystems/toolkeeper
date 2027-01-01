@@ -21,6 +21,9 @@ entry that begins with **Breaking:**.
   through the manifest's ccache and run its clang-tidy beside each compile
   and on a target's CUDA sources.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper upx --unpack` and `--test`, which unpack a packed file and
+  check that one unpacks whole.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_coverage()` and `toolkeeper_coverage_report()`, CMake
   functions that build with Clang's coverage instrumentation and define a
   target that writes the report; `llvm-cov` is in the catalogue.
