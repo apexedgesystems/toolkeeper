@@ -60,6 +60,8 @@ impl Cmd {
 struct ManifestFile {
     /// Tier name to a one-line description. A tool may only name these.
     tiers: BTreeMap<String, String>,
+    /// The tiers of each tool that is run and names none itself.
+    default_tiers: Vec<String>,
     /// Globs of the files tools may be given. Empty: every project file.
     include: Vec<String>,
     /// Globs no tool is given, on top of what git already ignores.
@@ -118,7 +120,8 @@ struct Toolchain {
 #[serde(default, deny_unknown_fields)]
 struct ToolEntry {
     version: Option<String>,
-    tiers: Vec<String>,
+    /// None: the manifest's `default_tiers`. An empty list is no tier.
+    tiers: Option<Vec<String>>,
     on_finding: OnFinding,
     config: Option<String>,
     args: Vec<String>,
@@ -144,6 +147,7 @@ struct ToolDef {
     version_args: Option<Vec<String>>,
     version_bin: Option<String>,
     files: Vec<String>,
+    shebang: Vec<String>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
     config_args: Vec<String>,
@@ -270,6 +274,10 @@ pub struct Tool {
     /// without `{files}`, when a file matches.
     pub files: GlobSet,
     pub exclude: GlobSet,
+    /// The interpreters of the scripts the tool is given beside its `files`:
+    /// a script is an executable file whose first line names the program
+    /// that runs it, which its name need not show.
+    pub shebang: Vec<String>,
     /// Arguments after the binary, with `{...}` placeholders unexpanded.
     /// `None` for a provided tool: the build calls it, and no run does.
     pub check: Option<Vec<String>>,
@@ -302,13 +310,20 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// Whether the tool is given its files, in batches, when it checks or,
-    /// with `fix`, when it fixes: it has `files`, and that command holds
-    /// `{files}`. Any other command runs once, for the whole project;
-    /// `files` then say which files make it run.
+    /// The arguments a run starts the tool with: its check, or in a run that
+    /// fixes its fix mode, where it has one. None for a provided tool.
+    pub fn command(&self, fix: bool) -> Option<&Vec<String>> {
+        let check = self.check.as_ref()?;
+        Some(self.fix.as_ref().filter(|_| fix).unwrap_or(check))
+    }
+
+    /// Whether the tool is given its files, in batches, by the command a
+    /// run starts, one that fixes when `fix`: it has `files`, and that
+    /// command holds `{files}`. Any other command runs once, for the whole
+    /// project; `files` then say which files make it run.
     pub fn batched(&self, fix: bool) -> bool {
-        let command = if fix { &self.fix } else { &self.check };
-        !self.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
+        let command = self.command(fix).into_iter().flatten();
+        !self.files.is_empty() && command.into_iter().any(|a| a == "{files}")
     }
 
     /// Whether the image's share installs the tool, and not the tools
@@ -489,6 +504,7 @@ fn resolve(
     let own_run = entry.run.is_some();
     if own_run {
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
+        def.shebang.clear();
         def.env.clear();
         def.declares = None;
     }
@@ -520,12 +536,11 @@ fn resolve(
     };
     let mut fix = entry.fix.map(Cmd::into_args).or(def.fix);
 
-    // A catalogue check that would be given no config is not run as though
-    // it had read one.
+    // A catalogue tool that would be given no config is not run, nor called
+    // by a build, as though it had read one.
     let named = || entry.args.iter().chain(fix.iter().flatten());
     if entry.config.is_some()
         && !own_run
-        && check.is_some()
         && def.config_args.is_empty()
         && !named().any(|a| a.contains("{config}"))
     {
@@ -539,6 +554,11 @@ fn resolve(
     } else {
         Vec::new()
     };
+    // The manifest's `files` are all the tool is given: the scripts the
+    // catalogue adds go with the catalogue's own.
+    if entry.files.is_some() {
+        def.shebang.clear();
+    }
     let mut files = entry.files.unwrap_or(def.files);
     if entry.copy && files.is_empty() {
         files = vec!["*".to_owned()];
@@ -567,10 +587,11 @@ fn resolve(
             .version_args
             .unwrap_or_else(|| vec!["--version".to_owned()]),
         version_bin: def.version_bin,
-        tiers: entry.tiers,
+        tiers: entry.tiers.unwrap_or_default(),
         on_finding: entry.on_finding,
         files,
         exclude,
+        shebang: def.shebang,
         check,
         fix,
         config: entry.config,
@@ -679,15 +700,28 @@ impl Project {
             return Err(format!("`{name}` is both a tool and a tier: rename one"));
         }
 
+        if let Some(tier) = file
+            .default_tiers
+            .iter()
+            .find(|t| !file.tiers.contains_key(*t))
+        {
+            return Err(format!("default_tiers names tier `{tier}`, not in [tiers]"));
+        }
         let mut tools = Vec::with_capacity(file.tools.len());
         for (name, entry) in file.tools {
-            for tier in &entry.tiers {
+            for tier in entry.tiers.iter().flatten() {
                 if !file.tiers.contains_key(tier) {
                     return Err(format!("tool `{name}` names tier `{tier}`, not in [tiers]"));
                 }
             }
             validate(&name, &entry)?;
-            tools.push(resolve(name, entry, &mut catalogue)?);
+            // A provided tool is in no tier: no run calls it.
+            let named = entry.tiers.is_some();
+            let mut tool = resolve(name, entry, &mut catalogue)?;
+            if !named && tool.check.is_some() {
+                tool.tiers.clone_from(&file.default_tiers);
+            }
+            tools.push(tool);
         }
         // A name that would change nothing is refused: one not in the
         // manifest, or of a tool no stage for the checks installs.

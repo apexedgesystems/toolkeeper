@@ -20,8 +20,12 @@
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list. So is a command without
 #               `{files}`, when a file matches.
+# shebang       interpreters: the tool is also given each executable file
+#               whose first line names one of them, as `#!/bin/sh` or
+#               `#!/usr/bin/env bash` does. A manifest that gives `files`
+#               gives all of them, and the tool takes no script beside.
 # config_args   placed first when the manifest sets `config`, which is refused
-#               for a check that has none and names no `{config}` in `args`.
+#               for a tool that has none and names no `{config}` in `args`.
 # env           variables the check is started with.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
@@ -117,6 +121,7 @@ pip   = "cmakelang[YAML]=={version}"
 
 [shfmt]
 files = ["*.sh", "*.bash"]
+shebang = ["sh", "bash", "dash", "ksh"]
 check = ["-d", "{files}"]
 fix   = ["-w", "{files}"]
 image = "mvdan/shfmt:v{version}"
@@ -124,6 +129,7 @@ image_path = "/bin/shfmt"
 
 [shellcheck]
 files = ["*.sh", "*.bash"]
+shebang = ["sh", "bash", "dash", "ksh"]
 check = ["{files}"]
 image = "koalaman/shellcheck:v{version}"
 image_path = "/bin/shellcheck"
@@ -429,6 +435,7 @@ archive_path = "upx-{version}-{arch}_linux/upx"
 # graphviz holds dot, which Doxygen draws its graphs with and takes to be
 # there unless told otherwise.
 [doxygen]
+config_args = ["{config}"]
 apt   = "graphviz doxygen={given}*"
 
 [ccache]

@@ -73,11 +73,14 @@ Options:
                       compile database
   --tier <name>       run, list, files, doctor: select the tools in one tier
   --tool <name>       run, list, files, doctor: select one tool; repeatable
-  --fix               run: apply each tool's fix mode instead of checking
+  --fix               run: apply the fix mode of each tool that has one, then
+                      check with the others
   --on-finding <policy>
                       run, clang-tidy: fail or report, for every tool of this
                       run, in place of the manifest's on_finding
   --staged            run, files: give tools only the files staged for commit
+  --path <path>       run, files: give tools only the files under this
+                      directory of the project, or this file; repeatable
   --hook <name>       run: the tier [hooks] gives this git hook, so not with --tier;
                       pre-commit implies --staged
   --jobs <n>          run: tool processes at once, version queries included;
@@ -168,7 +171,7 @@ const COMMANDS: [&str; 18] = [
 ];
 
 /// The options that may be given more than once.
-const REPEATED: [&str; 5] = ["--tool", "--input", "--per", "--floor", "--group"];
+const REPEATED: [&str; 6] = ["--tool", "--path", "--input", "--per", "--floor", "--group"];
 
 /* ----------------------------- Types ----------------------------- */
 
@@ -180,6 +183,8 @@ struct Opts {
     build_dir: Option<PathBuf>,
     tier: Option<String>,
     tools: Vec<String>,
+    /// What `--path` names; once the root is known, as paths from it.
+    paths: Vec<PathBuf>,
     /// The options given that take no value, as written.
     switches: Vec<String>,
     hook: Option<String>,
@@ -225,7 +230,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--summary" => &["run", "coverage"],
         "--jobs" => &["run", "doxygen"],
         "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
-        "--staged" => &["run", "files"],
+        "--staged" | "--path" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
         "--package" => &["cmake"],
         "--catalogue" => &["list"],
@@ -314,6 +319,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--build-dir" => o.build_dir = Some(value()?.into()),
             "--tier" => o.tier = Some(value()?),
             "--tool" => o.tools.push(value()?),
+            "--path" => o.paths.push(value()?.into()),
             "--prefix" => o.prefix = value()?,
             "--package" => o.package = Some(value()?.into()),
             "--jobs" => {
@@ -598,6 +604,26 @@ fn destination(path: &Path) -> Option<PathBuf> {
     Some(real)
 }
 
+/// What `--path` named, as paths from `root`: the root itself is the empty
+/// one. A path that is not there, or not in the project, is refused: a run
+/// given no file of it would pass.
+fn under(root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    let from_root = |path: &PathBuf| {
+        let real = path
+            .canonicalize()
+            .map_err(|e| format!("--path {}: {e}", path.display()))?;
+        match real.strip_prefix(root).map(Path::to_str) {
+            Ok(Some(inside)) => Ok(inside.to_owned()),
+            _ => Err(format!(
+                "--path {} is not under the project root, {}",
+                path.display(),
+                root.display()
+            )),
+        }
+    };
+    paths.iter().map(from_root).collect()
+}
+
 /// The `run` command: run `tools`, write the report and the summary when
 /// asked, and return the exit code.
 fn run_tools(
@@ -662,6 +688,7 @@ fn run_tools(
     };
     let jobs = jobs(&o);
     let mut ctx = run::Ctx {
+        paths: under(&root, &o.paths)?,
         root,
         on_finding: o.on_finding,
         verbose: o.on("--verbose"),
@@ -943,7 +970,10 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             return write_or_check(&root, emit::image_dir(&project)?, &files, o.on("--check"));
         }
         "list" => (emit::list(&tools), 0),
-        "files" => (run::files(&project, &tools, &root, staged)?, 0),
+        "files" => {
+            let paths = under(&root, &o.paths)?;
+            (run::files(&project, &tools, &root, staged, &paths)?, 0)
+        }
         "doctor" => {
             let (report, healthy) = emit::doctor(&tools, &root, o.build_dir.as_deref());
             (report, if healthy { 0 } else { 2 })

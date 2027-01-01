@@ -156,9 +156,13 @@ impl<'a> Call<'a> {
         shared.extend(named.filter(|p| p.is_file()));
         shared.sort_unstable();
         shared.dedup();
+        // Of a build's words for the tool the first names the Doxyfile,
+        // which the configuration written here includes instead.
+        let mut args = tool.build_args(root);
+        args.drain(..usize::from(tool.config.is_some()));
         Ok(Call {
             bin,
-            args: tool.build_args(root),
+            args,
             root,
             include,
             doxyfile,

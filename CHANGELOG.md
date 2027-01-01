@@ -122,9 +122,24 @@ entry that begins with **Breaking:**.
 - The built-in checks take `--maxkb=<n>`, `--enforce-all`,
   `--assume-in-merge` and `--fix=lf` in `args`, as the hooks they are named
   for do. ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `--path <path>` of `toolkeeper run` and `toolkeeper files`, repeatable,
+  which gives the tools only the files under a directory of the project, or
+  one file.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `default_tiers`, the tiers of every tool that is run and names none
+  itself; `tiers = []` keeps a tool out of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ### Changed
 
+- **Breaking:** `toolkeeper run --fix` checks with each tool that has no
+  fix mode, after the fixers, where it skipped it: one call fixes what can
+  be fixed and exits 1 on what is left.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** shellcheck and shfmt are also given each executable file
+  whose first line names a shell, such as a script without an extension.
+  Give the tool `files` or `exclude` to leave one out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `cppcheck` is given every file in one process, which finds a
   class defined twice whatever `--jobs` is, and reads `*.c` and `*.tpp` files
   too. Set `files` to leave some out.
@@ -144,8 +159,9 @@ entry that begins with **Breaking:**.
   in the project, such as `node_modules/.bin/prettier`. Name the executable
   without a directory to have the image's.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
-- **Breaking:** `config` on a catalogue check that has no config flag, such
-  as `shellcheck`, is refused, where it did nothing. Name the file in `args`.
+- **Breaking:** `config` on a catalogue tool that has no config flag, such
+  as `shellcheck` or `upx`, is refused, where it did nothing. Name the file
+  in `args`.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** A Rust tool's `version` that disagrees with the project's
   `rust-toolchain.toml` is refused. Leave `version` out.

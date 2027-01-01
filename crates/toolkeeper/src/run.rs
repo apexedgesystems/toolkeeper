@@ -1,8 +1,8 @@
 //! Finding the tools, choosing the files and running the checks.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::BufRead as _;
+use std::io::{BufRead as _, Read as _};
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -43,6 +43,9 @@ const NAMED_FILES: usize = 16;
 /// line unless told otherwise, and below every system's limit.
 const BATCH_BYTES: usize = 128 * 1024;
 
+/// The most of a file read for the line that names its interpreter.
+const SHEBANG_BYTES: u64 = 256;
+
 /// The most of a whole-project tool's output kept for the report and the
 /// summary, in bytes. What it prints beyond that still reaches the terminal,
 /// and of each line there the end is kept, a byte, which the summary counts.
@@ -81,6 +84,9 @@ pub struct Ctx {
     pub fix: bool,
     /// The files staged for commit, when tools are given only those.
     pub staged: Option<Vec<String>>,
+    /// The directories and files, as paths from the root, that tools are
+    /// given files under. Empty: the whole project.
+    pub paths: Vec<String>,
     /// Arguments added to the one selected tool, ahead of its file list.
     pub extra: Vec<String>,
     /// Keep what tools without a file list print, for a report. They still
@@ -115,6 +121,15 @@ impl Outcome {
             next
         }
     }
+}
+
+/// The project's files that a run's tools may be given.
+#[derive(Default)]
+struct Scope {
+    /// In path order.
+    files: Vec<String>,
+    /// The interpreter each script among them names on its first line.
+    scripts: HashMap<String, String>,
 }
 
 /// One entry of a compile database, as far as it is read here.
@@ -174,6 +189,21 @@ fn executable(path: &Path) -> bool {
     use rustix::fs::{Access, AtFlags, CWD, accessat};
     path.is_file()
         && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS) != Err(rustix::io::Errno::ACCESS)
+}
+
+/// The program the first line of the file at `path` has run it: `sh` for
+/// `#!/bin/sh`, and for `#!/usr/bin/env -S bash -e` what `env` starts.
+fn interpreter(path: &Path) -> Option<String> {
+    let mut first = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(SHEBANG_BYTES).read_to_end(&mut first).ok()?;
+    let first = String::from_utf8_lossy(first.split(|&b| b == b'\n').next()?);
+    let mut words = first.strip_prefix("#!")?.split_whitespace();
+    let name = |word: &str| word.rsplit('/').next().map(str::to_owned);
+    match name(words.next()?)? {
+        env if env == "env" => name(words.find(|w| !w.starts_with('-') && !w.contains('='))?),
+        program => Some(program),
+    }
 }
 
 /// What the Python program `code` prints when the interpreter the script
@@ -625,7 +655,7 @@ fn run_whole(
 }
 
 /// Run one tool, or say why it was not run.
-fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
+fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Done {
     let start = Instant::now();
     let done = |outcome, files, output| Done {
         outcome,
@@ -633,11 +663,8 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
         secs: start.elapsed().as_secs_f64(),
         output,
     };
-    let template = match (ctx.fix, &tool.check, &tool.fix) {
-        (_, None, _) => return done(Outcome::Skipped("provided, not run"), 0, Vec::new()),
-        (false, Some(check), _) => check,
-        (true, _, Some(fix)) => fix,
-        (true, _, None) => return done(Outcome::Skipped("no fix mode"), 0, Vec::new()),
+    let Some(template) = tool.command(ctx.fix) else {
+        return done(Outcome::Skipped("provided, not run"), 0, Vec::new());
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
@@ -714,15 +741,26 @@ fn start_thread<'scope, T: Send + 'scope>(
     std::thread::Builder::new().spawn_scoped(s, work)
 }
 
-/// The project's files that tools may be given: those under `root`, or only
-/// the `staged` ones, inside the manifest's `include` when it has one, outside
-/// its `exclude`. Paths are relative to `root`, so a manifest below the
-/// repository's top works.
+/// The project's files that `tools` may be given: those under `root`, or only
+/// the `staged` ones, under one of `paths` when there are any, inside the
+/// manifest's `include` when it has one, outside its `exclude`. Paths are
+/// relative to `root`, so a manifest below the repository's top works.
 fn scope(
     project: &Project,
+    tools: &[&Tool],
     root: &Path,
     staged: Option<Vec<String>>,
-) -> Result<Vec<String>, String> {
+    paths: &[String],
+) -> Result<Scope, String> {
+    // A tool without `files` is given none, and a run of such tools alone
+    // asks git nothing.
+    if tools.iter().all(|t| t.files.is_empty()) {
+        return Ok(Scope::default());
+    }
+    let under = |f: &str, dir: &String| {
+        let rest = f.strip_prefix(dir.as_str());
+        dir.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     // A symlink, or a file below one, is not given to a tool: a fixer
     // would write through it, possibly outside the project.
     // `check-symlinks` reads them from the index.
@@ -732,20 +770,41 @@ fn scope(
         None => git::paths(root, ALL)?,
     };
     for f in listed {
-        if (project.include.is_empty() || project.include.is_match(&f))
+        if (paths.is_empty() || paths.iter().any(|dir| under(&f, dir)))
+            && (project.include.is_empty() || project.include.is_match(&f))
             && !project.exclude.is_match(&f)
             && regular(root, &f, &mut real)?
         {
             files.push(f);
         }
     }
-    Ok(files)
+    // A script is known by its first line, which is read of the files that
+    // may be run, and only for a tool that takes scripts.
+    let mut scripts = HashMap::new();
+    if tools.iter().any(|t| !t.shebang.is_empty()) {
+        for f in &files {
+            let path = root.join(f);
+            if let Some(program) = Some(&path)
+                .filter(|p| executable(p))
+                .and_then(|p| interpreter(p))
+            {
+                scripts.insert(f.clone(), program);
+            }
+        }
+    }
+    Ok(Scope { files, scripts })
 }
 
 /// The files of `scope` that `tool` is given, in path order.
-fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
-    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
-    scope.iter().filter(given).cloned().collect()
+fn files_for(scope: &Scope, tool: &Tool) -> Vec<String> {
+    let script = |f: &String| {
+        scope
+            .scripts
+            .get(f)
+            .is_some_and(|s| tool.shebang.contains(s))
+    };
+    let given = |f: &&String| (tool.files.is_match(f) || script(f)) && !tool.exclude.is_match(f);
+    scope.files.iter().filter(given).cloned().collect()
 }
 
 /// Of `files`, those the compile database in `build_dir` holds. For any
@@ -1034,45 +1093,46 @@ pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, Stri
 /// code: 0 clean, 1 a failing tool had findings, 2 a tool could not be run
 /// or output could not be delivered.
 ///
-/// The tools that read files run at the same time when checking, sharing
-/// `ctx.jobs` processes, and one at a time when fixing, since two fixers may
-/// write the same file. Their output is shown in the order of their names.
-/// The tools without a file list then run one at a time with the terminal
-/// attached.
+/// The tools that read files run at the same time, sharing `ctx.jobs`
+/// processes, and their output is shown in the order of their names. The
+/// tools without a file list then run one at a time with the terminal
+/// attached. A run that fixes starts with the tools that have a fix mode,
+/// one at a time, since two may write the same file; the others then check
+/// what those left.
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
-    let (reading, whole): (Vec<usize>, Vec<usize>) =
-        (0..tools.len()).partition(|&i| tools[i].batched(ctx.fix));
-    let scope = if tools.iter().all(|t| t.files.is_empty()) {
-        Vec::new()
-    } else {
-        scope(project, &ctx.root, ctx.staged.clone())?
-    };
+    let scope = scope(project, tools, &ctx.root, ctx.staged.clone(), &ctx.paths)?;
     let slots = Slots::new(ctx.jobs);
 
     let mut done: Vec<Option<Done>> = tools.iter().map(|_| None).collect();
-    std::thread::scope(|s| {
-        let (scope, slots) = (&*scope, &slots);
-        // Fixing, a tool starts when the one before has ended. Waiting for
-        // the tools in their order shows their output in that order.
-        for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
-            let workers: Vec<_> = group
-                .iter()
-                .map(|&i| start_thread(s, move || run_tool(tools[i], ctx, scope, slots)))
-                .collect();
-            for (&i, worker) in group.iter().zip(workers) {
-                // A tool the system grants no thread runs on this one.
-                let result = match worker {
-                    Ok(worker) => worker.join().expect("no tool's thread panics"),
-                    Err(_) => run_tool(tools[i], ctx, scope, slots),
-                };
-                deliver("standard output", std::io::stdout(), &result.output);
-                done[i] = Some(result);
+    let (fixing, checking): (Vec<usize>, Vec<usize>) =
+        (0..tools.len()).partition(|&i| ctx.fix && tools[i].fix.is_some());
+    for (group, at_once) in [(fixing, 1), (checking, usize::MAX)] {
+        let (reading, whole): (Vec<usize>, Vec<usize>) =
+            group.into_iter().partition(|&i| tools[i].batched(ctx.fix));
+        std::thread::scope(|s| {
+            let (scope, slots) = (&scope, &slots);
+            // Waiting for the tools in their order shows their output in
+            // that order.
+            for group in reading.chunks(at_once) {
+                let workers: Vec<_> = group
+                    .iter()
+                    .map(|&i| start_thread(s, move || run_tool(tools[i], ctx, scope, slots)))
+                    .collect();
+                for (&i, worker) in group.iter().zip(workers) {
+                    // A tool the system grants no thread runs on this one.
+                    let result = match worker {
+                        Ok(worker) => worker.join().expect("no tool's thread panics"),
+                        Err(_) => run_tool(tools[i], ctx, scope, slots),
+                    };
+                    deliver("standard output", std::io::stdout(), &result.output);
+                    done[i] = Some(result);
+                }
             }
+        });
+        for i in whole {
+            done[i] = Some(run_tool(tools[i], ctx, &scope, &slots));
         }
-    });
-    for i in whole {
-        done[i] = Some(run_tool(tools[i], ctx, &scope, &slots));
     }
 
     let mut code = 0u8;
@@ -1147,9 +1207,10 @@ pub fn files(
     tools: &[&Tool],
     root: &Path,
     staged: bool,
+    paths: &[String],
 ) -> Result<String, String> {
     let staged = staged.then(|| self::staged(root)).transpose()?;
-    let scope = scope(project, root, staged)?;
+    let scope = scope(project, tools, root, staged, paths)?;
     let mut out = String::new();
     for tool in tools.iter().filter(|t| !t.files.is_empty()) {
         for f in files_for(&scope, tool) {
@@ -1165,7 +1226,7 @@ pub fn files(
 mod tests {
     use std::cell::Cell;
 
-    use super::{Ctx, at_once, package_name, run, version_in, version_ok};
+    use super::{Ctx, at_once, interpreter, package_name, run, version_in, version_ok};
     use crate::manifest::Project;
 
     thread_local! {
@@ -1207,6 +1268,7 @@ mod tests {
             build_dir: None,
             fix: false,
             staged: Some(names),
+            paths: Vec::new(),
             extra: Vec::new(),
             capture: false,
             on_finding: None,
@@ -1225,6 +1287,29 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let results = report.entries.iter().map(|e| (e.result, e.files));
         (logged, results.collect())
+    }
+
+    /// @test A script's interpreter is the program its first line starts,
+    /// through `env` or not, and a file without that line has none.
+    #[test]
+    fn a_first_line_names_the_interpreter() {
+        let dir = std::env::temp_dir().join(format!("toolkeeper-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |text: &str| {
+            let path = dir.join("script");
+            std::fs::write(&path, text).unwrap();
+            interpreter(&path)
+        };
+        assert_eq!(named("#!/bin/sh\necho\n").as_deref(), Some("sh"));
+        assert_eq!(named("#! /usr/bin/env bash\n").as_deref(), Some("bash"));
+        assert_eq!(
+            named("#!/usr/bin/env -S A=b python3 -u\n").as_deref(),
+            Some("python3")
+        );
+        assert_eq!(named("#!/usr/bin/env\n"), None);
+        assert_eq!(named("echo\n#!/bin/sh\n"), None);
+        assert_eq!(named(""), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// @test Where the system grants no thread, for a tool or for a batch,

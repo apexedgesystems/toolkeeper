@@ -470,7 +470,7 @@ printf 'bad   \n' >p.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "a staged file whose working copy differs: refused, and named" 2 $? "1 staged file(s) also have unstaged changes.*: p.txt. Stage or stash" "$out"
 out=$("$TK" run --tier commit --staged --fix 2>&1)
-expect "a fixing run of the staged files goes ahead, past the tool with no fix mode" 0 $? "^echo .*skipped: no fix mode" "$out"
+expect "a fixing run of the staged files goes ahead, the tool with no fix mode checking" 0 $? "^echo .* pass$" "$out"
 expect "and leaves exactly the line without its whitespace" 0 "$(code cmp p.txt <(printf 'bad\n'))"
 staged=$(git show :p.txt)
 expect "and what was staged as it was: staging the fix is the caller's" 0 $? '^good$' "$staged"
@@ -1253,7 +1253,7 @@ expect "a word that no option takes is not called one" 2 $? "^toolkeeper: .upx. 
 # A second value would replace the first: of two tiers the failing one would
 # not run, and the passing one would be the whole result.
 out=$("$TK" run --manifest m10.toml --tier full --tier fast 2>&1)
-expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool, --input, --per, --floor, --group may be$" "$out"
+expect "an option given twice is refused" 2 $? "^toolkeeper: --tier is given twice; only --tool, --path, --input, --per, --floor, --group may be$" "$out"
 for o in --manifest --root --build-dir --hook --jobs --report --summary; do
 	out=$("$TK" run "$o" 1 --tool local "$o" 1 2>&1)
 	expect "$o twice is refused, before its value is used" 2 $? "^toolkeeper: $o is given twice" "$out"
@@ -1875,8 +1875,8 @@ ln -s "$(command -v sh)" shbin/sh
 printf '[tool.taplo]\nrun = ["sh", "-c", "echo own $*", "sh"]\nconfig = "c.toml"\n' >own.toml
 out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml 2>&1)
 expect "a catalogue name with its own run takes nothing of how the catalogue runs it" 0 $? '^own$' "$(printf '%s\n' "$out" | grep '^own')"
-out=$("$TK" run --manifest own.toml --fix 2>&1)
-expect "and has no fix mode the manifest does not give" 0 $? '^taplo .*skipped: no fix mode$' "$out"
+out=$(PATH="$PWD/pbin:$PATH" "$TK" run --manifest own.toml --fix 2>&1)
+expect "and has no fix mode the manifest does not give: a fixing run checks with it" 0 $? '^taplo .* pass$' "$out"
 out=$(PATH="$PWD/pbin:$PATH" "$TK" doctor --manifest own.toml 2>&1)
 expect "doctor: its version is the tool's, and its path the tool's, not the shell's" 0 $? "^taplo  *wanted any  *found 0.10.0  *ok  *$PWD/pbin/taplo$" "$out"
 out=$(PATH="$PWD/shbin" "$TK" run --manifest own.toml 2>&1)
@@ -3793,6 +3793,14 @@ expect "command: where the tool is not installed nothing is printed, and the rea
 rm -f app
 out=$(make 2>&1)
 expect "ccache: and the Makefile compiles without it" 0 "$(code ./app)" '^cc -o app app.c$' "$out"
+stand_in doxygen "1.9.8" "true"
+printf 'INPUT = .\n' >Doxyfile
+printf '[tool.doxygen]\nbin = "%s/doxygen"\nconfig = "Doxyfile"\nargs = ["-q"]\n' "$PWD" >d.toml
+out=$("$TK" command doxygen --manifest d.toml 2>&1)
+expect "command: a tool that takes its configuration as a word is given the manifest's config so, ahead of the args" 0 $? \
+	"^$PWD/doxygen;$PWD/Doxyfile;-q$" "$(printf '%s' "$out" | tr '\n' ';')"
+bad_manifest "a config for a build tool that reads none is refused, as for a check" \
+	'tool .upx.: the catalogue knows no option that names its .config.' $'[tool.upx]\nversion = "5.1.0"\nconfig = "upx.conf"'
 out=$("$TK" command sccache 2>&1)
 expect "command: a tool the manifest does not name is refused" 2 $? '^toolkeeper: the manifest has no .tool.sccache.$' "$out"
 out=$("$TK" command 2>&1)
@@ -4339,8 +4347,8 @@ expect "cmake: a tool's target runs it with the build directory" 0 $? "^build=$P
 out=$(cmake --build build --target check-g 2>&1)
 expect "cmake: a tier's target runs the tier" 0 $? '^1 0$' "$(printf '%s\n' "$out" | grep -c '^where .*pass') $(printf '%s\n' "$out" | grep -c '^needy ')"
 printf 'bad   \n' >b.txt
-cmake --build build --target check-fix >/dev/null 2>&1
-expect "cmake: the fix target runs the fix mode" 0 $? '^bad$' "$(cat b.txt)"
+out=$(cmake --build build --target check-fix 2>&1)
+expect "cmake: the fix target runs the fix mode, and the check of a tool that has none" 0 0 '^bad;1$' "$(cat b.txt);$(printf '%s\n' "$out" | grep -c '^where .*pass')"
 printf '[tool.later]\nrun = "true"\n' >>toolkeeper.toml
 cmake --build build --target check-where >/dev/null 2>&1
 out=$(cmake --build build --target check-later 2>&1)
@@ -4763,6 +4771,117 @@ expect "sbom: another Trivy than the manifest's is refused" 2 $? '^toolkeeper: t
 printf '[tool.own]\nrun = "true"\n' >toolkeeper.toml
 out=$("$TK" sbom --output s.json 2>&1)
 expect "sbom: a manifest without trivy is refused" 2 $? '^toolkeeper: the manifest has no \[tool.trivy\]$' "$out"
+
+# --- a directory named to a run, scripts, default tiers, a fixing run that checks ---
+# --path keeps the files under a directory or one file; a shell tool is given
+# the scripts a name does not show; default_tiers are the tiers of a tool
+# that names none; --fix checks with the tools that cannot fix.
+names() { cut -f 2 | tr '\n' ' '; }
+fresh
+mkdir -p src/deep srcx tools
+printf 'x \n' >src/deep/s.txt
+printf 'x\n' >srcx/n.txt
+printf 'x \n' >tools/t.txt
+printf 'x \n' >top.txt
+out=$("$TK" files --tool trailing-whitespace --path src 2>&1)
+expect "--path: a tool is given the files under the directory, and none of one whose name begins the same" 0 $? '^src/deep/s.txt $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" files --tool trailing-whitespace --path src --path tools/t.txt 2>&1)
+expect "--path: given twice, a directory and a file" 0 $? '^src/deep/s.txt tools/t.txt $' "$(printf '%s\n' "$out" | names)"
+out=$(cd src && "$TK" files --manifest ../toolkeeper.toml --tool trailing-whitespace --path deep/ 2>&1)
+expect "--path: it is taken from the current directory" 0 $? '^src/deep/s.txt $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" files --tool trailing-whitespace --path . 2>&1)
+expect "--path: the root is the whole project" 0 $? '^a.txt src/deep/s.txt srcx/n.txt toolkeeper.toml tools/t.txt top.txt $' "$(printf '%s\n' "$out" | names)"
+git add top.txt src
+out=$("$TK" files --tool trailing-whitespace --staged --path src --path tools 2>&1)
+expect "--path: with --staged, the staged files under it" 0 $? '^src/deep/s.txt $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" run --tool trailing-whitespace --path tools 2>&1)
+expect "--path: a run reads those files" 1 $? '^trailing-whitespace  *1 files .*FINDINGS$' "$out"
+printf 'clean\n' >tools/t.txt
+out=$("$TK" run --tool trailing-whitespace --path tools 2>&1)
+expect "--path: and no other, whatever the rest of the project holds" 0 $? '^trailing-whitespace  *1 files .* pass$' "$out"
+out=$("$TK" run --tool echo --path tools 2>&1)
+expect "--path: a tool that reads no files runs as in any run" 0 $? '^echo .* pass$' "$out"
+out=$("$TK" run --path sr 2>&1)
+expect "--path: one that is not there is refused" 2 $? '^toolkeeper: --path sr: No such file or directory' "$out"
+out=$("$TK" run --path .. 2>&1)
+expect "--path: one outside the project is refused" 2 $? '^toolkeeper: --path \.\. is not under the project root, ' "$out"
+out=$("$TK" list --path src 2>&1)
+expect "--path: it belongs to run and files" 2 $? '^toolkeeper: --path does not apply to .list., but to .run., .files.$' "$out"
+
+fresh
+mkdir tools
+printf '[tool.shellcheck]\n[tool.shfmt]\n[tool.black]\n' >s.toml
+printf '#!/bin/sh\n' >named.sh
+printf '#!/bin/sh\n' >run-me
+printf '#! /usr/bin/env -S bash -e\n' >tools/env-bash
+printf '#!/usr/bin/env python3\n' >py-script
+printf '#!/bin/sh\n' >not-executable
+printf 'echo\n#!/bin/sh\n' >second-line
+chmod +x run-me tools/env-bash py-script second-line
+out=$("$TK" files --manifest s.toml --tool shellcheck 2>&1)
+expect "scripts: a shell tool is given each executable file whose first line names a shell, beside the files of its globs" 0 $? \
+	'^named.sh run-me tools/env-bash $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" files --manifest s.toml --tool shfmt 2>&1)
+expect "scripts: the formatter the same" 0 $? '^named.sh run-me tools/env-bash $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" files --manifest s.toml --tool black 2>&1)
+expect "scripts: a tool the catalogue gives no interpreters takes files by name alone" 0 $? '^ $' "$(printf '%s\n' "$out" | names)"
+out=$("$TK" files --manifest s.toml --tool shellcheck --path tools 2>&1)
+expect "scripts: under --path, those under it" 0 $? '^tools/env-bash $' "$(printf '%s\n' "$out" | names)"
+printf '[tool.shellcheck]\nexclude = ["tools/**"]\n' >s.toml
+out=$("$TK" files --manifest s.toml 2>&1)
+expect "scripts: the tool's exclude leaves a script out as any file" 0 $? '^named.sh run-me $' "$(printf '%s\n' "$out" | names)"
+printf '[tool.shellcheck]\nfiles = ["*.sh"]\n' >s.toml
+out=$("$TK" files --manifest s.toml 2>&1)
+expect "scripts: a manifest that gives the tool files gives all of them" 0 $? '^named.sh $' "$(printf '%s\n' "$out" | names)"
+# The stand-in is a shell script too, so it is kept where git ignores it.
+printf 'stand/\n' >.gitignore
+mkdir stand
+stand_in stand/shellcheck "version: 0.11.0" 'printf "%s\n" "$@" >seen'
+printf '[tool.shellcheck]\nbin = "%s/stand/shellcheck"\n' "$PWD" >s.toml
+out=$("$TK" run --manifest s.toml 2>&1)
+expect "scripts: a run hands them to the tool" 0 $? '^named.sh run-me tools/env-bash $' "$(sort seen | tr '\n' ' ')"
+
+fresh
+printf 'default_tiers = ["commit"]\n[tiers]\ncommit = "c"\nother = "o"\n[tool.trailing-whitespace]\n[tool.end-of-file-fixer]\ntiers = ["other"]\n[tool.check-json]\ntiers = []\n[tool.upx]\nversion = "5.1.0"\n' >d.toml
+out=$("$TK" list --manifest d.toml --tier commit 2>&1)
+expect "default_tiers: a tool that names no tier is in them, and no other" 0 $? '^trailing-whitespace $' "$(printf '%s\n' "$out" | cut -d ' ' -f 1 | tr '\n' ' ')"
+out=$("$TK" list --manifest d.toml 2>&1)
+expect "default_tiers: a tool keeps the tiers it names, an empty list is no tier, and a provided tool is in none" 0 $? \
+	'^check-json any fail catalogue;end-of-file-fixer any fail catalogue other;trailing-whitespace any fail catalogue commit;upx 5.1.0 - provided;$' \
+	"$(printf '%s\n' "$out" | tr -s ' ' | sed 's/ $//' | tr '\n' ';')"
+bad_manifest "default_tiers: a tier not in [tiers] is refused" 'default_tiers names tier .nightly., not in \[tiers\]' \
+	$'default_tiers = ["nightly"]\n[tiers]\ncommit = "c"'
+
+fresh
+# `first` sorts ahead of the fixer and fails on what the fixer removes.
+cat >f.toml <<'T'
+[tool.first]
+run   = ["sh", "-c", "! grep -q ' $' \"$@\"", "sh", "{files}"]
+files = ["*.txt"]
+
+[tool.lint]
+run   = ["sh", "-c", "! grep -q '^{$' \"$@\"", "sh", "{files}"]
+files = ["*.json"]
+
+[tool.trailing-whitespace]
+
+[tool.whole]
+run = ["sh", "-c", "! grep -q ' $' w.txt"]
+T
+printf 'x \n' >w.txt
+printf '{\n' >bad.json
+out=$("$TK" run --manifest f.toml --fix 2>&1)
+expect "--fix: a tool without a fix mode checks, and its findings fail the run" 1 $? '^lint  *1 files .*FINDINGS$' "$out"
+expect "--fix: the fixers ran all the same" 0 "$(code cmp w.txt <(printf 'x\n'))"
+printf 'x \n' >w.txt
+printf '{}\n' >bad.json
+out=$("$TK" run --manifest f.toml --fix 2>&1)
+expect "--fix: the tools that check read what the fixers left, whatever the order of their names" 0 $? \
+	'^first  *[0-9]* files .* pass;whole .* pass;$' "$(printf '%s\n' "$out" | grep -E '^(first|whole) ' | tr '\n' ';')"
+printf 'x \n' >w.txt
+out=$("$TK" run --manifest f.toml 2>&1)
+expect "--fix: without it the same tools fail on the same file" 1 $? '^first .*FINDINGS;trailing-whitespace .*FINDINGS;whole .*FINDINGS;$' \
+	"$(printf '%s\n' "$out" | grep -E '^(first|whole|trailing-whitespace) ' | tr '\n' ';')"
 
 # --- the action's step ------------------------------------------------------------
 # The action's one step, as its file gives it and under the shell options a
