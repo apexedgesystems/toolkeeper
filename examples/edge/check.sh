@@ -3078,9 +3078,22 @@ out=$(beside_build)
 expect "clang-tidy: LANGUAGES names the languages it checks" 0 $? '^ccache=0 own=0 clang-tidy=0$' "$out"
 # The CUDA sources of a target. The toolkit is where the project's CUDA
 # language found it, which the cases say themselves: no CUDA compiler is
-# needed to read what clang-tidy is given.
+# needed to read what clang-tidy is given. The stand-in also records what
+# the directories searched last hold while it runs; those toolkeeper makes
+# are in a temporary directory of the case's own.
+cat >>clang-tidy <<'S'
+rc=$?
+for word; do
+	[ "$last" = -idirafter ] && ls "$word" >>"$0.last" 2>/dev/null
+	last=$word
+done
+exit $rc
+S
+mkdir tmp
+export TMPDIR="$P/tmp"
 toolkit="set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT \"$P/cuda\")
-set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES \"$P/cuda/include\")"
+set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES \"$P/cuda/include\" \"$P/cuda/more\")"
+after="-idirafter $P/cuda/include/cccl -idirafter $P/tmp/toolkeeper-[0-9]*-0"
 rm -rf build
 beside_project "$toolkit" 'target_include_directories(app PRIVATE inc)
 target_compile_definitions(app PRIVATE ONE=1 TWO)
@@ -3088,19 +3101,18 @@ set_target_properties(app PROPERTIES CUDA_STANDARD 17 CXX_STANDARD 20 CUDA_ARCHI
 toolkeeper_clang_tidy_cuda(app FILES k.cu ARGS --header-filter=.*)'
 out=$(beside_build)
 expect "clang-tidy: a CUDA source is checked when its target is linked, with Clang's own command for it, written from the target and the toolkit" 0 $? \
-	"^--config-file=$P/tidy.yaml --quiet --header-filter=.\* $P/k.cu -- -x cuda -Wno-unknown-cuda-version -std=c++17 --cuda-path=$P/cuda --cuda-gpu-arch=sm_89 -isystem $P/build/toolkeeper/cuda -isystem $P/cuda/include -I$P/inc -DONE=1 -DTWO$" \
+	"^--config-file=$P/tidy.yaml --quiet --quiet --header-filter=.\* $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda --cuda-gpu-arch=sm_89 $after -std=c++17 -isystem $P/cuda/include -isystem $P/cuda/more -I$P/inc -DONE=1 -DTWO$" \
 	"$(cat clang-tidy.calls)"
-expect "clang-tidy: a header Clang's CUDA headers include and the toolkit lacks is there, empty of code" 0 "$(code test -f build/toolkeeper/cuda/texture_fetch_functions.h)" \
-	'^0$' "$(grep -c -v '^//' build/toolkeeper/cuda/texture_fetch_functions.h)"
+expect "clang-tidy: a header Clang's CUDA headers include and newer toolkits lack is there, searched last, and gone afterwards" 0 0 \
+	'^texture_fetch_functions.h 0$' "$(cat clang-tidy.last) $(find tmp -mindepth 1 | wc -l)"
 out=$(beside_build)
 expect "clang-tidy: a build with nothing to link does not check it again" 0 $? '^ccache=0 own=0 clang-tidy=1$' "$out"
-: >cuda/include/texture_fetch_functions.h
 rm -rf build clang-tidy.calls
 beside_project "$toolkit" 'set_target_properties(app PROPERTIES CXX_STANDARD 20)
 toolkeeper_clang_tidy_cuda(app FILES k.cu)'
 out=$(beside_build)
-expect "clang-tidy: a toolkit that holds the header is given no stand-in; the C++ standard serves where no CUDA one is set; a target without include directories, definitions or architectures adds none" 0 $? \
-	"^--config-file=$P/tidy.yaml --quiet $P/k.cu -- -x cuda -Wno-unknown-cuda-version -std=c++20 --cuda-path=$P/cuda -isystem $P/cuda/include 1$" "$(cat clang-tidy.calls) $(code test -e build/toolkeeper)"
+expect "clang-tidy: the C++ standard serves where no CUDA one is set; a target without include directories, definitions or architectures adds none" 0 $? \
+	"^--config-file=$P/tidy.yaml --quiet --quiet $P/k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda $after -std=c++20 -isystem $P/cuda/include -isystem $P/cuda/more$" "$(cat clang-tidy.calls)"
 touch clang-tidy.refuse
 printf 'int main(void) { return 1; }\n' >app.c
 out=$(beside_build)
@@ -3120,8 +3132,51 @@ printf 'set(CMAKE_SYSROOT /)\n' >cross.cmake
 rm -rf build clang-tidy.calls
 beside_project "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
 out=$(beside_build -DCMAKE_TOOLCHAIN_FILE="$P/cross.cmake")
-expect "clang-tidy: under a toolchain file that names a sysroot, Clang is given it" 0 $? " --cuda-path=$P/cuda --sysroot=/ -isystem $P/cuda/include\$" "$(cat clang-tidy.calls)"
+expect "clang-tidy: under a toolchain file that names a sysroot, Clang is given it" 0 $? " --cuda-path=$P/cuda $after --sysroot=/ -isystem $P/cuda/include -isystem $P/cuda/more\$" "$(cat clang-tidy.calls)"
 rm cross.cmake
+# The command the function runs, as a build without CMake calls it: its
+# exit code, then what clang-tidy was given.
+tidied() { # <toolkeeper argument>...
+	local rc
+	rm -f clang-tidy.calls
+	"$TK" clang-tidy "$@" >out 2>&1
+	rc=$?
+	printf '%s %s' "$rc" "$(cat clang-tidy.calls 2>/dev/null)"
+}
+lead="--config-file=$P/tidy.yaml --quiet --quiet"
+expect "clang-tidy: the command gives it the manifest's config and args, then the sources and the compiler's arguments as written" 0 0 \
+	"^0 $lead --fix app.c k.cu -- -std=c11 -DNAME=a b\$" "$(tidied -- --fix app.c k.cu -- -std=c11 "-DNAME=a b")"
+expect "clang-tidy: with --cuda the compiler's arguments follow those that make Clang read CUDA; the toolkit is taken from where toolkeeper was started, the architecture by either name" 0 0 \
+	"^0 $lead k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda --cuda-gpu-arch=sm_75 $after -Iinc\$" "$(tidied --cuda cuda --cuda-arch sm_75 -- k.cu -- -Iinc)"
+expect "clang-tidy: and they are there where the call has none of its own" 0 0 \
+	"^0 $lead k.cu -- -x cuda -Wno-unknown-cuda-version --cuda-path=$P/cuda $after\$" "$(tidied --cuda cuda -- k.cu)"
+touch clang-tidy.refuse
+expect "clang-tidy: the command exits 1 on a failure, and has shown it" 0 0 '^1 .* a finding of clang-tidy$' "$(tidied -- app.c --) $(cat out)"
+expect "clang-tidy: with --allow-findings it is shown and is no error" 0 0 '^0 .* a finding of clang-tidy$' "$(tidied --allow-findings -- app.c --) $(cat out)"
+cp toolkeeper.toml kept.toml
+printf 'on_finding = "report"\n' >>toolkeeper.toml
+expect "clang-tidy: nor is it where the manifest has findings reported" 0 0 '^0 .* a finding of clang-tidy$' "$(tidied -- app.c --) $(cat out)"
+mv kept.toml toolkeeper.toml
+rm clang-tidy.refuse
+expect "clang-tidy: the command without a source is refused" 0 0 '^2  toolkeeper: clang-tidy takes its sources after .--.: none is given$' "$(tidied) $(cat out)"
+expect "clang-tidy: so is a GPU architecture without a toolkit" 0 0 '^2  toolkeeper: --cuda-arch needs --cuda$' "$(tidied --cuda-arch 89 -- k.cu) $(cat out)"
+expect "clang-tidy: and a toolkit that is not there" 0 0 "^2  toolkeeper: --cuda $P/nosuch: not a directory\$" "$(tidied --cuda nosuch -- k.cu) $(cat out)"
+# A project built inside another has its sources checked by its own build.
+mkdir inner
+printf 'int inner(void) { return 0; }\n' >inner/inner.c
+cat >inner/CMakeLists.txt <<'T'
+project(inner C)
+toolkeeper_clang_tidy(REQUIRED)
+add_library(inner STATIC inner.c)
+toolkeeper_clang_tidy_cuda(inner FILES k.cu)
+T
+rm -rf build clang-tidy.calls
+beside_project "$toolkit"'
+add_subdirectory(inner)'
+out=$(beside_build)
+expect "clang-tidy: in a project built inside another neither function checks a source, and the configure step says so once" 0 $? '^1 ccache=0 own=0 clang-tidy=0$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: clang-tidy checks no source of inner, which is not the top-level project$') $(printf '%s\n' "$out" | tail -n 1)"
+unset TMPDIR
 # An argument of the manifest's is one element of the command CMake holds
 # as a list, which is divided at each semicolon that as many [ as ] stand
 # ahead of and no backslash stands before.
@@ -3959,7 +4014,7 @@ fresh
 mkdir bin build sub "$W/elsewhere"
 stand_in bin/clang-tidy "" "echo \"\$*\" >>\"$PWD/calls\"; echo advice"
 printf '[tool.clang-tidy]\n' >toolkeeper.toml
-touch a.cpp b.cpp sub/c.cpp "$W/elsewhere/b.cpp"
+touch a.cpp b.cpp d.c e.c sub/c.cpp "$W/elsewhere/b.cpp"
 ln -s "$PWD" "$W/linked"
 database() { # <entry>...: the build directory's database, holding these
 	local IFS=,
@@ -3974,14 +4029,14 @@ given() { # <toolkeeper argument>...: the exit code, then what the stand-in was 
 	echo "$? $(tr '\n' ';' 2>/dev/null <calls)"
 }
 database "$(entry "$PWD/build" "$PWD/a.cpp")" "$(entry "$W/linked/sub" c.cpp)" \
-	"$(entry "$PWD/build" "$PWD/gone.cpp")" "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")"
-expect "compile database: the tool is given the files the database holds, one named from its entry's directory and through a link too, and no other that matches" 0 0 \
-	"^0 -p $PWD/build --quiet a.cpp sub/c.cpp;\$" "$(given)"
+	"$(entry "$PWD/build" "$PWD/gone.cpp")" "$(entry "$W/elsewhere" "$W/elsewhere/b.cpp")" "$(entry "$PWD" d.c)"
+expect "compile database: the tool is given the files the database holds, C sources too, one named from its entry's directory and through a link too, and no other that matches" 0 0 \
+	"^0 -p $PWD/build --quiet a.cpp d.c sub/c.cpp;\$" "$(given)"
 expect "compile database: the files it was given are the ones counted, and what it printed as it passed is not shown" 0 0 \
-	'^clang-tidy  *2 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
+	'^clang-tidy  *3 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
 given --verbose >/dev/null
 expect "compile database: with --verbose it is" 0 0 \
-	'^advice;clang-tidy  *2 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
+	'^advice;clang-tidy  *3 files .* pass;$' "$(grep -e '^clang-tidy ' -e advice out | tr '\n' ';')"
 database "$(entry "$PWD" "$PWD/sub/c.cpp")"
 printf 'files = ["*.cpp"]\nexclude = ["sub/**"]\n' >>toolkeeper.toml
 expect "compile database: a tool none of whose files the database holds is skipped, and not started" 0 0 \

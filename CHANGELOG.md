@@ -26,6 +26,9 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper ccache` and `toolkeeper sccache`, which print or zero the
   cache's statistics, and for ccache empty it; `sccache` is in the catalogue.
+- `toolkeeper clang-tidy`, which runs the manifest's clang-tidy on named
+  sources with the compiler's arguments of the call, CUDA sources among
+  them, for a build without a compile database.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
   `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
@@ -103,6 +106,8 @@ entry that begins with **Breaking:**.
   `config` path for clang-tidy, ccache, doxygen, llvm-cov or upx would not
   each stay one word of a CMake list: a semicolon or line break, more of
   one square bracket than of the other, or a backslash at the end.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The clang-tidy check reads C sources, `*.c`, as well.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one

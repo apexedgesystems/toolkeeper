@@ -60,7 +60,7 @@ apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
 
 [clang-tidy]
-files = ["*.cc", "*.cpp", "*.cxx"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx"]
 check = ["-p", "{build_dir}", "--quiet", "{files}"]
 config_args = ["--config-file={config}"]
 needs = "compile-db"

@@ -53,6 +53,8 @@ Commands:
   ccache         act on the cache of the manifest's ccache: --stats, --zero or
                  --clear; exit 1 when ccache fails
   sccache        the same for sccache, which has no --clear
+  clang-tidy     run the manifest's clang-tidy on the sources named, without
+                 a compile database; exit 1 when it fails
 
 Options:
   --help, -h          print this text, with a command or without one
@@ -106,14 +108,20 @@ Options:
   --stats             ccache, sccache: print the cache's statistics
   --zero              ccache, sccache: set the statistics to zero
   --clear             ccache: empty the cache
+  --cuda <dir>        clang-tidy: the sources are CUDA, and <dir> is the toolkit
+  --cuda-arch <n>     clang-tidy: the GPU architecture --cuda compiles for, 89 or
+                      sm_89 (default: Clang's)
+  --allow-findings    clang-tidy: what it reports is printed and is no error
   -- <args>           run: arguments added to the one tool --tool selects;
                       upx: arguments for UPX; doxygen: settings, each KEY=value;
-                      coverage: the instrumented executables and libraries
+                      coverage: the instrumented executables and libraries;
+                      clang-tidy: its own command line, which is options, sources
+                      and after another -- the compiler's arguments
 ";
 
 /// The commands `USAGE` lists. A first word that is none of them is refused
 /// before the manifest is looked for.
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "run",
     "list",
     "files",
@@ -130,6 +138,7 @@ const COMMANDS: [&str; 16] = [
     "command",
     "ccache",
     "sccache",
+    "clang-tidy",
 ];
 
 /* ----------------------------- Types ----------------------------- */
@@ -145,7 +154,7 @@ struct Opts {
     /// The options given that take no value: `--fix`, `--staged`,
     /// `--verbose`, `--check`, `--lock`, `--image`, `--allow-unpacked`,
     /// `--catalogue`, `--unpack`, `--test`, `--mcdc`, `--quiet`, `--link`,
-    /// `--rust`, `--stats`, `--zero`, `--clear`.
+    /// `--rust`, `--stats`, `--zero`, `--clear`, `--allow-findings`.
     switches: Vec<String>,
     hook: Option<String>,
     /// What follows `--`, or the words of `flags`: its subject and names.
@@ -162,6 +171,8 @@ struct Opts {
     config: Option<PathBuf>,
     profiles: Option<PathBuf>,
     ignore: Option<String>,
+    cuda: Option<PathBuf>,
+    cuda_arch: Option<String>,
 }
 
 impl Opts {
@@ -181,7 +192,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--tier" | "--tool" => &["run", "list", "files", "doctor"],
         "--build-dir" => &["run", "doctor"],
         "--fix" | "--hook" | "--jobs" | "--report" | "--summary" | "--verbose" => &["run"],
-        "--" => &["run", "upx", "doxygen", "coverage"],
+        "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy"],
         "--staged" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
         "--package" => &["cmake"],
@@ -196,6 +207,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--link" | "--rust" => &["flags"],
         "--stats" | "--zero" => &["ccache", "sccache"],
         "--clear" => &["ccache"],
+        "--cuda" | "--cuda-arch" | "--allow-findings" => &["clang-tidy"],
         _ => &[],
     }
 }
@@ -267,9 +279,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--config" => o.config = Some(value()?.into()),
             "--profiles" => o.profiles = Some(value()?.into()),
             "--ignore" => o.ignore = Some(value()?),
+            "--cuda" => o.cuda = Some(value()?.into()),
+            "--cuda-arch" => o.cuda_arch = Some(value()?),
             "--fix" | "--staged" | "--verbose" | "--check" | "--lock" | "--image"
             | "--allow-unpacked" | "--catalogue" | "--unpack" | "--test" | "--mcdc" | "--quiet"
-            | "--link" | "--rust" | "--stats" | "--zero" | "--clear" => {
+            | "--link" | "--rust" | "--stats" | "--zero" | "--clear" | "--allow-findings" => {
                 o.switches.push(flag);
             }
             other => return Err(format!("unknown option `{other}`")),
@@ -643,6 +657,8 @@ fn run_tools(
 
 /// One of the commands a build calls, `upx`, `doxygen`, `coverage`, `command`,
 /// `ccache` or `sccache`, with what the command line gave it.
+/// One of the commands a build calls, `upx`, `doxygen`, `coverage` or
+/// `clang-tidy`, with what the command line gave it.
 fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String> {
     match o.command.as_str() {
         "upx" => {
@@ -683,6 +699,15 @@ fn build_command(o: &Opts, project: &Project, root: &Path) -> Result<u8, String>
                 o.command
             )),
         },
+        "clang-tidy" => {
+            let arch = o.cuda_arch.as_deref();
+            let cuda = match (&o.cuda, arch) {
+                (Some(toolkit), arch) => Some((toolkit.as_path(), arch)),
+                (None, Some(_)) => return Err("--cuda-arch needs --cuda".to_owned()),
+                (None, None) => None,
+            };
+            build::clang_tidy(project, root, cuda, o.on("--allow-findings"), &o.extra)
+        }
         _ => {
             let (Some(profiles), Some(output)) = (&o.profiles, &o.output) else {
                 return Err("coverage needs --profiles and --output".to_owned());
@@ -795,7 +820,7 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
             hook::install(&project, &manifest, &root, o.on("--image"))?,
             0,
         ),
-        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" => {
+        "upx" | "doxygen" | "coverage" | "command" | "ccache" | "sccache" | "clang-tidy" => {
             return build_command(&o, &project, &root);
         }
         "remove-hooks" => (hook::remove(&root)?, 0),

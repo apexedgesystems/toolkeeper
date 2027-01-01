@@ -1,16 +1,13 @@
-//! What a build calls beside compiling: packing a linked file with UPX, or
-//! unpacking or testing a packed one, generating documentation with Doxygen,
-//! writing a coverage report with LLVM's tools, and the compiler cache. Each
-//! runs the tool the manifest names, at the version it names, with the
-//! manifest's `args` ahead of the call's own. The tool's output is the
-//! build's.
+//! The commands a build calls beside compiling. Each runs the tool the
+//! manifest names, at the version it names, with the manifest's `args` ahead
+//! of the call's own. The tool's output is the build's.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::manifest::{Project, Tool};
+use crate::manifest::{OnFinding, Project, Tool};
 use crate::run::installed;
 
 /* ----------------------------- Types ----------------------------- */
@@ -104,6 +101,21 @@ fn profiles(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A new directory for the system's temporary files, this process's own.
+fn scratch() -> Result<PathBuf, String> {
+    let (base, pid) = (std::env::temp_dir(), std::process::id());
+    // Another container that shares the directory may hold this number.
+    for n in 0.. {
+        let dir = base.join(format!("toolkeeper-{pid}-{n}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(at(&dir)(e)),
+        }
+    }
+    unreachable!("a free name ends the loop")
 }
 
 /* ----------------------------- API ----------------------------- */
@@ -400,4 +412,63 @@ pub fn coverage(
         ));
     }
     Ok(u8::from(!done))
+}
+
+/// Run clang-tidy with `args`, its own command line: options, sources and,
+/// after a `--`, the compiler's arguments. With `allow`, or where the
+/// manifest has the tool's findings reported, its failure is none here.
+///
+/// With `cuda`, a toolkit's directory and the GPU architecture, the sources
+/// are CUDA ones and the compiler's arguments begin with what makes Clang
+/// read them. Clang looks for the toolkit's headers in its `include` alone,
+/// where nvcc also reads `include/cccl`, which holds Thrust and libcu++ from
+/// 13.0 on. Clang's own CUDA headers include one that toolkits from 12.0 on
+/// no longer hold: an empty one stands in. Both directories are searched
+/// after every other, so a header found elsewhere is the one read. Of a
+/// toolkit newer than it knows Clang warns for every file, which is no
+/// finding in the file: that one warning is switched off.
+pub fn clang_tidy(
+    project: &Project,
+    root: &Path,
+    cuda: Option<(&Path, Option<&str>)>,
+    allow: bool,
+    args: &[String],
+) -> Result<u8, String> {
+    let (tool, bin) = tool(project, "clang-tidy", root)?;
+    if args.is_empty() {
+        return Err("clang-tidy takes its sources after `--`: none is given".to_owned());
+    }
+    let mut command = Command::new(bin);
+    command.args(tool.build_args(root)).arg("--quiet");
+    let passed = match cuda {
+        None => ran(command.args(args), false)?,
+        Some((toolkit, arch)) => {
+            let toolkit = absolute(toolkit)?;
+            if !toolkit.is_dir() {
+                return Err(format!("--cuda {}: not a directory", toolkit.display()));
+            }
+            let own = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            command.args(&args[..own]).args(["--", "-x", "cuda"]);
+            command.arg("-Wno-unknown-cuda-version");
+            command.arg(format!("--cuda-path={}", toolkit.display()));
+            command.args(arch.map(|a| {
+                let number = a.strip_prefix("sm_").unwrap_or(a);
+                format!("--cuda-gpu-arch=sm_{number}")
+            }));
+            let stand_in = scratch()?;
+            command.arg("-idirafter").arg(toolkit.join("include/cccl"));
+            command.arg("-idirafter").arg(&stand_in);
+            command.args(args.iter().skip(own + 1));
+            let header = stand_in.join("texture_fetch_functions.h");
+            let passed = std::fs::write(&header, "")
+                .map_err(at(&header))
+                .and_then(|()| ran(&mut command, false));
+            // What is left behind is an empty file among temporary ones.
+            let _ = std::fs::remove_dir_all(&stand_in);
+            passed?
+        }
+    };
+    Ok(u8::from(
+        !(passed || allow || tool.on_finding == OnFinding::Report),
+    ))
 }

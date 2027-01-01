@@ -9,7 +9,7 @@ use crate::manifest::Tool;
 
 /// The commands beside `run` that call a tool: the tool, and the command
 /// with its options as the README writes them.
-const COMMANDS: [(&str, &str); 5] = [
+const COMMANDS: [(&str, &str); 6] = [
     (
         "upx",
         "upx --input <file> [--output <file>] [--unpack | --test | --allow-unpacked] [-- <args>]",
@@ -22,6 +22,11 @@ const COMMANDS: [(&str, &str); 5] = [
         "llvm-cov",
         "coverage --profiles <dir> --output <dir> [--ignore <regex>] [--mcdc] [--quiet] \
          -- <object>...",
+    ),
+    (
+        "clang-tidy",
+        "clang-tidy [--cuda <dir> [--cuda-arch <n>]] [--allow-findings] -- <source>... \
+         [-- <args>]",
     ),
     ("ccache", "ccache --stats | --zero | --clear"),
     ("sccache", "sccache --stats | --zero"),
@@ -75,16 +80,12 @@ mod tests {
     /// The options of a tool or a compiler that the CMake module writes
     /// itself: known gaps, by file. A word goes when the function takes it
     /// from the executable.
-    const IN_CMAKE: [(&str, &str); 12] = [
-        ("ToolkeeperClangTidy.cmake", "--cuda-gpu-arch"),
-        ("ToolkeeperClangTidy.cmake", "--cuda-path"),
+    const IN_CMAKE: [(&str, &str); 8] = [
         ("ToolkeeperClangTidy.cmake", "--sysroot"),
         ("ToolkeeperClangTidy.cmake", "-D"),
         ("ToolkeeperClangTidy.cmake", "-I"),
-        ("ToolkeeperClangTidy.cmake", "-Wno-unknown-cuda-version"),
         ("ToolkeeperClangTidy.cmake", "-isystem"),
         ("ToolkeeperClangTidy.cmake", "-std"),
-        ("ToolkeeperClangTidy.cmake", "-x"),
         ("ToolkeeperCoverage.cmake", "-fcoverage-mapping"),
         ("ToolkeeperCoverage.cmake", "-fcoverage-mcdc"),
         ("ToolkeeperCoverage.cmake", "-fprofile-instr-generate"),
