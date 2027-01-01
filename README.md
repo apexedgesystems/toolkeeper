@@ -694,8 +694,10 @@ tiers = ["msrv"]
   `run = ["cargo", "nextest", "run", "{packages}"]`.
 - Arguments for the test programs follow a second `--`:
   `toolkeeper run --tool cargo-test -- -- --ignored`.
-- `cargo-doc` sets its flags as cargo's `build.rustdocflags`. The
-  environment variable `RUSTDOCFLAGS`, where it is set, takes their place.
+- `cargo-doc` sets its flags as cargo's `build.rustdocflags`, beside those
+  of the project's `.cargo/config.toml`. Where the environment sets
+  `RUSTDOCFLAGS`, which cargo reads in place of both, the flags are added
+  to it.
 - `cargo-audit` fetches the advisory database at every run. An advisory
   that is a warning, as for a crate without a maintainer, is printed and
   passes; `args = ["--deny", "warnings"]` makes it a finding.

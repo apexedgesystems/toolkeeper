@@ -27,6 +27,8 @@
 # config_args   placed first when the manifest sets `config`, which is refused
 #               for a tool that has none and names no `{config}` in `args`.
 # env           variables the check is started with.
+# env_add       text added to the value of a variable where the run's own
+#               environment sets it.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
 #               a tool versioned with the toolchain it belongs to.
@@ -330,10 +332,13 @@ version_bin = "rustc"
 rustup = "cargo"
 
 # The flags are cargo's own setting and not RUSTDOCFLAGS, which takes the
-# place of any a project's .cargo/config.toml gives.
+# place of any a project's .cargo/config.toml gives. Where the environment
+# sets that variable, or its encoded form, whose separator is the unit
+# separator, cargo reads it and not the setting: the flags are added to it.
 [cargo-doc]
 bin   = "cargo"
 check = ["doc", "{packages}", "--no-deps", "--config", 'build.rustdocflags=["-D", "warnings"]']
+env_add = { RUSTDOCFLAGS = " -D warnings", CARGO_ENCODED_RUSTDOCFLAGS = "\u001f-D\u001fwarnings" }
 version_bin = "rustc"
 rustup = "cargo"
 

@@ -152,6 +152,7 @@ struct ToolDef {
     fix: Option<Vec<String>>,
     config_args: Vec<String>,
     env: BTreeMap<String, String>,
+    env_add: BTreeMap<String, String>,
     needs: Option<Need>,
     serial: bool,
     unread: Option<String>,
@@ -285,6 +286,9 @@ pub struct Tool {
     pub config: Option<String>,
     /// Variables the tool is started with, over the run's own environment.
     pub env: BTreeMap<String, String>,
+    /// Text added to a variable that the run's own environment sets, which
+    /// would otherwise take the place of what the tool's command says.
+    pub env_add: BTreeMap<String, String>,
     pub place: Place,
     /// What a build's call of the tool begins with, placeholders
     /// unexpanded: what the catalogue places first when the manifest sets
@@ -343,6 +347,21 @@ impl Tool {
         use std::path::Component::{CurDir, Normal};
         let mut parts = Path::new(&self.bin).components();
         self.bin.contains('/') && parts.all(|part| matches!(part, CurDir | Normal(_)))
+    }
+
+    /// The variables the tool is started with, over the run's own: `env`,
+    /// and each variable of `env_add` that the run's environment sets, with
+    /// the text added to its value.
+    pub fn environment(&self) -> Vec<(String, String)> {
+        let added = self.env_add.iter().filter_map(|(name, text)| {
+            let set = std::env::var(name).ok()?;
+            Some((name.clone(), set + text))
+        });
+        let own = self
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()));
+        own.chain(added).collect()
     }
 
     /// The directory the tool runs in, and is asked its version in: under
@@ -506,6 +525,7 @@ fn resolve(
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
         def.shebang.clear();
         def.env.clear();
+        def.env_add.clear();
         def.declares = None;
     }
 
@@ -596,6 +616,7 @@ fn resolve(
         fix,
         config: entry.config,
         env: def.env,
+        env_add: def.env_add,
         place,
         build,
         needs_compile_db: entry.needs.or(def.needs).is_some(),

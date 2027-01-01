@@ -2196,7 +2196,7 @@ expect "the image takes clippy with the toolchain, iwyu from the distribution an
 # answers with the version the file `toolchain` there names, as rustup's does.
 fresh
 mkdir -p bin tools/a
-record="echo \"\${PWD##*/}: \${0##*/} \$*\" >>\"$PWD/calls\""
+record="echo \"\${PWD##*/}: \${0##*/} \$*\${RUSTDOCFLAGS:+ [\$RUSTDOCFLAGS]}\" >>\"$PWD/calls\""
 stand_in bin/cargo "" "$record"
 stand_in bin/cargo-audit "cargo-audit 0.23.0" "$record"
 # shellcheck disable=SC2016
@@ -2230,6 +2230,8 @@ expect "cargo: a -p behind that -- is the test programs' and selects no package"
 	'^0 tools: cargo test --workspace --locked -- -p;$' "$(called run --tool cargo-test -- -- -p)"
 expect "cargo: a warning of the documentation is an error" 0 0 \
 	'^0 tools: cargo doc --workspace --no-deps --config build.rustdocflags=\["-D", "warnings"\];$' "$(called run --tool cargo-doc)"
+expect "cargo: where the environment sets RUSTDOCFLAGS, which cargo reads in place of that setting, the flags are added to it" 0 0 \
+	'^0 tools: cargo doc --workspace --no-deps --config build.rustdocflags=\["-D", "warnings"\] \[--cfg docsrs -D warnings\];$' "$(RUSTDOCFLAGS='--cfg docsrs' called run --tool cargo-doc)"
 expect "cargo: the advisories are those of the lock file in its dir" 0 0 \
 	'^0 tools: cargo-audit audit;$' "$(called run --tool cargo-audit)"
 expect "cargo: the version is rust-toolchain.toml's, which the manifest does not repeat" 0 $? \

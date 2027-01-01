@@ -463,7 +463,7 @@ fn run_batches(
                 output(
                     Command::new(bin)
                         .args(expand(template, tool, ctx, &ctx.root, batch))
-                        .envs(&tool.env)
+                        .envs(tool.environment())
                         .current_dir(&ctx.root)
                         .stdin(Stdio::null()),
                 )
@@ -613,7 +613,7 @@ fn run_whole(
     if !ctx.capture {
         let status = Command::new(bin)
             .args(args)
-            .envs(&tool.env)
+            .envs(tool.environment())
             .current_dir(dir)
             .stdin(Stdio::null())
             .status()
@@ -625,7 +625,7 @@ fn run_whole(
     // scope once the child is started, so the pipe ends when the child does.
     let mut child = Command::new(bin)
         .args(args)
-        .envs(&tool.env)
+        .envs(tool.environment())
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(failed)?)
