@@ -1129,6 +1129,9 @@ toolkeeper_coverage_report(coverage OBJECTS mylib_test)
   library hands the instrumentation to what links it, in this build only.
 - The instrumentation is Clang's. With another compiler nothing is
   instrumented and the configure step says so; with `REQUIRED` it stops.
+- The counters are updated atomically (`-fprofile-update=atomic`), so code
+  that runs on several threads is counted exactly. Plain updates lose
+  counts there, and a branch that never ran can then show as covered.
 - A program built so writes its profile when it ends into `PROFILES`, the
   directory `profiles` of the build unless named, whatever directory it
   runs in: one `.profraw` file for each program, which its runs add to,

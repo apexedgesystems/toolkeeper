@@ -184,9 +184,8 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** With `OUTPUT`, `toolkeeper_upx()` packs a copy the build
   keeps up to date, by the target `<target>-upx` of `all`, where the copy
-  was written at each link: it is packed again when it is missing or the
-  arguments for UPX change, and the target is not linked for it. A build
-  of the one target `<target>` names `<target>-upx` for the copy.
+  was written at each link. Write `OUTPUT` as a path, with `$<CONFIG>` and
+  no other generator expression, and build `<target>-upx` for the copy.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** `toolkeeper_upx()` packs with the manifest's UPX and no
   other, in every build: the `TOOLKEEPER_UPX` option and the

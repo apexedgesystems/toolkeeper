@@ -77,7 +77,7 @@ function(toolkeeper_upx _target)
   # What UPX is called with, in a file that is written when it changes: the
   # pack is made again then, and when UPX itself is another file.
   get_property(_upx GLOBAL PROPERTY TOOLKEEPER_UPX_COMMAND)
-  set(_recipe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${_target}.upx")
+  set(_recipe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${_target}-upx.recipe")
   set(_words "${_upx};${_arg_ARGS};${_arg_ALLOW_UNPACKED}")
   set(_last "")
   if(EXISTS "${_recipe}")

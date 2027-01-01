@@ -2685,6 +2685,7 @@ upx_copy() { # build, then say whether it linked, UPX's calls and the copy's mar
 		"$(grep -a -c '^packed$' build/packed/app.upx 2>/dev/null)"
 }
 expect "upx: a build with nothing new neither links nor packs the copy again" 0 0 "^linked=0 calls= packed=0 copy=1$" "$(upx_copy)"
+expect "upx: the copy is the one file of the build directory that is named as UPX's" 0 0 '^build/packed/app.upx$' "$(find build -name '*.upx' | tr '\n' ' ' | sed 's/ $//')"
 rm build/packed/app.upx
 expect "upx: the copy alone removed is packed again" 0 0 "^linked=0 calls=-q -o $P/build/packed/app.upx $P/build/app  packed=0 copy=1$" "$(upx_copy)"
 sed -i 's/^args = .*/args = ["-q", "-1"]/' toolkeeper.toml
