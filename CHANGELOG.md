@@ -89,6 +89,11 @@ entry that begins with **Breaking:**.
 - `toolkeeper image --lock` records the SHA-256 of each release archive the
   Dockerfile names, and the image build holds the archive to it.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `eslint`, `tsc`, `actionlint` and the built-in `end-of-file-fixer` in the
+  catalogue. ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The built-in checks take `--maxkb=<n>`, `--enforce-all`,
+  `--assume-in-merge` and `--fix=lf` in `args`, as the hooks they are named
+  for do. ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ### Changed
 
@@ -106,6 +111,10 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** The black check reads `*.pyi` files as well. Give
   `files = ["*.py"]` to leave them out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The image installs nothing for a tool whose `bin` is a path
+  in the project, such as `node_modules/.bin/prettier`. Name the executable
+  without a directory to have the image's.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - **Breaking:** The clang-tidy check no longer passes
   `--warnings-as-errors=*`: it fails on what the project's configuration
@@ -143,6 +152,9 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `[tool.semgrep]` takes `--metrics` in its `args`, which
   `config = "auto"` needs; the usage reports stay off without it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cmake-format` lays out a call of the CMake module's functions by its
+  keywords: run `--fix` once where a project declared none of them.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one

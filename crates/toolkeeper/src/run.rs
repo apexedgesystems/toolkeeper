@@ -1,9 +1,9 @@
 //! Finding the tools, choosing the files and running the checks.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::BufRead as _;
-use std::os::fd::{AsFd as _, BorrowedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,6 +56,18 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// How long output is still read after its tool has ended, while another
 /// process holds the pipe open.
 const GRACE: Duration = Duration::from_millis(500);
+
+/// The names of a cmake-format configuration file, in the order that tool
+/// looks for them in a directory.
+const CMAKE_FORMAT: [&str; 7] = [
+    ".cmake-format",
+    ".cmake-format.py",
+    ".cmake-format.json",
+    ".cmake-format.yaml",
+    "cmake-format.py",
+    "cmake-format.json",
+    "cmake-format.yaml",
+];
 
 /// The first failure to write output that is toolkeeper's own to deliver.
 static LOST: OnceLock<String> = OnceLock::new();
@@ -433,6 +445,64 @@ fn run_batches(
     Ok((worst, shown))
 }
 
+/// Run `bin` over `files` as [`run_batches`] does, with the functions of the
+/// CMake module declared to it in a configuration file of their own.
+///
+/// A tool given a configuration file looks for no other, so the one it would
+/// have found for a file, the nearest at or above the file's directory, is
+/// named after it: what both say is then the project's. Files with different
+/// ones are different calls. A command that names a file already is given
+/// the declarations and that one.
+///
+/// The declarations are in memory, under a name that only this process and
+/// those it starts can open, so a run leaves no file behind.
+fn run_declared(
+    bin: &Path,
+    (declares, template): (&str, &[String]),
+    tool: &Tool,
+    ctx: &Ctx,
+    slots: &Slots,
+    files: &[String],
+) -> Result<(Outcome, Vec<u8>), String> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::io::Write as _;
+    let failed = |e: std::io::Error| format!("the declarations for cmake-format: {e}");
+    let memory = memfd_create("toolkeeper", MemfdFlags::empty()).map_err(|e| failed(e.into()))?;
+    let mut memory = std::fs::File::from(memory);
+    memory
+        .write_all(crate::emit::declarations().as_bytes())
+        .map_err(failed)?;
+    let option = |path: &str| format!("{declares}{path}");
+    let module = option(&format!("/proc/self/fd/{}", memory.as_raw_fd()));
+
+    let chosen = |arg: &String| arg.starts_with("-c") || arg.starts_with("--config");
+    let chosen = template.iter().chain(&ctx.extra).any(chosen);
+    let nearest = |file: &String| {
+        let path = ctx.root.join(file);
+        let mut dirs = path.ancestors().skip(1).filter(|_| !chosen);
+        dirs.find_map(|dir| {
+            let mut paths = CMAKE_FORMAT.iter().map(|name| dir.join(name));
+            paths.find(|path| path.exists())
+        })
+    };
+    let mut groups: BTreeMap<Option<PathBuf>, Vec<String>> = BTreeMap::new();
+    for file in files {
+        groups.entry(nearest(file)).or_default().push(file.clone());
+    }
+    let (mut worst, mut shown) = (Outcome::Pass, Vec::new());
+    for (config, files) in groups {
+        let mut command = vec![module.clone()];
+        command.extend(config.map(|path| option(&path.to_string_lossy())));
+        command.extend_from_slice(template);
+        let (outcome, mut said) = run_batches(bin, &command, tool, ctx, slots, &files)?;
+        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
+            worst = outcome;
+        }
+        shown.append(&mut said);
+    }
+    Ok((worst, shown))
+}
+
 /// Run a tool that takes no file list, once, in the project root. Its output
 /// goes to the terminal as it is produced. With `ctx.capture` it is also
 /// kept: both streams go into one pipe, so their order is the tool's.
@@ -545,7 +615,10 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     // ran to its end can have findings: one that could not be started, one a
     // signal ended, or a built-in check that did not complete, is unusable.
     let ran = if batched(tool, ctx.fix) {
-        run_batches(&bin, template, tool, ctx, slots, &matched)
+        match &tool.declares {
+            Some(option) => run_declared(&bin, (option, template), tool, ctx, slots, &matched),
+            None => run_batches(&bin, template, tool, ctx, slots, &matched),
+        }
     } else {
         run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
     };

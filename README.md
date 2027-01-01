@@ -271,20 +271,20 @@ args    = ["--best"]
 
 The keys of a `[tool.<name>]` table:
 
-| Key          | Meaning                                                                                             | Default                                                                |
-| ------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                   | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
-| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.                        | Any version.                                                           |
-| `on_finding` | `fail` or `report`.                                                                                 | `fail`                                                                 |
-| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`. | None.                                                                  |
-| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                        | None.                                                                  |
-| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                            | The catalogue's; none for a project tool.                              |
-| `exclude`    | Globs of files this tool is not given.                                                              | None.                                                                  |
-| `run`        | The command, executable first: a list, or one string split on whitespace.                           | The catalogue's; required for any other name.                          |
-| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                           | The catalogue's; else the tool has no fix mode.                        |
-| `bin`        | The executable, in place of the catalogue's or of `run`'s first word.                               | The catalogue's, or `run`'s first word.                                |
-| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                       | The catalogue's.                                                       |
-| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                         | None.                                                                  |
+| Key          | Meaning                                                                                                                    | Default                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                          | No tiers: a plain `run` includes the tool, a named tier leaves it out. |
+| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`.                                               | Any version.                                                           |
+| `on_finding` | `fail` or `report`.                                                                                                        | `fail`                                                                 |
+| `config`     | A config file, passed with the tool's config flag where the catalogue gives one, and as `{config}`.                        | None.                                                                  |
+| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                               | None.                                                                  |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                   | The catalogue's; none for a project tool.                              |
+| `exclude`    | Globs of files this tool is not given.                                                                                     | None.                                                                  |
+| `run`        | The command, executable first: a list, or one string split on whitespace.                                                  | The catalogue's; required for any other name.                          |
+| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                  | The catalogue's; else the tool has no fix mode.                        |
+| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root. | The catalogue's, or `run`'s first word.                                |
+| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                              | The catalogue's.                                                       |
+| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                | None.                                                                  |
 
 - A string `run` gets no shell quoting: give a list for an argument that
   holds a space, and `["sh", "-c", "..."]` for shell syntax.
@@ -344,8 +344,11 @@ and what the image installs.
 | `ruff-format`             | check, fix                                                                                                                 | `*.py` `*.pyi`                                                                   | pip `ruff=={version}`                                                                                                                                              |
 | `prettier`                | check, fix                                                                                                                 | `*`                                                                              | npm `prettier@{version}`                                                                                                                                           |
 | `markdownlint`            | check, fix                                                                                                                 | `*.md`                                                                           | npm `markdownlint-cli@{version}`                                                                                                                                   |
+| `eslint`                  | check, fix                                                                                                                 | `*.js` `*.cjs` `*.mjs` `*.jsx` `*.ts` `*.cts` `*.mts` `*.tsx`, in one invocation | npm `eslint@{version}`                                                                                                                                             |
+| `tsc`                     | check                                                                                                                      | the project, in one run                                                          | npm `typescript@{version}`                                                                                                                                         |
 | `taplo`                   | check, fix                                                                                                                 | `*.toml`                                                                         | the executable `/taplo` of the image `tamasfe/taplo:{version}`                                                                                                     |
 | `hadolint`                | check                                                                                                                      | `**/Dockerfile` `**/Dockerfile.*` `*.Dockerfile` `*.dockerfile`                  | the executable `/bin/hadolint` of the image `hadolint/hadolint:v{version}`                                                                                         |
+| `actionlint`              | check                                                                                                                      | `.github/workflows/*.yml` `.github/workflows/*.yaml`                             | the executable `/usr/local/bin/actionlint` of the image `rhysd/actionlint:{version}`                                                                               |
 | `gitleaks`                | check                                                                                                                      | the project, in one run                                                          | the executable `/usr/bin/gitleaks` of the image `ghcr.io/gitleaks/gitleaks:v{version}`                                                                             |
 | `trivy`                   | check, `toolkeeper sbom`                                                                                                   | the project, in one run                                                          | the executable `/usr/local/bin/trivy` of the image `ghcr.io/aquasecurity/trivy:{version}`                                                                          |
 | `osv-scanner`             | check                                                                                                                      | the project, in one run                                                          | the executable `/osv-scanner` of the image `ghcr.io/google/osv-scanner:v{version}`                                                                                 |
@@ -360,6 +363,7 @@ and what the image installs.
 | `check-docstring-first`   | check                                                                                                                      | `*.py`                                                                           | pip `pre-commit-hooks=={version}`                                                                                                                                  |
 | `trailing-whitespace`     | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                           |
 | `mixed-line-ending`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                           |
+| `end-of-file-fixer`       | check, fix                                                                                                                 | `*`                                                                              | built in                                                                                                                                                           |
 | `check-added-large-files` | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                           |
 | `check-merge-conflict`    | check                                                                                                                      | `*`                                                                              | built in                                                                                                                                                           |
 | `check-symlinks`          | check                                                                                                                      | the project, in one run                                                          | built in                                                                                                                                                           |
@@ -391,13 +395,31 @@ and what the image installs.
   other one package; the Rust tools' version is the toolchain's.
   llvm-cov's package brings llvm-profdata.
 
+- `cmake-format` is told what the functions of the [CMake](#cmake) module
+  take, so a call of one is laid out by its keywords with nothing written
+  in the project's configuration. It is given two configuration files: the
+  module's declarations, and after them the one the manifest's `config`
+  names, or else the nearest cmake-format finds at or above each file. What
+  the project's says of a function stands. A cmake-format started without
+  toolkeeper, by an editor, does not have the declarations.
+- `eslint` and `tsc` read the project's packages: its configuration imports
+  plugins and its sources import types. A project runs its own copies, as
+  [A project's own packages](#a-projects-own-packages) says. `eslint` is
+  given every file in one run, so `--max-warnings` in its `args` counts
+  over all of them, and passes over the files the project's configuration
+  ignores. `tsc` runs `tsc --noEmit`, and `args = ["-p", "<dir>"]` names
+  the directory of the `tsconfig.json`.
+- `actionlint` checks the shell steps of a workflow with shellcheck where
+  one is on the path, as it is in an image whose manifest names
+  `shellcheck` too.
 - `clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`.
   Its `args`, and the arguments after `--` on the command line, are cargo's
   and go ahead of that `--`: `args = ["--locked"]`. It has no fix mode.
 - `taplo` is the formatter, `taplo format`. A file it cannot parse is a
   finding; a key given twice is not, and is `check-toml`'s. It reads a
   `.taplo.toml` in the project root by itself; another file is named with
-  `args = ["--config", "<file>"]`.
+  `args = ["--config", "<file>"]`. Its defaults take the spaces that
+  align values away and break an array longer than the line.
 - `gitleaks` scans the project root as `.`, so a finding names its file
   from the root and an allowlist path in its config is written the same
   way: `^config\.toml$`. It reads every file there, those git ignores
@@ -451,7 +473,7 @@ and what the image installs.
   `-MJ`, or a generator given that directory as its output.
 
 The built-in checks are named as the pre-commit-hooks they match. The first
-two read text files, leaving alone a file with a NUL in its first 8,000
+three read text files, leaving alone a file with a NUL in its first 8,000
 bytes; `check-merge-conflict` reads the working files while git is stopped
 at a conflict; the others look at what git records.
 
@@ -459,11 +481,25 @@ at a conflict; the others look at what git records.
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
 | `trailing-whitespace`     | Spaces, tabs, vertical tabs, form feeds or stray carriage returns at the end of a line.                                                  | Removes them.                     |
 | `mixed-line-ending`       | A file with both `\n` and `\r\n` endings.                                                                                                | The more frequent; `\n` on a tie. |
+| `end-of-file-fixer`       | A file that does not end with one line ending, unless it is empty.                                                                       | Leaves one.                       |
 | `check-added-large-files` | A file the index adds that is over 500 KB in the working tree and as git stores it.                                                      | None.                             |
 | `check-merge-conflict`    | A conflict marker at the start of a line, while a merge, a squashed merge, a rebase, a cherry-pick or a revert is stopped at a conflict. | None.                             |
 | `check-symlinks`          | An indexed link that leads nowhere.                                                                                                      | None.                             |
 | `forbid-submodules`       | A submodule in the index.                                                                                                                | None.                             |
 | `forbid-new-submodules`   | A submodule the index adds.                                                                                                              | None.                             |
+
+Three take options of those hooks in the manifest's `args`. A check is
+unusable with any other.
+
+| Check                     | Option              | Result                                                           |
+| ------------------------- | ------------------- | ---------------------------------------------------------------- |
+| `check-added-large-files` | `--maxkb=<n>`       | The limit, in place of 500 KB.                                   |
+| `check-added-large-files` | `--enforce-all`     | Each file the index holds is judged, not only those it adds.     |
+| `check-merge-conflict`    | `--assume-in-merge` | The files are read whether or not git is stopped at a conflict.  |
+| `mixed-line-ending`       | `--fix=lf`          | The one ending is `\n`: a file with any `\r\n` is a finding too. |
+
+Without `--enforce-all` or `--assume-in-merge` these two check a commit
+and a merge, and pass a clean checkout, such as a CI job's, unread.
 
 `check-symlinks` skips a link the working tree does not hold and passes a
 link the system follows in one lookup. A link whose target is not there, or
@@ -503,6 +539,42 @@ its own output says why.
   them.
 - trivy and semgrep are started with their usage reports and the look for
   a newer version turned off.
+
+### A project's own packages
+
+A project whose package manager installs its tools has their versions in a
+lock file already. Its manifest names each by its path, and gives no
+`version`, which would be a second one to keep:
+
+```toml
+[tool.prettier]
+bin   = "node_modules/.bin/prettier"
+tiers = ["commit", "pr"]
+
+[tool.eslint]
+bin   = "node_modules/.bin/eslint"
+args  = ["--max-warnings=0"]
+tiers = ["pr"]
+
+[tool.tsc]
+bin   = "node_modules/.bin/tsc"
+tiers = ["pr"]
+
+[tool.unit-tests]
+run   = ["npm", "test"]
+tiers = ["pr"]
+```
+
+- The catalogue still gives each its files and its commands, and the calls
+  are those of any tool: `toolkeeper run --tier pr`, or an npm script that
+  holds it.
+- A `bin` that is a path under the project root, without `..`, is a file of
+  the project's own, whatever put it there: `.venv/bin/black` is one too.
+  The [image](#image) installs nothing for such a tool, and `with` is
+  refused beside it. For a node tool the image holds the `node` that
+  `[image] node` names, to run it.
+- toolkeeper does not install the packages. Before the project's own
+  `npm ci` the tools are `unusable`, and the run exits 2.
 
 ### Build tools
 
@@ -1185,7 +1257,8 @@ tiers = ["nightly"]
 project root written without `.` or `..` and reached through no symlink. A
 project commits both and uses them the same way on a workstation and in CI.
 
-- The Dockerfile installs each catalogue tool by its recipe. Python tools
+- The Dockerfile installs each catalogue tool by its recipe, but for one
+  that is a file of the [project's own](#a-projects-own-packages). Python tools
   share one virtual environment, installed ahead of the copied tools so
   that a new version of one of those leaves it in the build cache. Node
   tools are installed in a stage on the official node image, and the final
@@ -1551,8 +1624,7 @@ The [examples](#examples) show a job.
 - A serial tool's files must fit one command line; when they do not, the
   tool is unusable and the system's reason is shown.
 - Files are chosen by name: a script without an extension is not given to
-  the tools for its language. The large-file limit and the batch size are
-  not settings.
+  the tools for its language. The batch size is not a setting.
 - A tool's usage error is counted as findings.
 - No tool has a time limit. A `SIGTERM` sent to toolkeeper ends it and,
   outside the [image](#image)'s service, leaves the tools it started

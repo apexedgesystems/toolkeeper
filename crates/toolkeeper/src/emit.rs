@@ -249,6 +249,7 @@ fn apt_script(project: &Project, share: bool, full: bool) -> Result<String, Stri
         let version = t.version.as_deref();
         match &t.recipe {
             _ if share != t.in_share() || (t.full_only && !full) => {}
+            Recipe::Apt { .. } if t.in_project() => {}
             Recipe::Apt {
                 package: name,
                 repo,
@@ -364,6 +365,9 @@ fn apt_script(project: &Project, share: bool, full: bool) -> Result<String, Stri
 fn one_owner(project: &Project) -> Result<(), String> {
     let mut owners = BTreeMap::from([("toolkeeper", "toolkeeper itself".to_owned())]);
     for t in &project.tools {
+        if t.in_project() {
+            continue;
+        }
         if let Recipe::Copy { bin, .. } | Recipe::Archive { bin, .. } = &t.recipe {
             // The executable's name ends a path under `PREFIX`: a file
             // name, with nothing that leaves that directory or that a
@@ -520,6 +524,30 @@ fn share_stages(project: &Project, base: &str, archives: &Archives) -> Result<St
     ))
 }
 
+/// The stage `name` that holds `packages`, the node packages the image
+/// installs, and the node that runs them: that one alone where each node
+/// tool is the project's own.
+fn node_stage(
+    project: &Project,
+    name: &str,
+    packages: Vec<String>,
+    digest: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    let node = format!("node:{}", project.image.node.as_deref().unwrap_or(NODE));
+    let install = if packages.is_empty() {
+        format!("mkdir -p {PREFIX}/node/bin")
+    } else {
+        let packages = lines(packages);
+        format!("npm install --global --prefix {PREFIX}/node \\\n      {packages}")
+    };
+    Ok(format!(
+        "FROM {} AS {name}\n\
+         RUN {install} \\\n \
+          && cp /usr/local/bin/node {PREFIX}/node/bin/\n",
+        pinned(&node, digest)?
+    ))
+}
+
 /// What installs the checks the tools image holds, or with `full` those
 /// `[image] full_only` adds to it: the stages that node and the Rust
 /// toolchain are taken from, and the lines of the image itself. Tools that
@@ -533,12 +561,21 @@ fn checks(
 ) -> Result<(String, String), String> {
     let (mut pip, mut npm, mut rust, mut toolchain) = (Vec::new(), Vec::new(), Vec::new(), None);
     let (mut stages, mut layers) = (String::new(), String::new());
+    let mut node = false;
     let kind = |t: &Tool| std::mem::discriminant(&t.recipe);
     let tools = || project.tools.iter().filter(|t| full || !t.full_only);
-    let added = |t: &&Tool| !full || tools().any(|o| o.full_only && kind(o) == kind(t));
+    // The full image installs again each kind of tool it adds one of. A
+    // tool of the project's own adds no package, only itself.
+    let adds = |o: &Tool| o.full_only && !o.in_project();
+    let added = |t: &&Tool| {
+        !full || (t.full_only && t.in_project()) || tools().any(|o| adds(o) && kind(o) == kind(t))
+    };
     for t in tools().filter(added) {
         let version = t.version.as_deref();
         match &t.recipe {
+            // The project's own executable is in its tree. Only the node
+            // that runs one of a node package is the image's to hold.
+            recipe if t.in_project() => node |= matches!(recipe, Recipe::Npm(_)),
             Recipe::Copy { image, path, bin } if t.full_only == full => {
                 let from = pinned(&image_ref(image, version), digest)?;
                 let _ = writeln!(layers, "COPY --from={from} {path} {PREFIX}/bin/{bin}");
@@ -548,6 +585,7 @@ fn checks(
                 pip.extend(t.with.iter().cloned());
             }
             Recipe::Npm(name) => {
+                node = true;
                 npm.push(package(name, version));
                 npm.extend(t.with.iter().cloned());
             }
@@ -564,6 +602,12 @@ fn checks(
         }
     }
     let stage = if full { "-full" } else { "" };
+    // Where the full image adds no node package, the node the tools image
+    // holds runs the project's own.
+    let held = |o: &Tool| !o.full_only && matches!(o.recipe, Recipe::Npm(_));
+    if full && npm.is_empty() && project.tools.iter().any(held) {
+        node = false;
+    }
     if !pip.is_empty() {
         // Ahead of the copied tools, so a new version of one of those
         // leaves the Python layer in the build cache.
@@ -575,21 +619,10 @@ fn checks(
         );
         layers.insert_str(0, &install);
     }
-    if !npm.is_empty() {
-        let node = format!("node:{}", project.image.node.as_deref().unwrap_or(NODE));
-        let _ = write!(
-            stages,
-            "FROM {} AS node{stage}\n\
-             RUN npm install --global --prefix {PREFIX}/node \\\n      \
-                   {} \\\n \
-              && cp /usr/local/bin/node {PREFIX}/node/bin/\n",
-            pinned(&node, digest)?,
-            lines(npm)
-        );
-        let _ = writeln!(
-            layers,
-            "COPY --from=node{stage} {PREFIX}/node {PREFIX}/node"
-        );
+    if node {
+        let name = format!("node{stage}");
+        stages.push_str(&node_stage(project, &name, npm, digest)?);
+        let _ = writeln!(layers, "COPY --from={name} {PREFIX}/node {PREFIX}/node");
     }
     if !rust.is_empty() {
         let tag = toolchain.flatten().map(|v| format!("{v}-"));
@@ -653,7 +686,7 @@ fn dockerfile(
 ) -> Result<String, String> {
     one_owner(project)?;
     let mut archives = Archives::default();
-    for t in &project.tools {
+    for t in project.tools.iter().filter(|t| !t.in_project()) {
         if let Recipe::Archive { url, path, bin } = &t.recipe {
             archives.add(t, (url, path, bin), &mut digest)?;
         }
@@ -858,6 +891,51 @@ fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The usage that heads the comment of each public function in `text`, a
+/// file of the CMake module, as the function's name and what is between its
+/// parentheses.
+fn usages(text: &str) -> Vec<(&str, &str)> {
+    let usage = |at: usize| {
+        let (call, _) = text[at..].split_once(')')?;
+        let (name, usage) = call.split_once('(')?;
+        let defined = text.contains(&format!("\nfunction({name}"));
+        defined.then_some((name, usage))
+    };
+    let comments = text.match_indices("\n# toolkeeper_");
+    comments.filter_map(|(at, _)| usage(at + 3)).collect()
+}
+
+/// What cmake-format is told of a function that takes `usage`, in which a
+/// value is `<...>`, `...` after it says there may be several, and every
+/// other word is a keyword.
+fn declaration(usage: &str) -> serde_json::Value {
+    // Every second part is a value's name, and the one after it begins with
+    // what follows the value.
+    let parts: Vec<&str> = usage.split(['<', '>']).collect();
+    let (mut flags, mut keywords) = (Vec::new(), serde_json::Map::new());
+    let (mut first, mut open) = (serde_json::json!(0), None);
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 0 {
+            let words = part.split(|c: char| !(c.is_ascii_uppercase() || c == '_'));
+            for word in words.filter(|w| !w.is_empty()) {
+                // A keyword that another follows takes no value.
+                flags.extend(open.replace(word));
+            }
+            continue;
+        }
+        let several = parts.get(i + 1).is_some_and(|next| next.starts_with("..."));
+        match open.take() {
+            Some(word) => {
+                let count = if several { "+".into() } else { 1.into() };
+                keywords.insert(word.to_owned(), count);
+            }
+            None => first = if several { "*".into() } else { 1.into() },
+        }
+    }
+    flags.extend(open);
+    serde_json::json!({"pargs": first, "flags": flags, "kwargs": keywords})
+}
+
 /* ----------------------------- API ----------------------------- */
 
 /// `text` as one word of a POSIX shell command.
@@ -1020,6 +1098,22 @@ pub fn cmake(
     Ok(out)
 }
 
+/// A configuration file of cmake-format's, as JSON, that declares each
+/// function of the CMake module: how many words come first, which keywords
+/// are flags, and whether another takes one value or several. Without it
+/// cmake-format knows none of a call's keywords, and lays it out one word to
+/// a line. Each declaration is read from the usage the function's comment
+/// gives, so the module says once what a function takes.
+pub fn declarations() -> String {
+    let mut commands = serde_json::Map::new();
+    for (_, text) in MODULE {
+        for (name, usage) in usages(text) {
+            commands.insert(name.to_owned(), declaration(usage));
+        }
+    }
+    serde_json::json!({"parse": {"additional_commands": commands}}).to_string()
+}
+
 /// The files of the CMake package that `find_package(Toolkeeper)` reads, as
 /// name and content: the configuration file that includes the module and
 /// names `exe` as the executable its targets call, the version that
@@ -1172,7 +1266,7 @@ pub fn image(
 
 #[cfg(test)]
 mod tests {
-    use super::{fnv1a, image_ref, package};
+    use super::{MODULE, declarations, fnv1a, image_ref, package};
 
     /// @test A package recipe is filled from the wanted version, or loses
     /// its versioned tail when none is wanted.
@@ -1200,6 +1294,57 @@ mod tests {
             "ghcr.io/gitleaks/gitleaks:v8.30.1"
         );
         assert_eq!(image_ref(recipe, None), "ghcr.io/gitleaks/gitleaks:latest");
+    }
+
+    /// The three lists of the first call of `cmake_parse_arguments` in
+    /// `code`, sorted; empty where there is none.
+    fn parsed(code: &str) -> [Vec<&str>; 3] {
+        let call = code.split_once("cmake_parse_arguments(");
+        let call = call.map_or("", |(_, rest)| rest.split(')').next().unwrap());
+        let list = |i| {
+            let words = call.split('"').nth(i).unwrap_or_default().split(';');
+            let mut words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+            words.sort_unstable();
+            words
+        };
+        [list(1), list(3), list(5)]
+    }
+
+    /// @test Each public function of the CMake module is declared to
+    /// cmake-format, with the keywords its own code parses: the flags, those
+    /// with one value and those with several.
+    #[test]
+    fn cmake_format_is_told_what_each_function_parses() {
+        let told: serde_json::Value = serde_json::from_str(&declarations()).unwrap();
+        let told = told["parse"]["additional_commands"].as_object().unwrap();
+        let module: String = MODULE.iter().map(|(_, text)| *text).collect();
+        let (_, shared) = module
+            .split_once("\nmacro(_toolkeeper_beside_compile ")
+            .unwrap();
+        let mut functions = 0;
+        for part in module.split("\nfunction(toolkeeper_").skip(1) {
+            let body = part.split("\nendfunction()").next().unwrap();
+            let name = body.split([' ', ')']).next().unwrap();
+            let beside = body.contains("\n  _toolkeeper_beside_compile(");
+            let wanted = parsed(if beside { shared } else { body });
+            let entry = &told[&format!("toolkeeper_{name}")];
+            let flags = entry["flags"].as_array().unwrap().iter();
+            let mut flags: Vec<_> = flags.map(|f| f.as_str().unwrap()).collect();
+            flags.sort_unstable();
+            let with = |one: bool| {
+                let all = entry["kwargs"].as_object().unwrap().iter();
+                let some = all.filter(|(_, count)| (**count == 1) == one);
+                let mut some: Vec<_> = some.map(|(word, _)| word.as_str()).collect();
+                some.sort_unstable();
+                some
+            };
+            assert_eq!([flags, with(true), with(false)], wanted, "{name}");
+            functions += 1;
+        }
+        assert_eq!(told.len(), functions);
+        assert_eq!(told["toolkeeper_upx"]["pargs"], 1);
+        assert_eq!(told["toolkeeper_sanitizers"]["pargs"], "*");
+        assert_eq!(told["toolkeeper_init"]["pargs"], 0);
     }
 
     /// @test The hash agrees with the published FNV-1a test vectors.

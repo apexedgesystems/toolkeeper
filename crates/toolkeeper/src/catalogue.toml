@@ -27,6 +27,10 @@
 #               reads them as one program.
 # unread        text an output line begins with where the tool gave up on a
 #               file and exits 0 all the same: the run then has findings.
+# declares      the option that names a configuration file to a tool that
+#               reads cmake-format's, and that may be given twice. Each call
+#               names one more with it, ahead of the project's own, which
+#               declares the functions of the CMake module.
 # builtin       true: the check is part of toolkeeper; nothing is installed.
 # build         true: a build calls the tool as well as a run does, so the
 #               CMake fragment names its path, as it does for a tool
@@ -98,6 +102,7 @@ files = ["**/CMakeLists.txt", "*.cmake"]
 check = ["--check", "{files}"]
 fix   = ["-i", "{files}"]
 config_args = ["-c", "{config}"]
+declares = "--config-files="
 pip   = "cmakelang[YAML]=={version}"
 
 [cmake-lint]
@@ -164,6 +169,32 @@ check = ["format", "--diff", "--quiet", "{files}"]
 fix   = ["format", "--quiet", "{files}"]
 config_args = ["--config", "{config}"]
 pip   = "ruff=={version}"
+
+# The workflows of GitHub Actions. It gives their shell steps to a
+# shellcheck it finds on the path.
+[actionlint]
+files = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+check = ["{files}"]
+config_args = ["-config-file", "{config}"]
+image = "rhysd/actionlint:{version}"
+image_path = "/usr/local/bin/actionlint"
+
+# One invocation: rules that read types load the whole program each time
+# eslint starts, and --max-warnings counts over what one run was given. A
+# file the project's configuration ignores is passed over without a warning.
+[eslint]
+files = ["*.js", "*.cjs", "*.mjs", "*.jsx", "*.ts", "*.cts", "*.mts", "*.tsx"]
+check = ["--no-warn-ignored", "{files}"]
+fix   = ["--no-warn-ignored", "--fix", "{files}"]
+config_args = ["--config", "{config}"]
+serial = true
+npm   = "eslint@{version}"
+
+# The type check of the project a tsconfig.json describes; nothing is
+# written. `args` name the project: ["-p", "<dir>"].
+[tsc]
+check = ["--noEmit"]
+npm   = "typescript@{version}"
 
 # Given every file; it skips the kinds it does not format.
 [prettier]
@@ -311,6 +342,12 @@ builtin = true
 files = ["*"]
 check = ["builtin", "mixed-line-ending", "{files}"]
 fix   = ["builtin", "mixed-line-ending", "--fix", "{files}"]
+
+[end-of-file-fixer]
+builtin = true
+files = ["*"]
+check = ["builtin", "end-of-file-fixer", "{files}"]
+fix   = ["builtin", "end-of-file-fixer", "--fix", "{files}"]
 
 # --- Built in: what git records -------------------------------------------
 # The first two are given files; the others read the index themselves.

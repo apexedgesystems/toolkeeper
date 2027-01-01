@@ -1290,6 +1290,65 @@ git add gone.txt
 rm gone.txt
 out=$("$TK" builtin check-added-large-files gone.txt 2>&1)
 expect "an added file that cannot be sized stops the check" 2 $? "^toolkeeper: gone.txt: No such file" "$out"
+# The options of the pre-commit hooks the checks are named for.
+fresh
+head -c 600000 /dev/zero | tr '\0' 'x' >big.txt
+git add big.txt
+git commit -q -m big
+cp big.txt untracked.txt
+large() { printf '[tool.check-added-large-files]\nargs = [%s]\n' "$1" >large.toml; }
+large '"--enforce-all"'
+out=$("$TK" run --manifest large.toml 2>&1)
+expect "with --enforce-all a large file the index holds is a finding, added or not" 1 $? '^big.txt: 586 KB, over the 500 KB limit for a file$' "$out"
+expect "and one git does not track is not" 0 0 '^0$' "$(printf '%s' "$out" | grep -c untracked.txt)"
+large '"--enforce-all", "--maxkb=600"'
+out=$("$TK" run --manifest large.toml 2>&1)
+expect "with --maxkb the limit is the one given" 0 $? '^check-added-large-files .*pass$' "$out"
+large '"--maxkb=many"'
+out=$("$TK" run --manifest large.toml 2>&1)
+expect "a limit that is no number makes the check unusable" 2 $? 'UNUSABLE: --maxkb takes a number, and not .many.$' "$out"
+large '"--fix=lf"'
+out=$("$TK" run --manifest large.toml 2>&1)
+expect "so does an option the check does not have" 2 $? 'UNUSABLE: .check-added-large-files. has no option .--fix=lf.$' "$out"
+fresh
+printf '[tool.check-merge-conflict]\nargs = ["--assume-in-merge"]\n[tool.mixed-line-ending]\nargs = ["--fix=lf"]\n[tool.end-of-file-fixer]\n' >ends.toml
+printf '<<<<<<< HEAD\n' >left.txt
+printf 'a\r\nb\r\n' >crlf.txt
+printf 'a\n\n\n' >lines.txt
+printf 'a' >none.txt
+: >empty.txt
+git add left.txt
+out=$("$TK" run --manifest ends.toml 2>&1)
+expect "with --assume-in-merge a marker is a finding with no merge under way" 1 $? '^left.txt:1: merge conflict marker$' "$out"
+expect "with --fix=lf a file whose endings are all the other one is a finding" 0 0 '^crlf.txt: a line ending that is not ' "$out"
+expect "a file with no line ending at its end, or several, is a finding, and no other is" 0 0 \
+	'^lines.txt: does not end with one line ending none.txt: does not end with one line ending $' "$(printf '%s\n' "$out" | grep 'does not end' | tr '\n' ' ')"
+"$TK" run --manifest ends.toml --tool mixed-line-ending --tool end-of-file-fixer --fix >/dev/null 2>&1
+expect "and --fix gives each file the endings the checks ask for" 0 $? '^a\\nb\\n|a\\n|a\\n|0$' \
+	"$(for f in crlf.txt lines.txt none.txt; do python3 -c 'import sys; print(ascii(open(sys.argv[1], newline="").read())[1:-1], end="|")' $f; done)$(wc -c <empty.txt)"
+# cmake-format is told what the functions of the CMake module take, ahead of
+# the configuration it would have found itself: the stand-in prints what the
+# files it is given hold, then the files it is to read.
+fresh
+mkdir -p pbin sub/deep other
+# shellcheck disable=SC2016 # the stand-in's own shell expands it
+stand_in pbin/cmake-format 0.6.13 'for a; do case $a in --config-files=*) cat "${a#*=}"; echo ;; -*) echo "option $a" ;; *) echo "file $a" ;; esac; done'
+printf 'root settings' >.cmake-format.yaml
+printf 'sub settings' >sub/.cmake-format.json
+touch CMakeLists.txt other/a.cmake sub/deep/b.cmake
+printf '[tool.cmake-format]\n' >cf.toml
+layout() { PATH="$PWD/pbin:$PATH" "$TK" run --manifest cf.toml --verbose "$@" 2>/dev/null | sed 's/^{.*"toolkeeper_upx":{"flags":\["ALLOW_UNPACKED","REQUIRED"\],"kwargs":{"ARGS":"+","CONFIGURATIONS":"+","OUTPUT":1},"pargs":1}.*}$/DECLARED/' | tr '\n' ' '; }
+out=$(layout)
+expect "cmake-format is given the module's functions, then the project's configuration, then the files" 0 0 \
+	'DECLARED root settings option --check file CMakeLists.txt file other/a.cmake ' "$out"
+expect "a file below another configuration is read with that one" 0 0 'DECLARED sub settings option --check file sub/deep/b.cmake ' "$out"
+out=$(layout --fix)
+expect "and a fix is given them too" 0 0 'DECLARED root settings option -i file CMakeLists.txt ' "$out"
+printf 'config = "named.yaml"\n' >>cf.toml
+printf 'named settings' >named.yaml
+out=$(layout)
+expect "a configuration the manifest names is the only one beside the module's functions" 0 0 \
+	'^DECLARED option -c file named.yaml option --check file CMakeLists.txt file other/a.cmake file sub/deep/b.cmake $' "$out"
 fresh
 printf '[tool.forbid-submodules]\n[tool.forbid-new-submodules]\n[tool.check-merge-conflict]\n' >m12.toml
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),sub"
@@ -1508,12 +1567,77 @@ printf '[tool.shfmt]\n' >toolkeeper.toml
 "$TK" image >/dev/null 2>&1
 expect "a copied tool without a version is copied from the tag latest, which a reference without one means" 0 $? '^COPY --from=mvdan/shfmt:latest /bin/shfmt /opt/toolkeeper/bin/shfmt$' "$(cat toolkeeper.Dockerfile)"
 rm toolkeeper.Dockerfile docker-compose.toolkeeper.yml
-for bad in '../../usr/bin/env' 'shfmt /etc/' 'shfmt\nUSER root' "\$PATH" '..' ''; do
+for bad in '../../usr/bin/env' 'shfmt etc' 'shfmt\nUSER root' "\$PATH" '..' ''; do
 	printf '[tool.shfmt]\nversion = "3.12.0"\nbin = "%s"\n' "$bad" >toolkeeper.toml
 	out=$("$TK" image 2>&1)
 	expect "the executable name \`$bad\` of a copied tool is refused, and nothing is written" 2 $? \
 		"^toolkeeper: tool .shfmt.: the image copies it under its executable's name, which must be a file name of letters, digits and . _ + -$" "$out$(ls toolkeeper.Dockerfile 2>/dev/null)"
 done
+# A tool whose executable is a file of the project's own, as a package
+# manager installs one at the version its lock file holds, is run from there.
+# The image installs none of it, in any of the ways it installs a tool, and
+# holds the node that runs a node package's.
+fresh
+mkdir -p web/node_modules/.bin own
+printf 'node_modules/\n' >.gitignore
+for tool in prettier eslint tsc; do
+	stand_in web/node_modules/.bin/$tool "$tool 9.8.7" "echo $tool \"\$@\" >>\"$W/web.log\""
+done
+cat >toolkeeper.toml <<'T'
+[tool.prettier]
+bin   = "web/node_modules/.bin/prettier"
+files = ["web/*.ts"]
+[tool.eslint]
+bin  = "web/node_modules/.bin/eslint"
+args = ["--max-warnings=3"]
+[tool.tsc]
+bin  = "web/node_modules/.bin/tsc"
+args = ["-p", "web"]
+T
+for i in $(seq 1 30); do echo x >"web/$i.ts"; done
+rm -f "$W/web.log"
+out=$("$TK" run --jobs 4 2>&1)
+expect "a tool whose bin is a path in the project is run from there" 0 $? '^3$' "$(cut -d' ' -f1 "$W/web.log" | sort -u | wc -l)"
+expect "eslint is given every file in one run, its args ahead of them" 0 0 '^1 eslint --no-warn-ignored --max-warnings=3 web/1.ts web/10.ts ' \
+	"$(grep -c '^eslint ' "$W/web.log") $(grep '^eslint ' "$W/web.log")"
+expect "tsc is run once for the project its args name, and writes nothing" 0 0 '^tsc --noEmit -p web$' "$(grep '^tsc ' "$W/web.log")"
+out=$("$TK" run --tool eslint --fix 2>&1)
+expect "and a fix is one run of eslint too" 0 $? '^eslint --no-warn-ignored --fix --max-warnings=3 web/1.ts web/10.ts ' "$(grep ' --fix ' "$W/web.log")"
+mkdir -p .github/workflows
+touch .github/workflows/ci.yml .github/workflows/release.yaml .github/other.yml
+stand_in own/actionlint 1.7.12 "echo \"\$0 \$*\""
+printf '[tool.actionlint]\nbin = "own/actionlint"\nconfig = "al.yaml"\n' >al.toml
+out=$("$TK" run --manifest al.toml --verbose 2>&1)
+expect "actionlint is given the workflows and no other YAML" 0 $? '/own/actionlint -config-file al.yaml .github/workflows/ci.yml .github/workflows/release.yaml$' "$out"
+"$TK" image >/dev/null 2>&1
+expect "the image installs no node package for them" 1 "$(code grep 'npm install' toolkeeper.Dockerfile)"
+expect "and holds the node that runs them, with its library" 0 $? 'packages="ca-certificates git libatomic1".* AS node RUN mkdir -p /opt/toolkeeper/node/bin && cp /usr/local/bin/node .*COPY --from=node \|AS node RUN mkdir -p /opt/toolkeeper/node/bin && cp /usr/local/bin/node .*packages="ca-certificates git libatomic1".*COPY --from=node ' \
+	"$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+printf '[tool.markdownlint]\nversion = "0.42.0"\n' >>toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "beside one the image installs, that one alone is a package of the install command" 0 $? \
+	'RUN npm install --global --prefix /opt/toolkeeper/node markdownlint-cli@0.42.0 && cp ' "$(tr -s '\n\\ ' ' ' <toolkeeper.Dockerfile)"
+rm -r web/node_modules
+out=$("$TK" run --tool eslint 2>&1)
+expect "before the project's packages are installed the tool is unusable, and its path is named" 2 $? \
+	'UNUSABLE: .web/node_modules/.bin/eslint. is not installed, or not executable$' "$out"
+printf '[tool.black]\nbin = ".venv/bin/black"\n[tool.clang-format]\nversion = "21"\nbin = "./own/clang-format"\n[tool.shfmt]\nbin = "own/shfmt"\n[tool.rustfmt]\nbin = "own/rustfmt"\n[tool.upx]\nbin = "own/upx"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "nor does it install one that is a pip, apt or Rust tool, or comes from an image or an archive" 0 "$?$(code grep -e black -e clang-format -e shfmt -e 'AS rust' -e upx toolkeeper.Dockerfile | sed 's/^1$//')"
+printf '[image]\nfull_only = ["eslint"]\n[tool.eslint]\nbin = "web/node_modules/.bin/eslint"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a tool of the project's own that the default image leaves out has its node in the full image alone" 0 $? \
+	'^FROM node:[^ ]* AS node-full RUN mkdir -p /opt/toolkeeper/node/bin && cp /usr/local/bin/node /opt/toolkeeper/node/bin/ COPY --from=node-full /opt/toolkeeper/node /opt/toolkeeper/node$' \
+	"$(grep -A3 -e '^FROM node' -e '^COPY --from=node' toolkeeper.Dockerfile | grep -v -e '^--$' -e '^#' -e '^FROM tools' -e '^USER' | tr -s '\n\\ ' ' ' | sed 's/ $//')"
+printf '[tool.markdownlint]\nversion = "0.42.0"\n' >>toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "and where the default image holds node for a package of its own, the full image adds none" 0 $? '^1 0$' \
+	"$(grep -c '^FROM node' toolkeeper.Dockerfile) $(grep -c 'node-full' toolkeeper.Dockerfile)"
+printf '[tool.clang-format]\nversion = "21"\nbin = "/usr/lib/llvm-21/bin/clang-format"\n' >toolkeeper.toml
+"$TK" image >/dev/null 2>&1
+expect "a bin that is an absolute path is the installed package's, and the image installs it" 0 $? 'packages clang-format-21"' "$(cat toolkeeper.Dockerfile)"
+bad_manifest "packages beside an executable of the project's own are refused" "tool .eslint.: .with. names packages the image installs" $'[tool.eslint]\nbin = "node_modules/.bin/eslint"\nwith = ["typescript-eslint"]'
+fresh
 # The examples' manifests, as this toolkeeper reads them.
 cp "$EXAMPLES/image_demo/toolkeeper.toml" .
 "$TK" image >/dev/null 2>&1
@@ -3988,6 +4112,8 @@ catalogue_given() { # <tool> <check|fix> <wanted arguments> [--fix]
 	want=${want//@A/${all[*]}}
 	rm -f "$CAT/calls"
 	PATH="$CAT:$PATH" "$TK" run --tool "$1" --build-dir "$CAT" --jobs 1 "${@:4}" >/dev/null 2>&1 </dev/null
+	# The number of an open file is the process's to choose.
+	sed -i 's|/fd/[0-9]* |/fd/N |' "$CAT/calls"
 	expect "catalogue: the command $1 is given to $2" 0 "$(code cmp "$CAT/calls" <(echo "$1 $want"))" . "$(cat "$CAT/calls" 2>&1)"
 }
 while IFS='|' read -r name config check fix; do
@@ -4000,7 +4126,7 @@ done <<'T'
 clang-format|c|--style=file:cfg --dry-run --Werror a.cpp|--style=file:cfg -i a.cpp
 clang-tidy|c|--config-file=cfg -p @B --quiet a.cpp|
 cppcheck||--enable=warning,style,performance,portability --inline-suppr --quiet --error-exitcode=1 a.cpp|
-cmake-format|c|-c cfg --check CMakeLists.txt|-c cfg -i CMakeLists.txt
+cmake-format|c|--config-files=/proc/self/fd/N -c cfg --check CMakeLists.txt|--config-files=/proc/self/fd/N -c cfg -i CMakeLists.txt
 cmake-lint|c|-c cfg CMakeLists.txt|
 shfmt||-d a.sh|-w a.sh
 shellcheck||a.sh|

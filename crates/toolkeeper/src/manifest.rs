@@ -125,6 +125,7 @@ struct ToolDef {
     needs: Option<String>,
     serial: bool,
     unread: Option<String>,
+    declares: Option<String>,
     builtin: bool,
     build: bool,
     apt: Option<String>,
@@ -248,6 +249,10 @@ pub struct Tool {
     /// What a line of its output begins with where the tool gave up on a
     /// file and exits 0 all the same.
     pub unread: Option<String>,
+    /// The option that names a configuration file to a tool that reads
+    /// cmake-format's: it is given one that declares the functions of the
+    /// CMake module.
+    pub declares: Option<String>,
     pub recipe: Recipe,
     /// Packages installed beside the tool, by the same installer.
     pub with: Vec<String>,
@@ -260,6 +265,16 @@ impl Tool {
     /// image: a build calls it, or it reads a build's compile database.
     pub fn in_share(&self) -> bool {
         self.build.is_some() || self.needs_compile_db
+    }
+
+    /// Whether the executable is a file of the project's own, as one a
+    /// package manager of the project's installed at the version its lock
+    /// file holds: the manifest's `bin` is a path from the project root. The
+    /// image then installs none.
+    pub fn in_project(&self) -> bool {
+        use std::path::Component::{CurDir, Normal};
+        let mut parts = Path::new(&self.bin).components();
+        self.bin.contains('/') && parts.all(|part| matches!(part, CurDir | Normal(_)))
     }
 
     /// What a build's call of the tool begins with, `{config}` being the
@@ -334,6 +349,7 @@ fn resolve(
     if entry.run.is_some() {
         (def.files, def.fix, def.config_args, def.needs, def.serial) = Default::default();
         def.env.clear();
+        def.declares = None;
     }
 
     let (first, mut check) = match entry.run.map(Cmd::into_args) {
@@ -403,7 +419,7 @@ fn resolve(
     let globs = |patterns| globs(patterns).map_err(|e| format!("tool `{name}`: {e}"));
     let (files, exclude) = (globs(&files)?, globs(&entry.exclude)?);
 
-    Ok(Tool {
+    let tool = Tool {
         bin,
         wrapper,
         version: entry.version,
@@ -423,11 +439,20 @@ fn resolve(
         needs_compile_db: needs.is_some(),
         serial: def.serial,
         unread: def.unread,
+        declares: def.declares,
         recipe,
         with: entry.with,
         full_only: false,
         name,
-    })
+    };
+    if !tool.with.is_empty() && tool.in_project() {
+        return Err(format!(
+            "tool `{}`: `with` names packages the image installs, and `bin` an executable of the \
+             project's own",
+            tool.name
+        ));
+    }
+    Ok(tool)
 }
 
 /// `patterns` as one matcher, or the pattern that is not a glob.

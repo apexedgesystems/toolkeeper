@@ -15,7 +15,8 @@ use crate::run::{deliver, examine, regular};
 /// Bytes read to decide whether a file is text.
 const SNIFF: usize = 8000;
 
-/// The size above which an added file is a finding, in kibibytes.
+/// The size above which an added file is a finding, in kibibytes, unless
+/// `--maxkb` gives another.
 const LARGE_KB: u64 = 500;
 
 /// What a line begins with when git left a conflict in the file.
@@ -91,6 +92,33 @@ fn with_one_line_ending(data: &[u8]) -> Vec<u8> {
         out.extend_from_slice(if crlf > lf { b"\r\n" } else { b"\n" });
     }
     out
+}
+
+/// `data` with every line ending made `\n`.
+fn with_lf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        match line.strip_suffix(b"\r\n") {
+            Some(text) => out.extend_from_slice(&[text, b"\n"].concat()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
+/// `data` with one line ending at its end: the first of those it ends with,
+/// or `\n` when it ends with none. Nothing stays of a file of empty lines.
+fn with_one_end(data: &[u8]) -> Vec<u8> {
+    let Some(last) = data.iter().rposition(|b| !matches!(b, b'\r' | b'\n')) else {
+        return Vec::new();
+    };
+    let (text, end) = data.split_at(last + 1);
+    let end: &[u8] = if end.starts_with(b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    [text, end].concat()
 }
 
 /// Run a text check over `files`: a file `clean` would change is a finding,
@@ -203,6 +231,71 @@ fn report(items: &[String], finding: &str) -> u8 {
     u8::from(!items.is_empty())
 }
 
+/// Name each of `files` that is over `limit` kibibytes, of those the index
+/// adds or, with `all`, of those it holds. Returns the exit code.
+fn large(files: &[String], limit: u64, all: bool) -> Result<u8, String> {
+    // git is asked what the index adds, or holds, once, and only when
+    // a file is over the limit or cannot be measured: most runs have
+    // neither.
+    let mut judged = None;
+    let mut code = 0;
+    for file in files {
+        let size = std::fs::metadata(file).map(|meta| meta.len().div_ceil(1024));
+        if size.as_ref().is_ok_and(|&kb| kb <= limit) {
+            continue;
+        }
+        let judged = match &judged {
+            Some(judged) => judged,
+            None if all => judged.insert(git::paths(Path::new("."), &["ls-files", "-z"])?),
+            None => judged.insert(staged_added()?),
+        };
+        // git names a path without the `./` an operand may begin with.
+        let name = file.strip_prefix("./").unwrap_or(file);
+        if judged.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
+            continue;
+        }
+        size.map_err(|e| format!("{file}: {e}"))?;
+        // The commit records what the index holds, and a clean
+        // filter may store far less than the file: Git LFS keeps a
+        // pointer of three lines. The stored size is the one judged.
+        let stored = git::line(Path::new("."), &["cat-file", "-s", &format!(":./{name}")])?;
+        let size = stored
+            .parse::<u64>()
+            .map_err(|e| format!("{file}: {e}"))?
+            .div_ceil(1024);
+        if size <= limit {
+            continue;
+        }
+        say(&format!(
+            "{file}: {size} KB, over the {limit} KB limit for {} file",
+            if all { "a" } else { "an added" }
+        ));
+        code = 1;
+    }
+    Ok(code)
+}
+
+/// Refuse an option the check `name` does not have, and give the limit
+/// `--maxkb` sets or else the one of every project.
+fn limit_of(name: &str, options: &[String]) -> Result<u64, String> {
+    let mut limit = LARGE_KB;
+    for option in options {
+        let refused = || format!("`{name}` has no option `{option}`");
+        match (name, option.as_str()) {
+            ("check-added-large-files", "--enforce-all")
+            | ("check-merge-conflict", "--assume-in-merge")
+            | ("mixed-line-ending", "--fix=lf") => {}
+            ("check-added-large-files", option) => {
+                let value = option.strip_prefix("--maxkb=").ok_or_else(refused)?;
+                let number = |_| format!("--maxkb takes a number, and not `{value}`");
+                limit = value.parse().map_err(number)?;
+            }
+            _ => return Err(refused()),
+        }
+    }
+    Ok(limit)
+}
+
 /// Whether reading the links from `link` one at a time reaches a path that
 /// is not there, or more than `MAX_LINKS` links in a row. Asked only of a
 /// link the system refused to follow; a step it cannot read answers no. A no
@@ -231,21 +324,27 @@ fn leads_nowhere(link: &Path) -> bool {
 
 /* ----------------------------- API ----------------------------- */
 
-/// Run `builtin <check> [--fix] <file>...`: the check over the files,
-/// rewriting them with `--fix`. A file operand never begins with `-`;
-/// toolkeeper passes such a path as `./-name`. Returns the exit code: 0 clean
-/// or fixed, 1 findings. An error is a check that did not complete.
+/// Run `builtin <check> [--fix] [<option>...] <file>...`: the check over the
+/// files, rewriting them with `--fix`. The options are those of the
+/// pre-commit hook the check is named for, where it has any here. A file
+/// operand never begins with `-`; toolkeeper passes such a path as `./-name`.
+/// Returns the exit code: 0 clean or fixed, 1 findings. An error is a check
+/// that did not complete.
 pub fn main(args: &[String]) -> Result<u8, String> {
     let Some((name, rest)) = args.split_first() else {
         return Err("builtin needs a check name".to_owned());
     };
     let fix = rest.first().is_some_and(|a| a == "--fix");
-    let files = &rest[usize::from(fix)..];
+    let rest = &rest[usize::from(fix)..];
+    let options = rest.iter().take_while(|a| a.starts_with("--")).count();
+    let (options, files) = rest.split_at(options);
     if let Some(f) = files.iter().find(|f| f.starts_with('-')) {
         return Err(format!(
             "builtin: `{f}` is not a file operand; write it as ./{f}"
         ));
     }
+    let on = |option: &str| options.iter().any(|o| o == option);
+    let limit = limit_of(name, options)?;
     match name.as_str() {
         "trailing-whitespace" => text(
             without_trailing_whitespace,
@@ -253,47 +352,19 @@ pub fn main(args: &[String]) -> Result<u8, String> {
             fix,
             files,
         ),
-        "mixed-line-ending" => text(with_one_line_ending, "mixed line endings", fix, files),
-        "check-added-large-files" => {
-            // git is asked what the index adds once, and only when a file is
-            // over the limit or cannot be measured: most runs have neither.
-            let mut added = None;
-            let mut code = 0;
-            for file in files {
-                let size = std::fs::metadata(file).map(|meta| meta.len().div_ceil(1024));
-                if size.as_ref().is_ok_and(|&kb| kb <= LARGE_KB) {
-                    continue;
-                }
-                let added = match &added {
-                    Some(added) => added,
-                    None => added.insert(staged_added()?),
-                };
-                // git names a path without the `./` an operand may begin with.
-                let name = file.strip_prefix("./").unwrap_or(file);
-                if added.binary_search_by(|a| a.as_str().cmp(name)).is_err() {
-                    continue;
-                }
-                size.map_err(|e| format!("{file}: {e}"))?;
-                // The commit records what the index holds, and a clean
-                // filter may store far less than the file: Git LFS keeps a
-                // pointer of three lines. The stored size is the one judged.
-                let stored = git::line(Path::new("."), &["cat-file", "-s", &format!(":./{name}")])?;
-                let size = stored
-                    .parse::<u64>()
-                    .map_err(|e| format!("{file}: {e}"))?
-                    .div_ceil(1024);
-                if size <= LARGE_KB {
-                    continue;
-                }
-                say(&format!(
-                    "{file}: {size} KB, over the {LARGE_KB} KB limit for an added file"
-                ));
-                code = 1;
-            }
-            Ok(code)
+        "mixed-line-ending" if on("--fix=lf") => {
+            text(with_lf, "a line ending that is not \\n", fix, files)
         }
+        "mixed-line-ending" => text(with_one_line_ending, "mixed line endings", fix, files),
+        "end-of-file-fixer" => text(
+            with_one_end,
+            "does not end with one line ending",
+            fix,
+            files,
+        ),
+        "check-added-large-files" => large(files, limit, on("--enforce-all")),
         "check-merge-conflict" => {
-            if !merging()? {
+            if !on("--assume-in-merge") && !merging()? {
                 return Ok(0);
             }
             let mut code = 0;
@@ -354,7 +425,10 @@ pub fn main(args: &[String]) -> Result<u8, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{binary, conflict_lines, with_one_line_ending, without_trailing_whitespace};
+    use super::{
+        binary, conflict_lines, with_lf, with_one_end, with_one_line_ending,
+        without_trailing_whitespace,
+    };
 
     /// @test Conflict markers count only at the start of a line.
     #[test]
@@ -385,6 +459,28 @@ mod tests {
         assert_eq!(with_one_line_ending(b"a\r\nb\n"), b"a\nb\n");
         assert_eq!(with_one_line_ending(b"a\r\nb\r\n"), b"a\r\nb\r\n");
         assert_eq!(with_one_line_ending(b"a\nb"), b"a\nb");
+    }
+
+    /// @test Every line ending becomes `\n` when that one is asked for.
+    #[test]
+    fn every_line_ending_becomes_the_one_asked_for() {
+        assert_eq!(with_lf(b"a\r\nb\r\nc"), b"a\nb\nc");
+        assert_eq!(with_lf(b"a\rb\n"), b"a\rb\n");
+    }
+
+    /// @test A file ends with one line ending, and an empty one with none.
+    #[test]
+    fn a_file_ends_with_one_line_ending() {
+        for (data, wanted) in [
+            (&b"a"[..], &b"a\n"[..]),
+            (b"a\n", b"a\n"),
+            (b"a\n\n\n", b"a\n"),
+            (b"a\r\n\r\n", b"a\r\n"),
+            (b"\n\n", b""),
+            (b"", b""),
+        ] {
+            assert_eq!(with_one_end(data), wanted);
+        }
     }
 
     /// @test A NUL in the first bytes marks a file as binary.
