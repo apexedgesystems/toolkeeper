@@ -1487,6 +1487,11 @@ out=$("$TK" cmake --manifest m4.toml --prefix x- 2>&1)
 # shellcheck disable=SC2016
 expect "cmake takes --prefix, and its targets select by tool and by tier" 0 $? \
 	'ITEMS db local) .*--tool ${_t} .*ITEMS g) .*--tier ${_t} .*add_custom_target(x-all ' "$(printf '%s' "$out" | tr '\n' ' ')"
+out=$("$TK" cmake --manifest m4.toml --no-targets 2>&1)
+expect "cmake --no-targets writes no target, and says where toolkeeper is as before" 0 $? '^0 0 1$' \
+	"$(printf '%s' "$out" | grep -c add_custom_target) $(printf '%s' "$out" | grep -c foreach) $(printf '%s' "$out" | grep -c '^set_property(GLOBAL PROPERTY TOOLKEEPER_COMMAND ')"
+out=$("$TK" cmake --manifest m4.toml --no-targets --prefix x- 2>&1)
+expect "and is refused beside --prefix, which names targets" 2 $? "^toolkeeper: --prefix names targets and --no-targets writes none; give one$" "$out"
 # The catalogue's own commands need no project: a directory without a manifest.
 mkdir bare
 out=$(cd bare && "$TK" list --catalogue 2>&1)
@@ -2775,8 +2780,22 @@ for call in 'MANIFST toolkeeper.toml' 'MANIFEST toolkeeper.toml PREFIX' 'MANIFES
 	sed -i "s/^toolkeeper_init(.*/toolkeeper_init($call)/" CMakeLists.txt
 	out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
 	expect "init: \`$call\` is refused when configuring" 1 $? \
-		"toolkeeper: toolkeeper_init(${call%\"\"}): .*[.] Usage: toolkeeper_init(\[MANIFEST <file>] \[PREFIX <text>])" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+		"toolkeeper: toolkeeper_init(${call%\"\"}): .*[.] Usage: toolkeeper_init(\[MANIFEST <file>] \[PREFIX <text>] \[NO_TARGETS])" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
 done
+# A project whose own entry calls toolkeeper for its checks has a second
+# name for each in the targets: NO_TARGETS makes none, and the functions of
+# the module are told where toolkeeper and the tools are as they are with
+# them.
+sed -i 's/^toolkeeper_init(.*/toolkeeper_init(NO_TARGETS)\nget_property(_command GLOBAL PROPERTY TOOLKEEPER_COMMAND)\nmessage(STATUS "command: ${_command}")/' CMakeLists.txt
+out=$(cmake -S . -B bare -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "init: NO_TARGETS says that it makes no target" 0 $? "^-- toolkeeper: tools, and no targets, from $PWD/toolkeeper.toml$" "$out"
+expect "and the module's functions are told where toolkeeper is" 0 0 "^-- command: $TK$" "$out"
+expect "and the build has no target of a tool, a tier or the doctor" 0 0 '^0$' "$(cmake --build bare --target help 2>&1 | grep -c -e 'check-' -e 'tk-')"
+sed -i 's/^toolkeeper_init(.*/toolkeeper_init(NO_TARGETS PREFIX tk-)/' CMakeLists.txt
+out=$(cmake -S . -B refused -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "init: PREFIX beside NO_TARGETS is refused when configuring" 1 $? \
+	"toolkeeper: toolkeeper_init() is given PREFIX, which names targets, and NO_TARGETS, which makes none" "$(printf '%s' "$out" | tr -s '\n ' ' ')"
+sed -i '/^get_property(_command/d; /^message(STATUS "command/d' CMakeLists.txt
 # A project built inside another, as a dependency is: its call makes no
 # targets and reads no manifest, so the build's are the top-level project's.
 mkdir dep
@@ -4848,6 +4867,9 @@ expect "and, written at the root, mounts the directory it is in" 0 0 '^      - \
 # As the container's first process toolkeeper would be sent no signal it
 # has no handler for; under docker's init an interrupted run ends.
 expect "and runs it under docker's init, which passes an interrupt on" 0 0 '^    init: true$' "$(cat docker-compose.toolkeeper.yml)"
+# Compose makes a network for a project at its first run and leaves it; on
+# docker's default bridge a run makes none.
+expect "and puts it on docker's default bridge, so a run makes no network" 0 0 '^    network_mode: bridge$' "$(cat docker-compose.toolkeeper.yml)"
 printf '\n[tiers]\nnew = "x"\n[tool.project]\nrun = "true"\ntiers = ["new"]\nargs = ["-x"]\nexclude = ["*.md"]\n' >>toolkeeper.toml
 "$TK" image --check >/dev/null 2>&1
 expect "a new tier and a project command with arguments and an exclude leave the image files, and so the tag, as they were" 0 $?

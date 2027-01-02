@@ -10,6 +10,7 @@ services:
       context: .
       dockerfile: toolkeeper.Dockerfile
     init: true
+    network_mode: bridge
     user: "${TOOLKEEPER_UID:-1000}:${TOOLKEEPER_GID:-1000}"
     environment:
       HOME: /tmp

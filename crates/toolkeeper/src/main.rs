@@ -95,6 +95,8 @@ Options:
                       job summary)
   --prefix <text>     cmake, make: target name prefix; letters, digits and . _ + -,
                       not beginning with - or . (default: check-)
+  --no-targets        cmake: write where the tools are and define no target, for
+                      a project whose own entry calls toolkeeper
   --catalogue         list: print the commands a project calls for each tool of the
                       catalogue, and for its compiler's flags, as
                       tool<TAB>command; it reads no manifest, so it is given alone
@@ -237,7 +239,7 @@ fn commands_of(option: &str) -> &'static [&'static str] {
         "--" => &["run", "upx", "doxygen", "coverage", "clang-tidy", "sbom"],
         "--staged" | "--path" => &["run", "files"],
         "--prefix" => &["cmake", "make"],
-        "--package" => &["cmake"],
+        "--package" | "--no-targets" => &["cmake"],
         "--catalogue" => &["list"],
         "--check" | "--lock" => &["image"],
         "--image" => &["install-hooks"],
@@ -376,6 +378,9 @@ fn together(o: &Opts, given: &[String]) -> Result<(), String> {
     // name a manifest, a root or a prefix that nothing reads.
     if o.package.is_some() && given.len() > 1 {
         return Err("--package reads no manifest and writes no fragment; give it alone".to_owned());
+    }
+    if o.on("--no-targets") && given.iter().any(|g| g == "--prefix") {
+        return Err("--prefix names targets and --no-targets writes none; give one".to_owned());
     }
     if o.on("--catalogue") && given.len() > 1 {
         return Err("--catalogue reads no manifest; give it alone".to_owned());
@@ -1016,7 +1021,8 @@ fn dispatch(mut o: Opts) -> Result<u8, String> {
         }
         "cmake" => {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            (emit::cmake(&project, &exe, &manifest, &root, &o.prefix)?, 0)
+            let prefix = (!o.on("--no-targets")).then_some(o.prefix.as_str());
+            (emit::cmake(&project, &exe, &manifest, &root, prefix)?, 0)
         }
         "make" => {
             let root = o.root.as_ref().map(|r| r.to_string_lossy());

@@ -144,7 +144,7 @@ toolkeeper run [--tier <name>] [--tool <name>]... [options] [-- <args>]
 | `install-hooks` | `toolkeeper install-hooks [--image]`                                                                                                                        | Writes the [git hooks](#git-hooks) `[hooks]` names; each runs its tier.                                              |
 | `remove-hooks`  | `toolkeeper remove-hooks`                                                                                                                                   | Removes the git hooks toolkeeper wrote.                                                                              |
 | `image`         | `toolkeeper image [--check \| --lock]`                                                                                                                      | Writes a Dockerfile and a compose file for an [image](#image) of the manifest's tools.                               |
-| `cmake`         | `toolkeeper cmake [--prefix <text>]`                                                                                                                        | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and where each [build tool](#build-tools) is. |
+| `cmake`         | `toolkeeper cmake [--prefix <text> \| --no-targets]`                                                                                                        | Prints a [CMake](#cmake) fragment with a target per tool and per tier, and where each [build tool](#build-tools) is. |
 | `cmake`         | `toolkeeper cmake --package <dir>`                                                                                                                          | Writes the package `find_package(Toolkeeper)` reads into `<dir>`. It reads no manifest and takes no other option.    |
 | `make`          | `toolkeeper make [--prefix <text>]`                                                                                                                         | Prints a [make](#make) fragment with a target per tool and per tier.                                                 |
 | `upx`           | `toolkeeper upx --input <file> [--output <file>] [--unpack \| --test \| --allow-unpacked] [-- <args>]`                                                      | Packs a linked file with the manifest's UPX, or unpacks or tests a packed one.                                       |
@@ -188,6 +188,7 @@ The options of `run` alone are in its table.
 | `--image`                  | `install-hooks`                                           | The hooks run their tier in the tools image (optional).                                                                                                                                                                                                                                                                                                                                   |
 | `--catalogue`              | `list`                                                    | Print the commands a project calls for each tool of the [catalogue](#catalogue), a manifest's or not, and for its compiler's flags; given alone.                                                                                                                                                                                                                                          |
 | `--package <dir>`          | `cmake`                                                   | Write the CMake package into `<dir>` and print no fragment; given alone.                                                                                                                                                                                                                                                                                                                  |
+| `--no-targets`             | `cmake`                                                   | Write where the tools are and define no target, for a project whose own entry calls toolkeeper (optional).                                                                                                                                                                                                                                                                                |
 | `--summary <file>`         | `run`, `coverage`                                         | Append the results as Markdown, for a CI job summary (optional).                                                                                                                                                                                                                                                                                                                          |
 | `--input <path>`           | `upx`, `doxygen`, `coverage`                              | `upx`: the one file it takes. `doxygen`: a file or directory it reads; repeatable (optional). `coverage`: the figures to read in place of writing a report, an LCOV file or a `summary.json`.                                                                                                                                                                                             |
 | `--output <path>`          | `upx`, `doxygen`, `coverage`, `sbom`                      | `upx`: the file written, in place of the input being changed where it is (optional). `doxygen`, `coverage`: the directory written into. `sbom`: the file written.                                                                                                                                                                                                                         |
@@ -1017,7 +1018,7 @@ function's reference.
 
 | Function                                                                                                                                                                              | Result                                                                                       |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>])`                                                                                                                                  | The check targets, and where the manifest's tools are.                                       |
+| `toolkeeper_init([MANIFEST <file>] [PREFIX <text>] [NO_TARGETS])`                                                                                                                     | The check targets, and where the manifest's tools are.                                       |
 | `toolkeeper_ccache([REQUIRED])`                                                                                                                                                       | The compiler is started through ccache.                                                      |
 | `toolkeeper_clang_tidy([LANGUAGES <language>...] [REQUIRED])`                                                                                                                         | clang-tidy runs beside each compile.                                                         |
 | `toolkeeper_clang_tidy_cuda(<target> FILES <file>... [ARGS <argument>...] [REPORT] [REQUIRED])`                                                                                       | clang-tidy runs on a target's CUDA sources.                                                  |
@@ -1052,11 +1053,16 @@ What holds for each of them:
 
 #### Targets
 
-`toolkeeper_init([MANIFEST <file>] [PREFIX <text>])` defines
+`toolkeeper_init([MANIFEST <file>] [PREFIX <text>] [NO_TARGETS])` defines
 `check-<tool>`, `check-<tier>`, `check-all`, `check-fix` and
 `check-doctor`, each calling `toolkeeper` with the build directory, and
 re-runs the configure step when the manifest changes. `MANIFEST` defaults
 to `toolkeeper.toml` beside the top-level `CMakeLists.txt`.
+
+With `NO_TARGETS` it defines none of them and the functions below work as
+they do with them: for a project whose own entry, a Makefile say, calls
+`toolkeeper run` for its checks, where a target would be a second name for
+each. `toolkeeper cmake --no-targets` writes that fragment.
 
 Called in a project that is built inside another, as a fetched dependency
 is, `toolkeeper_init()` does nothing and says so: a build has the targets
@@ -1667,6 +1673,10 @@ project commits both and uses them the same way on a workstation and in CI.
   container and every tool in it end with toolkeeper. A signal sent to the
   `docker` process alone can leave the container running; see
   [Limits](#limits).
+- The service is on docker's default bridge (`network_mode: bridge`), so
+  a run makes no network. Compose would otherwise make one for the project
+  at the first run and leave it, and a host with no address range left for
+  one more network could not start a check.
 - The compose file names its project `toolkeeper`. Without a name docker
   takes the directory's, and counts the containers of a compose file of
   the project's own in that directory as this one's orphans.

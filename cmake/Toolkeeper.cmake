@@ -87,7 +87,7 @@ endfunction()
 # Targets
 # ------------------------------------------------------------------------------
 
-# toolkeeper_init([MANIFEST <file>] [PREFIX <text>])
+# toolkeeper_init([MANIFEST <file>] [PREFIX <text>] [NO_TARGETS])
 #
 # Defines <prefix><tool> for each tool, <prefix><tier> for each tier, and
 # <prefix>all, <prefix>fix and <prefix>doctor, and sets the cache variable
@@ -95,6 +95,10 @@ endfunction()
 # defaults to toolkeeper.toml beside the top-level CMakeLists.txt, and a
 # relative one is taken from the current source directory; PREFIX defaults
 # to "check-". Changing the manifest re-runs the configure step.
+#
+# With NO_TARGETS it defines none of those targets and still says where the
+# tools are: for a project whose own entry, a Makefile say, calls toolkeeper
+# for its checks, where a target would be a second name for each.
 #
 # In a project that is built inside another, as a dependency is, the call
 # does nothing: the targets' names are the build's, not a project's, and the
@@ -104,8 +108,11 @@ function(toolkeeper_init)
     message(STATUS "toolkeeper: no targets for ${PROJECT_NAME}, which is not the top-level project")
     return()
   endif()
-  cmake_parse_arguments(PARSE_ARGV 0 _arg "" "MANIFEST;PREFIX" "")
+  cmake_parse_arguments(PARSE_ARGV 0 _arg "NO_TARGETS" "MANIFEST;PREFIX" "")
   _toolkeeper_arguments(MANIFEST PREFIX)
+  if(_arg_NO_TARGETS AND DEFINED _arg_PREFIX)
+    message(FATAL_ERROR "toolkeeper: toolkeeper_init() is given PREFIX, which names targets, and NO_TARGETS, which makes none")
+  endif()
   if("${_arg_MANIFEST}" STREQUAL "")
     set(_arg_MANIFEST "${CMAKE_SOURCE_DIR}/toolkeeper.toml")
   endif()
@@ -119,12 +126,18 @@ function(toolkeeper_init)
 
   _toolkeeper_executable(_exe)
   set(_fragment "${CMAKE_BINARY_DIR}/toolkeeper.cmake")
+  set(_targets --prefix "${_arg_PREFIX}")
+  set(_what "targets ${_arg_PREFIX}*")
+  if(_arg_NO_TARGETS)
+    set(_targets --no-targets)
+    set(_what "tools, and no targets,")
+  endif()
   execute_process(
-    COMMAND "${_exe}" cmake --manifest "${_arg_MANIFEST}" --prefix "${_arg_PREFIX}"
+    COMMAND "${_exe}" cmake --manifest "${_arg_MANIFEST}" ${_targets}
     OUTPUT_FILE "${_fragment}"
     COMMAND_ERROR_IS_FATAL ANY)
   include("${_fragment}")
-  message(STATUS "toolkeeper: targets ${_arg_PREFIX}* from ${_arg_MANIFEST}")
+  message(STATUS "toolkeeper: ${_what} from ${_arg_MANIFEST}")
 endfunction()
 
 # ------------------------------------------------------------------------------

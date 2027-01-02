@@ -755,6 +755,10 @@ fn dockerfile(
 /// interrupt or termination signal it has no handler for, and a run that
 /// is interrupted would go on to its end.
 ///
+/// The service is on docker's default bridge. Compose would otherwise make
+/// a network for the project at the first run and leave it there, and a host
+/// with no address range left for one more could not start a check.
+///
 /// Where the Dockerfile has a stage `full` the service `toolkeeper-full`
 /// does the same with that image. It has a profile, so a command that names
 /// no service, such as a build, leaves it out.
@@ -769,6 +773,7 @@ fn compose(project: &Project, dockerfile: &str, mount: &str) -> String {
                  context: .\n      \
                  dockerfile: {DOCKERFILE}\n    \
                {target}init: true\n    \
+               network_mode: bridge\n    \
                user: \"${{TOOLKEEPER_UID:-1000}}:${{TOOLKEEPER_GID:-1000}}\"\n    \
                environment:\n      \
                  HOME: /tmp\n    \
@@ -843,7 +848,7 @@ fn cmake_word(text: &str) -> Result<String, String> {
 /// every policy setting, so one that would hide what the manifest chose
 /// stops the configure step. A property has one value for the whole build
 /// and is set anew by each configure step, so the functions read that.
-fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
+fn build_entry(t: &Tool, root: &Path, doctor: &str) -> Result<String, String> {
     let key = format!("TOOLKEEPER_{}", t.name.to_uppercase().replace('-', "_"));
     let var = format!("{key}_EXECUTABLE");
     let hidden = format!(
@@ -881,7 +886,7 @@ fn build_entry(t: &Tool, root: &Path, prefix: &str) -> Result<String, String> {
                 "unset({var} CACHE)\n\
                  if(DEFINED {var})\n  \
                    message(FATAL_ERROR \"{hidden}, and the manifest's {} is not usable here: \
-                   remove that set(); {prefix}doctor says why\")\n\
+                   remove that set(); {doctor} says why\")\n\
                  endif()\n\
                  set_property(GLOBAL PROPERTY {key}_UNUSABLE \"{why}\")\n\
                  message(STATUS \"toolkeeper: {} is not usable here: {why}\")",
@@ -1024,7 +1029,9 @@ pub fn doctor(tools: &[&Tool], root: &Path, build_dir: Option<&Path>) -> (String
 
 /// A CMake fragment that defines one target per tool that has a check and
 /// per tier, each calling back into this executable, and hands the build
-/// the path of each tool it calls. The consumer includes it.
+/// the path of each tool it calls. The consumer includes it. Without a
+/// `prefix` it defines no target: a project whose own entry calls this
+/// executable has a second name for each check in them.
 ///
 /// The paths go into the fragment as quoted arguments and into a comment
 /// line, which cannot carry every character.
@@ -1033,7 +1040,7 @@ pub fn cmake(
     exe: &Path,
     manifest: &Path,
     root: &Path,
-    prefix: &str,
+    prefix: Option<&str>,
 ) -> Result<String, String> {
     for path in [exe, manifest, root] {
         fits(path)?;
@@ -1055,9 +1062,9 @@ pub fn cmake(
         r = root.display()
     );
     for (items, flag) in [(&tools, "--tool"), (&tiers, "--tier")] {
-        if items.is_empty() {
+        let Some(prefix) = prefix.filter(|_| !items.is_empty()) else {
             continue;
-        }
+        };
         let _ = write!(
             out,
             "foreach(_t IN ITEMS {})\n  \
@@ -1073,6 +1080,7 @@ pub fn cmake(
         ("fix", "run ${_tk_opts} --fix"),
         ("doctor", "doctor ${_tk_opts}"),
     ] {
+        let Some(prefix) = prefix else { break };
         let _ = writeln!(
             out,
             "add_custom_target({prefix}{name} COMMAND ${{_tk}} {args} USES_TERMINAL VERBATIM)"
@@ -1082,8 +1090,9 @@ pub fn cmake(
     // its variables out again. A project whose policies predate CMake 3.21
     // is left the loop variable too.
     out.push_str("unset(_t)\nunset(_tk)\nunset(_tk_opts)\n");
+    let doctor = prefix.map_or("`toolkeeper doctor`".to_owned(), |p| format!("{p}doctor"));
     for t in project.tools.iter().filter(|t| t.build.is_some()) {
-        out.push_str(&build_entry(t, root, prefix)?);
+        out.push_str(&build_entry(t, root, &doctor)?);
     }
     let needy: Vec<&str> = project
         .tools

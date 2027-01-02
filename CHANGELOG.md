@@ -13,6 +13,10 @@ entry that begins with **Breaking:**.
 
 ### Added
 
+- `toolkeeper_init(NO_TARGETS)` and `toolkeeper cmake --no-targets`, which
+  say where the tools are and define no target, for a project whose own
+  entry calls toolkeeper for its checks.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `toolkeeper list --catalogue`, which prints the commands a project calls
   for each catalogue tool and for its compiler's flags, and reads no
   manifest.
@@ -245,6 +249,11 @@ entry that begins with **Breaking:**.
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one
   file copies the `cmake` directory.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+- `toolkeeper image`: the compose service is on docker's default bridge,
+  so a run makes no network, and a host with no address range left for one
+  more can run a check. Write the files again.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ### Fixed
