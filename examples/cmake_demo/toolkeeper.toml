@@ -9,6 +9,7 @@ tiers   = ["pr"]
 
 [tool.clang-tidy]
 version = "21"
+config  = ".clang-tidy"
 tiers   = ["pr", "nightly"]
 
 [tool.cmake-format]
@@ -26,8 +27,18 @@ tiers = ["pr"]
 run   = "ctest --test-dir {build_dir} --output-on-failure"
 tiers = ["pr", "nightly"]
 
-# A tool the build calls and no tier runs: CMake is handed its path.
+# The tools the build calls and no tier runs: CMakeLists.txt has a function
+# for each.
 [tool.ccache]
+
+[tool.doxygen]
+config = "docs/Doxyfile"
+
+[tool.llvm-cov]
+version = "21"
+
+[tool.upx]
+args = ["-qq"]
 
 # A sanitizer build is one more command: its own build directory, the same
 # tests.

@@ -8,6 +8,9 @@ inputs:
   compose-file:
     description: The generated compose file, as a path from the workspace.
     default: docker-compose.toolkeeper.yml
+  service:
+    description: The compose file's service, toolkeeper or toolkeeper-full.
+    default: toolkeeper
 
 runs:
   using: composite
@@ -20,9 +23,10 @@ runs:
       env:
         TIER: ${{ inputs.tier }}
         COMPOSE: ${{ inputs.compose-file }}
+        SERVICE: ${{ inputs.service }}
       run: |
         TOOLKEEPER_UID="$(id -u)"
         TOOLKEEPER_GID="$(id -g)"
         export TOOLKEEPER_UID TOOLKEEPER_GID
         docker compose -f "$COMPOSE" run --rm -T \
-          -v "$GITHUB_STEP_SUMMARY:/summary.md" toolkeeper run --tier "$TIER" --summary /summary.md
+          -v "$GITHUB_STEP_SUMMARY:/summary.md" "$SERVICE" run --tier "$TIER" --summary /summary.md

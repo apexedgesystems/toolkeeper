@@ -6,36 +6,100 @@ FROM rust:1.89-slim-bullseye AS toolkeeper-source
 RUN cargo install --locked --root /usr/local --git 'https://github.com/apexedgesystems/toolkeeper' --tag v0.2.0 toolkeeper \
  && mv /usr/local/bin/toolkeeper /toolkeeper
 FROM ${TOOLKEEPER} AS toolkeeper
+FROM rust:1.89.0-slim AS rust
+RUN rustup component add cargo \
+      clippy \
+      rustfmt \
+ && mv "$(rustc --print sysroot)" /opt/rust
 FROM node:22-bookworm-slim AS node
 RUN npm install --global --prefix /opt/toolkeeper/node \
       markdownlint-cli@0.42.0 \
       prettier@3.1.0 \
  && cp /usr/local/bin/node /opt/toolkeeper/node/bin/
-FROM rust:1.89-slim AS rust
-RUN rustup component add clippy \
-      rustfmt \
- && mv "$(rustc --print sysroot)" /opt/rust
+FROM scratch AS amd64-cargo-audit
+ADD https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz /archive
+FROM scratch AS arm64-cargo-audit
+ADD https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz /archive
+FROM ${TARGETARCH}-cargo-audit AS cargo-audit-archive
+# What needs the project's build: the tools a build calls and the checks
+# that read its compile database. The stage `build` is the share,
+# /opt/toolkeeper and nothing else: an image that builds the project
+# copies it and runs the apt.sh there.
+FROM ubuntu:24.04 AS build-tools
+RUN --mount=type=bind,from=cargo-audit-archive,source=/archive,target=/tmp/archive \
+    mkdir -p /opt/toolkeeper/bin \
+ && tar -xOf /tmp/archive "cargo-audit-$(uname -m)-unknown-linux-gnu-v0.23.0/cargo-audit" >/opt/toolkeeper/bin/cargo-audit \
+ && chmod 755 /opt/toolkeeper/bin/cargo-audit
+COPY <<'EOF' /opt/toolkeeper/apt.sh
+#!/bin/sh
+# Written by toolkeeper: installs the distribution packages of the tools
+# that need the project's build, or of those among them its arguments
+# name. Run as root, in the image the tools are copied to.
+set -eu
+packages=
+repos=
+links=
+if [ $# -eq 0 ]; then
+  packages=""
+  set --
+fi
+for tool in "$@"; do
+  case $tool in
+  *)
+    echo "apt.sh: $tool is not a tool this script installs" >&2
+    exit 2
+    ;;
+  esac
+done
+EOF
+
+COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
+RUN /opt/toolkeeper/bin/toolkeeper cmake --package /opt/toolkeeper/lib/cmake/Toolkeeper
+FROM scratch AS build
+COPY --from=build-tools /opt/toolkeeper /opt/toolkeeper
+# The tools image: toolkeeper and the checks that need the project's files
+# alone. What needs its build is the share's, above.
 FROM ubuntu:24.04
 COPY <<'EOF' /opt/toolkeeper/apt.sh
 #!/bin/sh
-# Written by toolkeeper: installs the distribution packages of the
-# manifest's tools. Run as root, in the image the tools are copied to.
+# Written by toolkeeper: installs the distribution packages of the tools
+# that need the project's files alone, or of those among them its
+# arguments name. Run as root, in the image the tools are copied to.
 set -eu
+packages=
+repos=
+links=
+if [ $# -eq 0 ]; then
+  packages="ca-certificates git libatomic1"
+  set --
+fi
+for tool in "$@"; do
+  case $tool in
+  *)
+    echo "apt.sh: $tool is not a tool this script installs" >&2
+    exit 2
+    ;;
+  esac
+done
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates \
-      git \
-      libatomic1
+set -f
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
+set +f
 rm -rf /var/lib/apt/lists/*
+mkdir -p /opt/toolkeeper/bin
+for name in $links; do
+  ln -sf "/usr/bin/$name" "/opt/toolkeeper/bin/${name%-*}"
+done
 EOF
 
 RUN sh /opt/toolkeeper/apt.sh \
  && git config --system --add safe.directory '*'
-COPY --from=hadolint/hadolint:v2.14.0 /bin/hadolint /opt/toolkeeper/bin/hadolint
-COPY --from=koalaman/shellcheck:v0.10.0 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
-COPY --from=mvdan/shfmt:v3.12.0 /bin/shfmt /opt/toolkeeper/bin/shfmt
-COPY --from=node /opt/toolkeeper/node /opt/toolkeeper/node
 COPY --from=rust /opt/rust /opt/toolkeeper/rust
-COPY --from=toolkeeper /toolkeeper /opt/toolkeeper/bin/toolkeeper
+COPY --from=node /opt/toolkeeper/node /opt/toolkeeper/node
+COPY --from=hadolint/hadolint:v2.14.0 --chown=0:0 --chmod=755 /bin/hadolint /opt/toolkeeper/bin/hadolint
+COPY --from=koalaman/shellcheck:v0.10.0 --chown=0:0 --chmod=755 /bin/shellcheck /opt/toolkeeper/bin/shellcheck
+COPY --from=mvdan/shfmt:v3.12.0 --chown=0:0 --chmod=755 /bin/shfmt /opt/toolkeeper/bin/shfmt
+COPY --from=build /opt/toolkeeper/bin /opt/toolkeeper/bin
+COPY --from=build /opt/toolkeeper/lib /opt/toolkeeper/lib
 ENV PATH="/opt/toolkeeper/bin:/opt/toolkeeper/rust/bin:${PATH}:/opt/toolkeeper/python/bin:/opt/toolkeeper/node/bin"
 USER 1000:1000

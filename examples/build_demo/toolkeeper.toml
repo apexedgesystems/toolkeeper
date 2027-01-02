@@ -1,0 +1,22 @@
+# A project whose build calls the manifest's tools. Its build image copies
+# the share of the tools image, and each tool is called through a function
+# of the Toolkeeper CMake package.
+
+[image]
+base = "ubuntu:24.04"
+name = "build-demo-toolkeeper"
+
+[tool.ccache]
+
+# Beside each compile, and not in a tier: the compiler is in the build image.
+[tool.clang-tidy]
+config = ".clang-tidy"
+
+[tool.doxygen]
+config = "docs/Doxyfile"
+
+[tool.llvm-cov]
+
+[tool.upx]
+version = "5.1.0"
+args    = ["-qq"]

@@ -1,0 +1,4 @@
+# What the build does not lay over it: the inputs and the output directory.
+PROJECT_NAME   = cmake_demo
+GENERATE_LATEX = NO
+QUIET          = YES

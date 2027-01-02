@@ -1,7 +1,8 @@
 # toolkeeper's own checks. `format` runs in the tools image, which holds the
 # document and shell tools at these versions; `commit` is the same tools on
 # the staged files; `build` runs where cargo is; `audit` needs cargo-audit
-# and the network.
+# and the network; `share` needs docker, the network and an image named
+# toolkeeper:dev that holds the toolkeeper just built.
 exclude = ["LICENSE"]
 
 [image]
@@ -13,13 +14,13 @@ commit = "at each commit, on the staged files"
 format = "formatting and lint of every file"
 build  = "compile-time checks, tests and the edge cases"
 audit  = "the locked dependencies against the advisory database"
+share  = "the build example, in an image that copies the share"
 
 [hooks]
 pre-commit = "commit"
 
 [tool.cargo-fmt]
-version = "1.89"
-tiers   = ["commit", "format"]
+tiers = ["commit", "format"]
 
 [tool.trailing-whitespace]
 tiers = ["commit", "format"]
@@ -54,23 +55,33 @@ tiers   = ["commit", "format"]
 version = "2.14.0"
 tiers   = ["commit", "format"]
 
+# The Rust tools' version is rust-toolchain.toml's.
 [tool.clippy]
-version = "1.89"
-args    = ["--locked"]
-tiers   = ["build"]
-
-[tool.test]
-run   = ["cargo", "test", "--workspace", "--locked"]
+args  = ["--locked"]
 tiers = ["build"]
 
-[tool.doc]
-run   = ["sh", "-c", "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked"]
+[tool.cargo-test]
+args  = ["--locked"]
+tiers = ["build"]
+
+[tool.cargo-doc]
+args  = ["--locked"]
 tiers = ["build"]
 
 [tool.edge]
 run   = ["bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge"]
 tiers = ["build"]
 
-[tool.advisories]
-run   = ["cargo", "audit"]
-tiers = ["audit"]
+# The sections that build with CMake, with Ninja as the generator in place of
+# the default.
+[tool.edge-ninja]
+run   = ["env", "CMAKE_GENERATOR=Ninja", "bash", "examples/edge/check.sh", "target/release/toolkeeper", "target/edge-ninja"]
+tiers = ["build"]
+
+[tool.cargo-audit]
+version = "0.23.0"
+tiers   = ["audit"]
+
+[tool.build-demo]
+run   = ["bash", "examples/build_demo/run.sh", "target/release/toolkeeper", "toolkeeper:dev"]
+tiers = ["share"]

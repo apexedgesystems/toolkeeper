@@ -3,26 +3,47 @@
 #
 # bin           the executable, when it is not the entry's name.
 # version_args  arguments that print the version; `--version` when omitted.
+#               Empty where the executable prints none: the installed
+#               version is then read from the metadata of the Python package
+#               the tool came in.
 # check / fix   arguments after the binary. `{files}` expands to the matched
 #               files, `{root}`, `{build_dir}` and `{config}` to the values in
-#               use.
+#               use. `{packages}` is `--workspace`, and nothing where the
+#               arguments name a package with `-p`, beside which cargo
+#               ignores it.
 #               Without `check` the tool is provided to the build and not
-#               run: the image installs it, `doctor` reports it and the
-#               CMake fragment names its path.
-#               The manifest's `args` go ahead of `{files}`, which an entry
-#               without `files` may hold to place them, and else at the end.
+#               run: the image installs it, `doctor` reports it, the CMake
+#               fragment names its path, and a function of the CMake module
+#               or a command of toolkeeper's is what a project calls.
+#               The manifest's `args` go where `{args}` is, else ahead of
+#               `{files}`, and else at the end.
 # files         globs matched against the project's files. Empty: the tool is
 #               run once, with no file list. So is a command without
 #               `{files}`, when a file matches.
-# config_args   placed first when the manifest sets `config`.
+# shebang       interpreters: the tool is also given each executable file
+#               whose first line names one of them, as `#!/bin/sh` or
+#               `#!/usr/bin/env bash` does. A manifest that gives `files`
+#               gives all of them, and the tool takes no script beside.
+# config_args   placed first when the manifest sets `config`, which is refused
+#               for a tool that has none and names no `{config}` in `args`.
+# env           variables the check is started with.
+# env_add       text added to the value of a variable where the run's own
+#               environment sets it.
 # needs         "compile-db": requires compile_commands.json in the build dir.
 # version_bin   the executable beside the tool that reports the version, for
 #               a tool versioned with the toolchain it belongs to.
 # serial        true: one invocation is given every file, for a tool that
 #               reads them as one program.
+# unread        text an output line begins with where the tool gave up on a
+#               file and exits 0 all the same: the run then has findings.
+# declares      the option that names a configuration file to a tool that
+#               reads cmake-format's, and that may be given twice. Each call
+#               names one more with it, ahead of the project's own, which
+#               declares the functions of the CMake module.
 # builtin       true: the check is part of toolkeeper; nothing is installed.
-# probe_pip     true: the executable reports no version, so the installed
-#               one is read from the Python package's metadata.
+# build         true: a build calls the tool as well as a run does, so the
+#               CMake fragment names its path, as it does for a tool
+#               without `check`.
 # apt / pip / npm
 #               package for the generated image. `{major}` and `{version}`
 #               expand from the manifest's version, a partial one widened
@@ -34,11 +55,17 @@
 #               the versioned apt package. `{codename}` is the base image's
 #               release name. Unused when the manifest gives no version.
 # rustup        component of the Rust toolchain that carries the tool. The
-#               manifest's version is the toolchain's.
+#               version is the toolchain's.
 # image         a published image that carries the tool as one static
 #               executable, at `image_path`. The generated image copies it.
 #               `{version}` is the manifest's version as written; with none,
 #               the tag is `latest`.
+# archive       the address of a release archive that holds the tool as one
+#               executable, at `archive_path` in it. `{version}` is the
+#               manifest's version as written, which such a tool must have,
+#               and `{arch}` the architecture the image is built for, as
+#               docker names it: amd64, arm64. In the address `{machine}` is
+#               the same as `uname -m` names it: x86_64, aarch64.
 
 [clang-format]
 files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.cu", "*.cuh", "*.h", "*.hh", "*.hpp", "*.hxx", "*.tpp"]
@@ -50,26 +77,33 @@ apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
 
 [clang-tidy]
-files = ["*.cc", "*.cpp", "*.cxx"]
-check = ["-p", "{build_dir}", "--quiet", "--warnings-as-errors=*", "{files}"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx"]
+check = ["-p", "{build_dir}", "--quiet", "{files}"]
 config_args = ["--config-file={config}"]
 needs = "compile-db"
+build = true
 apt   = "clang-tidy-{major}"
 apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"
 
+# One process reads every file: it compares them with each other at its end,
+# which finds a class defined twice, and names a fault in a shared header once.
+# Its own -j loses the first of those.
 [cppcheck]
-files = ["*.cc", "*.cpp", "*.cxx"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx", "*.tpp"]
 check = ["--enable=warning,style,performance,portability", "--inline-suppr", "--quiet", "--error-exitcode=1", "{files}"]
+serial = true
 apt   = "cppcheck"
 
 # iwyu_tool gives each file its command from the database and exits with
-# the worst status of its runs, which --error makes 1 for a suggestion.
+# the worst status of its runs, which --error makes 1 for a suggestion. A
+# precompiled header another compiler wrote stops it with status 0.
 [include-what-you-use]
 bin   = "iwyu_tool"
-files = ["*.cc", "*.cpp", "*.cxx"]
+files = ["*.c", "*.cc", "*.cpp", "*.cxx"]
 check = ["-p", "{build_dir}", "{files}", "--", "-Xiwyu", "--error"]
 needs = "compile-db"
+unread = "fatal error: "
 version_bin = "include-what-you-use"
 apt   = "iwyu"
 
@@ -78,6 +112,7 @@ files = ["**/CMakeLists.txt", "*.cmake"]
 check = ["--check", "{files}"]
 fix   = ["-i", "{files}"]
 config_args = ["-c", "{config}"]
+declares = "--config-files="
 pip   = "cmakelang[YAML]=={version}"
 
 [cmake-lint]
@@ -88,6 +123,7 @@ pip   = "cmakelang[YAML]=={version}"
 
 [shfmt]
 files = ["*.sh", "*.bash"]
+shebang = ["sh", "bash", "dash", "ksh"]
 check = ["-d", "{files}"]
 fix   = ["-w", "{files}"]
 image = "mvdan/shfmt:v{version}"
@@ -95,37 +131,92 @@ image_path = "/bin/shfmt"
 
 [shellcheck]
 files = ["*.sh", "*.bash"]
+shebang = ["sh", "bash", "dash", "ksh"]
 check = ["{files}"]
 image = "koalaman/shellcheck:v{version}"
 image_path = "/bin/shellcheck"
 
-# --diff names each file it would change; --quiet alone says nothing.
+# --diff names each file it would change; --quiet alone says nothing. Given
+# two files or more, it starts a process for each core: the files are shared
+# out by --jobs already.
 [black]
-files = ["*.py"]
+files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["--check", "--diff", "--quiet", "{files}"]
 fix   = ["--quiet", "{files}"]
+env   = { BLACK_NUM_WORKERS = "1" }
 config_args = ["--config", "{config}"]
 pip   = "black=={version}"
 
 [isort]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["--check-only", "--diff", "{files}"]
 fix   = ["{files}"]
 config_args = ["--settings-path", "{config}"]
 pip   = "isort=={version}"
 
+# --jobs=1: left to itself it starts a process for each core, as black does.
 [flake8]
 files = ["*.py"]
-check = ["{files}"]
+shebang = ["python", "python3"]
+check = ["--jobs=1", "{files}"]
 config_args = ["--config", "{config}"]
 pip   = "flake8=={version}"
 
 [mypy]
 files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
 check = ["{files}"]
 config_args = ["--config-file", "{config}"]
 serial = true
 pip   = "mypy=={version}"
+
+# The linter and the formatter of one executable, as two entries: a project
+# may take either. --config is read ahead of the subcommand as well as after.
+[ruff]
+files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
+check = ["check", "--quiet", "{files}"]
+fix   = ["check", "--fix", "--quiet", "{files}"]
+config_args = ["--config", "{config}"]
+pip   = "ruff=={version}"
+
+# --diff names each file it would change and fails when there is one.
+[ruff-format]
+bin   = "ruff"
+files = ["*.py", "*.pyi"]
+shebang = ["python", "python3"]
+check = ["format", "--diff", "--quiet", "{files}"]
+fix   = ["format", "--quiet", "{files}"]
+config_args = ["--config", "{config}"]
+pip   = "ruff=={version}"
+
+# The workflows of GitHub Actions. It gives their shell steps to a
+# shellcheck it finds on the path.
+[actionlint]
+files = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+check = ["{files}"]
+config_args = ["-config-file", "{config}"]
+image = "rhysd/actionlint:{version}"
+image_path = "/usr/local/bin/actionlint"
+
+# One invocation: rules that read types load the whole program each time
+# eslint starts, and --max-warnings counts over what one run was given. A
+# file the project's configuration ignores is passed over without a warning.
+[eslint]
+files = ["*.js", "*.cjs", "*.mjs", "*.jsx", "*.ts", "*.cts", "*.mts", "*.tsx"]
+check = ["--no-warn-ignored", "{files}"]
+fix   = ["--no-warn-ignored", "--fix", "{files}"]
+config_args = ["--config", "{config}"]
+serial = true
+npm   = "eslint@{version}"
+
+# The type check of the project a tsconfig.json describes; nothing is
+# written. `args` name the project: ["-p", "<dir>"].
+[tsc]
+check = ["--noEmit"]
+npm   = "typescript@{version}"
 
 # Given every file; it skips the kinds it does not format.
 [prettier]
@@ -136,7 +227,7 @@ config_args = ["--config", "{config}"]
 npm   = "prettier@{version}"
 
 [markdownlint]
-files = ["*.md"]
+files = ["*.md", "*.markdown"]
 check = ["{files}"]
 fix   = ["--fix", "{files}"]
 config_args = ["--config", "{config}"]
@@ -187,12 +278,15 @@ image = "ghcr.io/google/osv-scanner:v{version}"
 image_path = "/osv-scanner"
 
 # The manifest's `config` names the rules: there is no default set, and with
-# --metrics=off semgrep fetches none of its own choosing. No subcommand, as
-# for osv-scanner: `scan` is the default one. Asked its version alone,
+# the metrics off semgrep fetches none of its own choosing. They are turned
+# off by the variable, since --metrics may be given once: it is the
+# manifest's to give. No subcommand, as for osv-scanner: `scan` is the
+# default one. Asked its version alone,
 # semgrep first looks for a newer one, for over a minute with no network.
 [semgrep]
 version_args = ["--version", "--disable-version-check"]
-check = ["--error", "--metrics=off", "--disable-version-check"]
+check = ["--error", "--disable-version-check"]
+env   = { SEMGREP_SEND_METRICS = "off" }
 config_args = ["--config", "{config}"]
 pip   = "semgrep=={version}"
 
@@ -221,40 +315,78 @@ rustup = "rustfmt"
 # cargo's rewrites source beyond its format, and passes what it leaves.
 [clippy]
 bin   = "cargo"
-check = ["clippy", "--workspace", "--all-targets", "{files}", "--", "-D", "warnings"]
+check = ["clippy", "{packages}", "--all-targets", "{args}", "--", "-D", "warnings"]
 version_bin = "rustc"
 rustup = "clippy"
+
+# Coverage of a cargo project: it builds and runs the tests and writes what
+# its `args` ask for. It calls the llvm-cov of the Rust toolchain, whose
+# component llvm-tools-preview is the project's to install with cargo.
+# Started without a terminal it would install a missing one by itself: the
+# variable has it stop and name the component.
+[cargo-llvm-cov]
+check = ["llvm-cov"]
+env   = { CARGO_LLVM_COV_SETUP = "no" }
+version_args = ["llvm-cov", "--version"]
+archive      = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v{version}/cargo-llvm-cov-{machine}-unknown-linux-gnu.tar.gz"
+archive_path = "cargo-llvm-cov"
+
+[cargo-test]
+bin   = "cargo"
+check = ["test", "{packages}"]
+version_bin = "rustc"
+rustup = "cargo"
+
+# The flags are cargo's own setting and not RUSTDOCFLAGS, which takes the
+# place of any a project's .cargo/config.toml gives. Where the environment
+# sets that variable, or its encoded form, whose separator is the unit
+# separator, cargo reads it and not the setting: the flags are added to it.
+[cargo-doc]
+bin   = "cargo"
+check = ["doc", "{packages}", "--no-deps", "--config", 'build.rustdocflags=["-D", "warnings"]']
+env_add = { RUSTDOCFLAGS = " -D warnings", CARGO_ENCODED_RUSTDOCFLAGS = "\u001f-D\u001fwarnings" }
+version_bin = "rustc"
+rustup = "cargo"
+
+# Reads the Cargo.lock of the directory it runs in, and fetches the advisory
+# database at every run. The release has a static build for one of the two
+# architectures only, so the image takes the other kind for both.
+[cargo-audit]
+check = ["audit"]
+archive      = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v{version}/cargo-audit-{machine}-unknown-linux-gnu-v{version}.tgz"
+archive_path = "cargo-audit-{machine}-unknown-linux-gnu-v{version}/cargo-audit"
 
 # --- Syntax checks from the pre-commit-hooks Python package ---------------
 
 [check-json]
 files = ["*.json"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-toml]
 files = ["*.toml", "**/Cargo.lock", "**/poetry.lock", "**/uv.lock"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-xml]
 files = ["*.xml"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-yaml]
 files = ["*.yaml", "*.yml", "**/.clang-format", "**/.clang-tidy"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 [check-docstring-first]
 files = ["*.py"]
+shebang = ["python", "python3"]
 check = ["{files}"]
-probe_pip = true
+version_args = []
 pip   = "pre-commit-hooks=={version}"
 
 # --- Built in: text files only, a file with a NUL byte is left alone ------
@@ -270,6 +402,12 @@ builtin = true
 files = ["*"]
 check = ["builtin", "mixed-line-ending", "{files}"]
 fix   = ["builtin", "mixed-line-ending", "--fix", "{files}"]
+
+[end-of-file-fixer]
+builtin = true
+files = ["*"]
+check = ["builtin", "end-of-file-fixer", "{files}"]
+fix   = ["builtin", "end-of-file-fixer", "--fix", "{files}"]
 
 # --- Built in: what git records -------------------------------------------
 # The first two are given files; the others read the index themselves.
@@ -300,11 +438,28 @@ check = ["builtin", "forbid-new-submodules"]
 # apt takes `=<version>*` as a package version that begins so, and fails
 # the image build where the base's release carries no such version.
 
+# The distributions carry UPX years behind its releases, so it is taken
+# from the release itself.
 [upx]
-apt   = "upx-ucl={given}*"
+archive      = "https://github.com/upx/upx/releases/download/v{version}/upx-{version}-{arch}_linux.tar.xz"
+archive_path = "upx-{version}-{arch}_linux/upx"
 
+# graphviz holds dot, which Doxygen draws its graphs with and takes to be
+# there unless told otherwise.
 [doxygen]
-apt   = "doxygen={given}*"
+config_args = ["{config}"]
+apt   = "graphviz doxygen={given}*"
 
 [ccache]
 apt   = "ccache={given}*"
+
+# ccache compiles no Rust: a cargo build is cached by sccache.
+[sccache]
+apt   = "sccache={given}*"
+
+# The package holds llvm-profdata beside llvm-cov, and both are the
+# version of the Clang that wrote the profiles they read.
+[llvm-cov]
+apt   = "llvm-{major}"
+apt_key  = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+apt_repo = "https://apt.llvm.org/{codename}/ llvm-toolchain-{codename}-{major} main"

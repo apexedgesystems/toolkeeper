@@ -11,6 +11,270 @@ entry that begins with **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `toolkeeper_init(NO_TARGETS)` and `toolkeeper cmake --no-targets`, which
+  say where the tools are and define no target, for a project whose own
+  entry calls toolkeeper for its checks.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper list --catalogue`, which prints the commands a project calls
+  for each catalogue tool and for its compiler's flags, and reads no
+  manifest.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper flags sanitizers`, a command that prints the flags of a
+  sanitizer build for a C or C++ compiler, or for rustc with `--rust`;
+  `toolkeeper_sanitizers()` calls it, and stops the configure step when the
+  compiler links no program with them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper command <tool>`, which prints the command line of a tool the
+  build calls, such as ccache ahead of a compiler in a Makefile.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper ccache` and `toolkeeper sccache`, which print or zero the
+  cache's statistics, and for ccache empty it; `sccache` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper clang-tidy`, which runs the manifest's clang-tidy on named
+  sources with the compiler's arguments of the call, CUDA sources among
+  them, for a build without a compile database.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `[image] full_only`, the tools left out of the tools image and installed
+  in the Dockerfile's stage `full`, which the compose service
+  `toolkeeper-full` runs; the action's `service` input chooses it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `--on-finding <policy>` of `toolkeeper run` and `toolkeeper clang-tidy`,
+  which makes the findings of one run fail it or only be reported, whatever
+  the manifest says.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper sbom --output <file>`, which writes a CycloneDX bill of
+  materials of the project with the manifest's Trivy.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `ruff` and `ruff-format` are in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cargo-test`, `cargo-doc` and `cargo-audit` are in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A Rust tool takes its version from the project's `rust-toolchain.toml`,
+  and the image installs the components that file names.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `copy` in a tool's table, which runs a scanner that reads a directory
+  whole on the project's files alone, or at a commit on the staged ones.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `dir` in a tool's table, the directory a tool that runs once runs in.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_ccache()`, `toolkeeper_clang_tidy()` and
+  `toolkeeper_clang_tidy_cuda()`, CMake functions that start the compiler
+  through the manifest's ccache and run its clang-tidy beside each compile
+  and on a target's CUDA sources.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper upx --unpack` and `--test`, which unpack a packed file and
+  check that one unpacks whole.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_coverage()` and `toolkeeper_coverage_report()`, CMake
+  functions that build with Clang's coverage instrumentation and define a
+  target that writes the report and, with `FLOORS`, fails on a figure under
+  one; `llvm-cov` is in the catalogue.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_doxygen()`, a CMake function that defines a documentation
+  target from the manifest's Doxyfile: one set of pages, or with `PER` one
+  for each library, linked to each other under an index page.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper doxygen` counts Doxygen's warnings, fails on them with
+  `--warnings-as-errors`, and generates only what has changed or is gone.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper coverage --input`, which reads the figures of an LCOV file
+  or of llvm-cov's summary, and `--floor`, `--group` and `--summary`, which
+  hold figures to a least percentage, print them for each directory named
+  and append them to a CI job summary.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper flags coverage`, which prints Clang's instrumentation flags,
+  with `--profiles` those that have each program write one profile into
+  that directory, and `toolkeeper coverage --clean`, which removes earlier
+  runs' profiles.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cargo-llvm-cov` is in the catalogue, and a run of it installs no missing
+  component by itself.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper upx`, `toolkeeper doxygen` and `toolkeeper coverage`, the
+  commands those functions run, for a build without CMake.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper cmake --package <dir>`, which writes the package
+  `find_package(Toolkeeper)` reads; the image holds it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A stage `build` in the generated Dockerfile, the share: toolkeeper, its
+  CMake package, the build's tools and an `apt.sh` for them, which an image
+  that builds the project copies in place of the whole tools image.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `apt.sh` takes the names of tools and installs the distribution packages
+  of those alone, for an image that calls only some of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `apt.sh` links `clang-format`, `clang-tidy` and `llvm-cov` in
+  `/opt/toolkeeper/bin` to the numbered executables it installs, for editors
+  and shells that ask for those names.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `run --verbose` prints what a tool given files prints when it passes as
+  well, such as the warnings clang-tidy's configuration does not treat as
+  errors.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_upx()` packs shared and module libraries, and takes
+  `CONFIGURATIONS`, `ALLOW_UNPACKED`, `REQUIRED` and an `OUTPUT` that
+  holds `$<CONFIG>`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper_sanitizers()` takes the sanitizers as arguments, and the
+  short names `asan`, `tsan`, `ubsan`, `msan`, `lsan` and `rtsan`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper image --lock` records the SHA-256 of each release archive the
+  Dockerfile names, and the image build holds the archive to it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `eslint`, `tsc`, `actionlint` and the built-in `end-of-file-fixer` in the
+  catalogue. ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The built-in checks take `--maxkb=<n>`, `--enforce-all`,
+  `--assume-in-merge` and `--fix=lf` in `args`, as the hooks they are named
+  for do. ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `--path <path>` of `toolkeeper run` and `toolkeeper files`, repeatable,
+  which gives the tools only the files under a directory of the project, or
+  one file.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `default_tiers`, the tiers of every tool that is run and names none
+  itself; `tiers = []` keeps a tool out of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `--no-skip` of `toolkeeper run`, with which a selected tool that has no
+  file to read is exit status 2, for a gate that must have checked
+  something.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `optional` in a tool's table: a project command whose program is not
+  installed is skipped, and the run says so, where it could only be written
+  to pass.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+### Changed
+
+- **Breaking:** `toolkeeper run --fix` checks with each tool that has no
+  fix mode, after the fixers, where it skipped it: one call fixes what can
+  be fixed and exits 1 on what is left.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The shell and Python tools are also given each executable
+  file whose first line names their interpreter, such as a script without
+  an extension, and markdownlint reads `*.markdown`. Give the tool `files`
+  or `exclude` to leave one out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `cppcheck` is given every file in one process, which finds a
+  class defined twice whatever `--jobs` is, and reads `*.c` and `*.tpp` files
+  too. Set `files` to leave some out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `include-what-you-use` has findings for a file it could not
+  read for its precompiled header, where it passed. Give `--build-dir` a
+  build without precompiled headers. It reads the database's `*.c` files too.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A Python tool whose environment lacks a `with` package is
+  unusable, and `doctor` says so, where it ran without its plugin. Install
+  the package beside the tool.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The black check reads `*.pyi` files as well. Give
+  `files = ["*.py"]` to leave them out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The image installs nothing for a tool whose `bin` is a path
+  in the project, such as `node_modules/.bin/prettier`. Name the executable
+  without a directory to have the image's.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `config` on a catalogue tool that has no config flag, such
+  as `shellcheck` or `upx`, is refused, where it did nothing. Name the file
+  in `args`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A Rust tool's `version` that disagrees with the project's
+  `rust-toolchain.toml` is refused. Leave `version` out.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The clang-tidy check no longer passes
+  `--warnings-as-errors=*`: it fails on what the project's configuration
+  treats as an error, as the build's own clang-tidy does. Give
+  `args = ["--warnings-as-errors=*"]` to fail on every warning.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** A tool that needs the compile database is given, of its
+  files, those the database holds. It is skipped when the database holds
+  none of them, and unusable with one that holds no file of the project.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** With `OUTPUT`, `toolkeeper_upx()` packs a copy the build
+  keeps up to date, by the target `<target>-upx` of `all`, where the copy
+  was written at each link. Write `OUTPUT` as a path, with `$<CONFIG>` and
+  no other generator expression, and build `<target>-upx` for the copy.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `toolkeeper_upx()` packs with the manifest's UPX and no
+  other, in every build: the `TOOLKEEPER_UPX` option and the
+  `-DTOOLKEEPER_UPX_EXECUTABLE=<path>` override are gone. Name UPX in the
+  manifest, and give `CONFIGURATIONS` to pack in some builds only.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** Where the manifest's UPX is not usable `toolkeeper_upx()`
+  packs nothing and says so, where the configure step stopped. Give
+  `REQUIRED` to stop it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The image takes UPX from its release archive, not from the
+  distribution's `upx-ucl` package, and `image` refuses a `[tool.upx]`
+  without a `version`. Give the version of a UPX release, such as `5.1.0`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** The tools image installs the distribution package of no
+  tool that needs the project's build (doxygen, ccache, llvm-cov,
+  clang-tidy, include-what-you-use): the share's `apt.sh` installs it, in
+  the image that builds the project.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- **Breaking:** `toolkeeper cmake` refuses a manifest whose `args` or
+  `config` path for clang-tidy, ccache, doxygen, llvm-cov or upx would not
+  each stay one word of a CMake list: a semicolon or line break, more of
+  one square bracket than of the other, or a backslash at the end.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- A refused command line says what to do instead: the commands an option
+  belongs to, or the calls for a tool that is no command.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper doctor` asks the tools their versions at the same time, and
+  not one after another.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- In the generated image a new version of one tool runs no other kind of
+  tool's installer again, and the large directories come ahead of the
+  single executables.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The clang-tidy check reads C sources, `*.c`, as well.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `[tool.semgrep]` takes `--metrics` in its `args`, which
+  `config = "auto"` needs; the usage reports stay off without it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `cmake-format` lays out a call of the CMake module's functions by its
+  keywords: run `--fix` once where a project declared none of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper run --staged` and the commit hook set the unstaged changes
+  aside while the tools run and put them back after, where they refused a
+  partly staged file: a commit of part of a file is checked as it is staged.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper install-hooks` replaces the hook that pre-commit generates,
+  where it stopped at it, and writes no hook when it cannot write each.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The image hook runs in a linked worktree, where it stopped. Run
+  `toolkeeper install-hooks --image` again.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The CMake module is `Toolkeeper.cmake` and one file beside it for each
+  tool a build calls, which it includes: a project that copied the one
+  file copies the `cmake` directory.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+- `toolkeeper image`: the compose service is on docker's default bridge,
+  so a run makes no network, and a host with no address range left for one
+  more can run a check. Write the files again.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
+### Fixed
+
+- `run --jobs` bounds black and flake8, which each started a process for
+  every core in every batch. Give a `jobs` setting of flake8's in `args`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- An executable the generated image copies from a published image belongs
+  to root and is writable by root alone, whatever its own image gives it.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `-p` given to `clippy` checks the package it names, where the whole
+  workspace was checked.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `files` on `clippy` says when it runs, as for any tool that reads the
+  whole project, where the files were passed to cargo and refused.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The configure step warns of a missing compile database only where the
+  project leaves `CMAKE_EXPORT_COMPILE_COMMANDS` unset, where it also warned
+  a project that sets it after `toolkeeper_init()`.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

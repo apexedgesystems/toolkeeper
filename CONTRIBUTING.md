@@ -35,12 +35,13 @@ contribution follows.
 
 - Rust, at the version [rust-toolchain.toml](rust-toolchain.toml) pins.
   rustup installs it on the first `cargo` command.
-- git, Bash, Python 3, GNU make, and CMake 3.24 or newer with a C compiler,
-  for the edge cases in the `build` tier, run as an ordinary user and not
-  as root. The compiler needs its UndefinedBehaviorSanitizer runtime: the
-  cases build through the sanitizer helper.
-- Docker with the compose plugin, only for the format tier and for work on
-  image generation.
+- git, Bash, Python 3, GNU make, Ninja, and CMake 3.24 or newer with a C
+  and a C++ compiler, for the edge cases in the `build` tier, run as an
+  ordinary user and not as root. The C compiler needs its
+  UndefinedBehaviorSanitizer runtime: the cases build through the sanitizer
+  helper.
+- Docker with the compose plugin, only for the format tier, the share tier
+  and work on image generation.
 
 ---
 
@@ -70,32 +71,50 @@ the tools are on the host, and the same command run in the image with
 
 The edge cases in [examples/edge/check.sh](examples/edge/check.sh) make a
 new git repository per case and need no check tool installed, only the
-programs of section 2. The script clears git's environment before it
-touches a repository, so it is safe to start from a git hook; its last section
-starts the script itself with a calling repository in the environment, once
-passing and once failing, and checks that repository's index and staged
-content are the same bytes afterwards. A change to behavior adds a case; a
+programs of section 2. Its sections, each under a `# --- ... ---` heading,
+run beside one another, each as a script of its own in its own directory, so
+a section shares no file, variable or function with another. The script
+clears git's environment before it touches a repository, so it is safe to
+start from a git hook: each section is started with the environment of a
+calling repository, whose index and staged content must be the same bytes
+afterwards. Each section also runs with a toolkeeper that fails every call,
+and must then have a row that fails. A change to behavior adds a case; a
 case is worth having only once it has been seen to fail without the change.
 
 The `build` tier starts the script, and so does
 `bash examples/edge/check.sh "$PWD/target/release/toolkeeper" <new directory>`
 on its own; its last line counts the rows that passed and failed, and it
-exits 1 when any failed. A row is one call of `expect`. Most assert what
+exits 1 when any failed. A third argument, such as `upx`, runs only the
+sections whose heading holds that text. To stop a run, signal its process id:
+another checkout's run has the same command line, which `pkill -f` would
+match too. A row is one call of `expect`. Most assert what
 toolkeeper does. A row whose label begins `setup:` checks the conditions
 a case rests on, such as that the system refuses a chain of links, and
-nothing toolkeeper does; it fails the run as any other row does.
+nothing toolkeeper does; it fails the run as any other row does. The tier
+starts the script a second time with `CMAKE_GENERATOR=Ninja`, which runs the
+sections that configure or build with CMake, so their projects are built by
+each of the two generators.
+
+The `share` tier builds [examples/build_demo](examples/build_demo) the way
+a project is built: it generates that example's Dockerfile, builds the
+share from it, builds the example's own image, which copies the share, and
+there configures, builds and tests the example and checks what each tool
+its build called did. It needs docker, the network, and the image
+`toolkeeper:dev` of the first command above. A change to a CMake function,
+to a command it runs or to the share is run through it.
 
 ---
 
 ## 4. Quality Gates
 
-Every pull request runs three jobs. Each has a local command.
+Every pull request runs four jobs. Each has a local command.
 
-| CI job                             | Runs                                                              | Locally                                                                                 |
-| ---------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Clippy, tests, docs and edge cases | The `build` tier                                                  | `target/release/toolkeeper run --tier build`                                            |
-| Format and lint (tools image)      | `image --check`, then the `format` tier in image, with no network | `target/release/toolkeeper image --check`; the compose commands of section 3            |
-| Dependency advisories              | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit`, then `target/release/toolkeeper run --tier audit` |
+| CI job                                      | Runs                                                              | Locally                                                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Clippy, tests, docs and edge cases          | The `build` tier                                                  | `target/release/toolkeeper run --tier build`                                                             |
+| Format and lint (tools image)               | `image --check`, then the `format` tier in image, with no network | `target/release/toolkeeper image --check`; the compose commands of section 3                             |
+| Dependency advisories                       | The `audit` tier: `cargo audit` on `Cargo.lock`                   | `cargo install --locked cargo-audit@0.23.0`, then `target/release/toolkeeper run --tier audit`           |
+| Build example (image that copies the share) | The `share` tier: the build example, built in its own image       | `docker build -f dist.Dockerfile -t toolkeeper:dev .`, then `target/release/toolkeeper run --tier share` |
 
 ---
 
@@ -118,15 +137,19 @@ using a release depends on:
 - the names of the generated files, the lock file among them, of the
   targets in the CMake and make fragments, and of the variables those
   fragments read;
-- the `toolkeeper_init()`, `toolkeeper_upx()` and `toolkeeper_sanitizers()`
-  CMake functions and the cache variables they and the fragment read or
-  set: `TOOLKEEPER_EXECUTABLE`, `TOOLKEEPER_UPX`, `TOOLKEEPER_SANITIZER` and
+- the functions of the CMake module, which the README's CMake section
+  lists, the package `find_package(Toolkeeper)` reads, and the cache
+  variables the functions and the fragment read or set:
+  `TOOLKEEPER_EXECUTABLE`, `TOOLKEEPER_SANITIZER` and
   `TOOLKEEPER_<NAME>_EXECUTABLE`;
 - the generated image's tools directory `/opt/toolkeeper`, with its
-  `apt.sh` and the four directories its path line names, which another
-  image copies, runs and names;
-- the generated compose file's service `toolkeeper`, its `/work` mount, and
-  the variables it and the Dockerfile read: `TOOLKEEPER_IMAGE`,
+  `apt.sh`, its CMake package under `lib/cmake/Toolkeeper` and the four
+  directories its path line names, which another image copies, runs and
+  names, and the generated Dockerfile's stages `build`, which holds the
+  part of that directory a build calls, and `full`;
+- the generated compose file's services `toolkeeper` and
+  `toolkeeper-full`, their `/work` mount, and the variables they and the
+  Dockerfile read: `TOOLKEEPER_IMAGE`,
   `TOOLKEEPER_UID`, `TOOLKEEPER_GID` and the build argument `TOOLKEEPER`;
 - the inputs of the GitHub action.
 
@@ -219,6 +242,11 @@ Describe the final change, not the path to it.
   issue, or leave it out.
 - Comments and documents say what the code does and why it is shaped
   that way, never how it used to be.
+- The executable is the API and the CMake module a binding of it: what a
+  project does with a tool is a command of toolkeeper's, and a CMake
+  function writes no option of the tool's. The tests in
+  [api.rs](crates/toolkeeper/src/api.rs) hold both, and list the compiler
+  options a function still writes.
 - New behavior comes with tests; a fix comes with the test that fails
   without it.
 - [README.md](README.md) is the one document of the tool. Update it in the
@@ -235,7 +263,7 @@ under those terms.
 ## 6. Review and Merge
 
 - Every pull request is reviewed by a maintainer (see
-  [CODEOWNERS](.github/CODEOWNERS)) and must pass all three jobs.
+  [CODEOWNERS](.github/CODEOWNERS)) and must pass all four jobs.
 - Keep a pull request small and on one theme; unrelated changes go in
   separate pull requests.
 - Pull requests are squash-merged, so the branch history does not need to

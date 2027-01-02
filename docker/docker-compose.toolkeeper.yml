@@ -5,11 +5,12 @@
 name: toolkeeper
 services:
   toolkeeper:
-    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:edd0f5bbee632083
+    image: ${TOOLKEEPER_IMAGE:-toolkeeper-tools}:4df09a435cd813ba
     build:
       context: .
       dockerfile: toolkeeper.Dockerfile
     init: true
+    network_mode: bridge
     user: "${TOOLKEEPER_UID:-1000}:${TOOLKEEPER_GID:-1000}"
     environment:
       HOME: /tmp

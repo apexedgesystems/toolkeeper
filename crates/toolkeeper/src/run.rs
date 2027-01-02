@@ -1,9 +1,9 @@
 //! Finding the tools, choosing the files and running the checks.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::BufRead as _;
-use std::os::fd::{AsFd as _, BorrowedFd};
+use std::io::{BufRead as _, Read as _};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::git;
-use crate::manifest::{OnFinding, Project, Recipe, Tool};
+use crate::manifest::{Absent, OnFinding, Place, Project, Recipe, Tool};
 use crate::report::{Entry, Report};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -43,6 +43,9 @@ const NAMED_FILES: usize = 16;
 /// line unless told otherwise, and below every system's limit.
 const BATCH_BYTES: usize = 128 * 1024;
 
+/// The most of a file read for the line that names its interpreter.
+const SHEBANG_BYTES: u64 = 256;
+
 /// The most of a whole-project tool's output kept for the report and the
 /// summary, in bytes. What it prints beyond that still reaches the terminal,
 /// and of each line there the end is kept, a byte, which the summary counts.
@@ -57,6 +60,18 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// process holds the pipe open.
 const GRACE: Duration = Duration::from_millis(500);
 
+/// The names of a cmake-format configuration file, in the order that tool
+/// looks for them in a directory.
+const CMAKE_FORMAT: [&str; 7] = [
+    ".cmake-format",
+    ".cmake-format.py",
+    ".cmake-format.json",
+    ".cmake-format.yaml",
+    "cmake-format.py",
+    "cmake-format.json",
+    "cmake-format.yaml",
+];
+
 /// The first failure to write output that is toolkeeper's own to deliver.
 static LOST: OnceLock<String> = OnceLock::new();
 
@@ -69,13 +84,32 @@ pub struct Ctx {
     pub fix: bool,
     /// The files staged for commit, when tools are given only those.
     pub staged: Option<Vec<String>>,
+    /// The directories and files, as paths from the root, that tools are
+    /// given files under. Empty: the whole project.
+    pub paths: Vec<String>,
     /// Arguments added to the one selected tool, ahead of its file list.
     pub extra: Vec<String>,
     /// Keep what tools without a file list print, for a report. They still
     /// print as they go.
     pub capture: bool,
+    /// What a finding does in this run, in place of each tool's own.
+    pub on_finding: Option<OnFinding>,
+    /// Show what a tool that is given files prints when it passes as well.
+    pub verbose: bool,
+    pub idle: Idle,
     pub jobs: usize,
 }
+
+/// What a tool with no file to read is to a run: passed over, or the run's
+/// failure, for a gate that must have checked something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    Skips,
+    Fails,
+}
+
+/// Why a tool the build calls, which has no check, is skipped by a run.
+const PROVIDED: &str = "provided, not run";
 
 /// What became of one tool in a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +121,34 @@ pub enum Outcome {
     Unusable(String),
     /// Nothing for the tool to do, such as no matching file.
     Skipped(&'static str),
+}
+
+impl Outcome {
+    /// What two calls of one tool come to: one that did not run to its end
+    /// outranks one with findings, and the first of two such stands.
+    fn and(self, next: Self) -> Self {
+        if next == Self::Pass || matches!(self, Self::Unusable(_)) {
+            self
+        } else {
+            next
+        }
+    }
+}
+
+/// The project's files that a run's tools may be given.
+#[derive(Default)]
+struct Scope {
+    /// In path order.
+    files: Vec<String>,
+    /// The interpreter each script among them names on its first line.
+    scripts: HashMap<String, String>,
+}
+
+/// One entry of a compile database, as far as it is read here.
+#[derive(serde::Deserialize)]
+struct Compiled {
+    directory: PathBuf,
+    file: PathBuf,
 }
 
 /// Bounds how many tool processes run at once, across every tool.
@@ -141,33 +203,80 @@ fn executable(path: &Path) -> bool {
         && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS) != Err(rustix::io::Errno::ACCESS)
 }
 
-/// The version of the Python package that installed the script `bin`, asked
-/// of the interpreter the script names on its first line.
-fn pip_version(bin: &Path, package: &str) -> Option<String> {
+/// The program the first line of the file at `path` has run it: `sh` for
+/// `#!/bin/sh`, and for `#!/usr/bin/env -S bash -e` what `env` starts.
+fn interpreter(path: &Path) -> Option<String> {
+    let mut first = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(SHEBANG_BYTES).read_to_end(&mut first).ok()?;
+    let first = String::from_utf8_lossy(first.split(|&b| b == b'\n').next()?);
+    let mut words = first.strip_prefix("#!")?.split_whitespace();
+    let name = |word: &str| word.rsplit('/').next().map(str::to_owned);
+    match name(words.next()?)? {
+        env if env == "env" => name(words.find(|w| !w.starts_with('-') && !w.contains('='))?),
+        program => Some(program),
+    }
+}
+
+/// What the Python program `code` prints when the interpreter the script
+/// `bin` names on its first line runs it with `args`. Nothing when that is
+/// a shell, which would read the code as commands.
+fn ask_python(bin: &Path, code: &str, args: &[&str]) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(bin).ok()?)
         .read_line(&mut line)
         .ok()?;
     let mut python = line.strip_prefix("#!")?.split_whitespace();
-    let name = package.split(['=', '{', '[']).next()?;
+    if python.clone().any(|word| word.ends_with("sh")) {
+        return None;
+    }
     let query = output(
         Command::new(python.next()?)
             .args(python)
-            .args([
-                "-c",
-                "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))",
-                name,
-            ])
+            .args(["-c", code])
+            .args(args)
             .stdin(Stdio::null()),
     );
     let out = query.ok().filter(|o| o.status.success())?;
-    version_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The version of the Python package that installed the script `bin`.
+fn pip_version(bin: &Path, package: &str) -> Option<String> {
+    let name = package.split(['=', '{', '[']).next()?;
+    let code = "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))";
+    version_in(&ask_python(bin, code, &[name])?).map(str::to_owned)
+}
+
+/// The name of the Python package `package` asks for, when the text says it
+/// without a condition: a requirement with a marker may be one pip leaves
+/// out, and an address or a path names no package.
+fn package_name(package: &str) -> Option<&str> {
+    let inside = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let (name, rest) = package.split_at(package.find(|c| !inside(c)).unwrap_or(package.len()));
+    let named = rest.is_empty() || rest.starts_with(['[', '<', '>', '=', '!', '~', '@', ' ']);
+    (named && !rest.contains(';') && name.contains(char::is_alphanumeric)).then_some(name)
+}
+
+/// Whether cargo's arguments `args` select packages, with `-p` or
+/// `--package`. Those after a `--` are another program's.
+pub fn names_package(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a.starts_with("-p") || a == "--package" || a.starts_with("--package="))
 }
 
 /// The arguments of one invocation of `tool` over `files`: `template` with
-/// its placeholders filled in and the run's extra arguments added, ahead of
-/// the first file list or, without one, at the end.
-fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<String> {
+/// its placeholders filled in, `{root}` with `root`, and the run's extra
+/// arguments added, at `{args}`, else ahead of the first file list or,
+/// without one, at the end.
+fn expand(
+    template: &[String],
+    tool: &Tool,
+    ctx: &Ctx,
+    root: &Path,
+    files: &[String],
+) -> Vec<String> {
     let build = ctx
         .build_dir
         .as_deref()
@@ -175,11 +284,28 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         .unwrap_or_default();
     let mut args = Vec::with_capacity(template.len() + ctx.extra.len() + files.len());
     let mut extra = ctx.extra.as_slice();
+    // cargo ignores a `-p` beside `--workspace`, so the whole workspace is
+    // asked for only where no package is.
+    let some = names_package(template) || names_package(extra);
+    // A tool that runs elsewhere than in the root is given its config by a
+    // path that leads there from anywhere.
+    let config = tool.config.as_deref().map(|c| match tool.place {
+        Place::Dir(_) | Place::Copy => ctx.root.join(c).to_string_lossy().into_owned(),
+        Place::Root => c.to_owned(),
+    });
+    let config = config.unwrap_or_default();
+    let placed = template.iter().any(|a| a == "{args}");
     for a in template {
-        if a == "{files}" {
+        if a == "{args}" {
+            args.extend_from_slice(std::mem::take(&mut extra));
+        } else if a == "{packages}" {
+            args.extend((!some).then(|| "--workspace".to_owned()));
+        } else if a == "{files}" {
             // Options go ahead of the paths: some tools stop reading them at
             // the first path.
-            args.extend_from_slice(std::mem::take(&mut extra));
+            if !placed {
+                args.extend_from_slice(std::mem::take(&mut extra));
+            }
             // A path is never read as an option: `-x` is passed as `./-x`.
             args.extend(files.iter().map(|f| {
                 if f.starts_with('-') {
@@ -191,8 +317,8 @@ fn expand(template: &[String], tool: &Tool, ctx: &Ctx, files: &[String]) -> Vec<
         } else {
             args.push(
                 a.replace("{build_dir}", &build)
-                    .replace("{root}", &ctx.root.to_string_lossy())
-                    .replace("{config}", tool.config.as_deref().unwrap_or_default()),
+                    .replace("{root}", &root.to_string_lossy())
+                    .replace("{config}", &config),
             );
         }
     }
@@ -218,6 +344,15 @@ fn passed(tool: &Tool, status: ExitStatus, said: &[u8]) -> Result<Outcome, Strin
         Some(0) => Outcome::Pass,
         Some(_) => Outcome::Findings,
         None => Outcome::Unusable(format!("ended by {status}")),
+    })
+}
+
+/// Whether `tool` says in `said` that it gave up on a file, which its exit
+/// status does not tell.
+fn unread(tool: &Tool, said: &[u8]) -> bool {
+    tool.unread.as_ref().is_some_and(|mark| {
+        said.split(|&byte| byte == b'\n')
+            .any(|line| line.starts_with(mark.as_bytes()))
     })
 }
 
@@ -300,8 +435,9 @@ fn output(command: &mut Command) -> std::io::Result<Output> {
 /// Run `bin` over `files` in parallel batches, each process holding a slot.
 /// Returns the worst of the batches' outcomes, and the failing batches'
 /// output in file order; an error when a batch could not be started or a
-/// built-in check did not complete. A serial tool is given every file in one invocation, and when
-/// they do not fit one command line the error is the system's.
+/// built-in check did not complete. A serial tool is given every file in one
+/// invocation, and when they do not fit one command line the error is the
+/// system's.
 fn run_batches(
     bin: &Path,
     template: &[String],
@@ -338,22 +474,27 @@ fn run_batches(
             let out = slots.hold(|| {
                 output(
                     Command::new(bin)
-                        .args(expand(template, tool, ctx, batch))
+                        .args(expand(template, tool, ctx, &ctx.root, batch))
+                        .envs(tool.environment())
                         .current_dir(&ctx.root)
                         .stdin(Stdio::null()),
                 )
             });
-            // A passing batch's output is dropped here: only a failing
-            // one is shown.
+            // A passing batch's output is dropped here unless the run
+            // asked for it: only a failing one is shown.
             let cell = out
                 .map_err(|e| format!("{}: {e}", bin.display()))
                 .and_then(|o| {
-                    if o.status.success() {
+                    let unread = unread(tool, &o.stdout) || unread(tool, &o.stderr);
+                    if o.status.success() && !unread && !ctx.verbose {
                         return Ok((Outcome::Pass, Vec::new()));
                     }
                     let mut said = o.stdout;
                     said.extend_from_slice(&o.stderr);
-                    Ok((passed(tool, o.status, &said)?, said))
+                    Ok(match passed(tool, o.status, &said)? {
+                        Outcome::Pass if unread => (Outcome::Findings, said),
+                        outcome => (outcome, said),
+                    })
                 });
             results.lock().expect("no thread panics holding it")[i] = Some(cell);
         }
@@ -377,10 +518,7 @@ fn run_batches(
         .flatten()
     {
         let (outcome, mut text) = cell?;
-        // A batch that did not run to its end outranks one with findings.
-        if outcome != Outcome::Pass && !matches!(worst, Outcome::Unusable(_)) {
-            worst = outcome;
-        }
+        worst = worst.and(outcome);
         // The first output is taken as it is and not copied.
         if shown.is_empty() {
             shown = text;
@@ -391,7 +529,87 @@ fn run_batches(
     Ok((worst, shown))
 }
 
-/// Run a tool that takes no file list, once, in the project root. Its output
+/// Run `bin` over `files` as [`run_batches`] does, with the functions of the
+/// CMake module declared to it in a configuration file of their own.
+///
+/// A tool given a configuration file looks for no other, so the one it would
+/// have found for a file, the nearest at or above the file's directory, is
+/// named after it: what both say is then the project's. Files with different
+/// ones are different calls. A command that names a file already is given
+/// the declarations and that one.
+///
+/// The declarations are in memory, under a name that only this process and
+/// those it starts can open, so a run leaves no file behind.
+fn run_declared(
+    bin: &Path,
+    (declares, template): (&str, &[String]),
+    tool: &Tool,
+    ctx: &Ctx,
+    slots: &Slots,
+    files: &[String],
+) -> Result<(Outcome, Vec<u8>), String> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::io::Write as _;
+    let failed = |e: std::io::Error| format!("the declarations for cmake-format: {e}");
+    let memory = memfd_create("toolkeeper", MemfdFlags::empty()).map_err(|e| failed(e.into()))?;
+    let mut memory = std::fs::File::from(memory);
+    memory
+        .write_all(crate::emit::declarations().as_bytes())
+        .map_err(failed)?;
+    let option = |path: &str| format!("{declares}{path}");
+    let module = option(&format!("/proc/self/fd/{}", memory.as_raw_fd()));
+
+    let chosen = |arg: &String| arg.starts_with("-c") || arg.starts_with("--config");
+    let chosen = template.iter().chain(&ctx.extra).any(chosen);
+    let nearest = |file: &String| {
+        let path = ctx.root.join(file);
+        let mut dirs = path.ancestors().skip(1).filter(|_| !chosen);
+        dirs.find_map(|dir| {
+            let mut paths = CMAKE_FORMAT.iter().map(|name| dir.join(name));
+            paths.find(|path| path.exists())
+        })
+    };
+    let mut groups: BTreeMap<Option<PathBuf>, Vec<String>> = BTreeMap::new();
+    for file in files {
+        groups.entry(nearest(file)).or_default().push(file.clone());
+    }
+    let (mut worst, mut shown) = (Outcome::Pass, Vec::new());
+    for (config, files) in groups {
+        let mut command = vec![module.clone()];
+        command.extend(config.map(|path| option(&path.to_string_lossy())));
+        command.extend_from_slice(template);
+        let (outcome, mut said) = run_batches(bin, &command, tool, ctx, slots, &files)?;
+        worst = worst.and(outcome);
+        shown.append(&mut said);
+    }
+    Ok((worst, shown))
+}
+
+/// A temporary directory that holds a copy of some of the project's files,
+/// removed when it goes out of scope.
+struct Copied(PathBuf);
+
+impl Copied {
+    fn new(root: &Path, files: &[String]) -> Result<Self, String> {
+        use crate::build::{at, scratch};
+        let copied = Self(scratch()?);
+        for file in files {
+            let to = copied.0.join(file);
+            let dir = to.parent().unwrap_or(&copied.0);
+            std::fs::create_dir_all(dir).map_err(at(dir))?;
+            std::fs::copy(root.join(file), &to).map_err(at(Path::new(file)))?;
+        }
+        Ok(copied)
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run a tool that takes no file list, once, in `dir`. Its output
 /// goes to the terminal as it is produced. With `ctx.capture` it is also
 /// kept: both streams go into one pipe, so their order is the tool's.
 /// Returns an error when the tool could not be started, or is a built-in
@@ -400,13 +618,15 @@ fn run_whole(
     bin: &Path,
     tool: &Tool,
     args: &[String],
+    dir: &Path,
     ctx: &Ctx,
 ) -> Result<(Outcome, Vec<u8>), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", bin.display());
     if !ctx.capture {
         let status = Command::new(bin)
             .args(args)
-            .current_dir(&ctx.root)
+            .envs(tool.environment())
+            .current_dir(dir)
             .stdin(Stdio::null())
             .status()
             .map_err(failed)?;
@@ -417,7 +637,8 @@ fn run_whole(
     // scope once the child is started, so the pipe ends when the child does.
     let mut child = Command::new(bin)
         .args(args)
-        .current_dir(&ctx.root)
+        .envs(tool.environment())
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(failed)?)
         .stderr(writer)
@@ -446,7 +667,7 @@ fn run_whole(
 }
 
 /// Run one tool, or say why it was not run.
-fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
+fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Done {
     let start = Instant::now();
     let done = |outcome, files, output| Done {
         outcome,
@@ -454,11 +675,8 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
         secs: start.elapsed().as_secs_f64(),
         output,
     };
-    let template = match (ctx.fix, &tool.check, &tool.fix) {
-        (_, None, _) => return done(Outcome::Skipped("provided, not run"), 0, Vec::new()),
-        (false, Some(check), _) => check,
-        (true, _, Some(fix)) => fix,
-        (true, _, None) => return done(Outcome::Skipped("no fix mode"), 0, Vec::new()),
+    let Some(template) = tool.command(ctx.fix) else {
+        return done(Outcome::Skipped(PROVIDED), 0, Vec::new());
     };
     if !ctx.extra.is_empty() && tool.recipe == Recipe::Builtin {
         let why = "a built-in check takes no extra arguments".to_owned();
@@ -471,10 +689,27 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     if !tool.files.is_empty() && matched.is_empty() {
         return done(Outcome::Skipped("no matching files"), 0, Vec::new());
     }
+    if tool.absent == Absent::Skipped && tool.locate(&ctx.root).is_none() {
+        return done(Outcome::Skipped("not installed"), 0, Vec::new());
+    }
     // Asking a tool its version starts a process too, so it takes a slot.
     let bin = match slots.hold(|| usable(tool, &ctx.root, ctx.build_dir.as_deref())) {
         Ok(bin) => bin,
         Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
+    };
+    // A tool that reads the compile database is given the files it holds.
+    let matched = match ctx.build_dir.as_deref() {
+        Some(dir) if tool.needs_compile_db && tool.batched(ctx.fix) => {
+            match compiled(&ctx.root, dir, matched) {
+                Ok(held) if held.is_empty() => {
+                    let why = "the compile database holds none of its files";
+                    return done(Outcome::Skipped(why), 0, Vec::new());
+                }
+                Ok(held) => held,
+                Err(why) => return done(Outcome::Unusable(why), 0, Vec::new()),
+            }
+        }
+        _ => matched,
     };
     // With no build directory `{build_dir}` would expand to nothing, and
     // `{build_dir}/x` to `/x`.
@@ -486,10 +721,21 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
     // a long project command shows its progress as it goes. Only a tool that
     // ran to its end can have findings: one that could not be started, one a
     // signal ended, or a built-in check that did not complete, is unusable.
-    let ran = if batched(tool, ctx.fix) {
-        run_batches(&bin, template, tool, ctx, slots, &matched)
+    let ran = if tool.batched(ctx.fix) {
+        match &tool.declares {
+            Some(option) => run_declared(&bin, (option, template), tool, ctx, slots, &matched),
+            None => run_batches(&bin, template, tool, ctx, slots, &matched),
+        }
     } else {
-        run_whole(&bin, tool, &expand(template, tool, ctx, &[]), ctx)
+        let copied = (tool.place == Place::Copy).then(|| Copied::new(&ctx.root, &matched));
+        match copied.transpose() {
+            Ok(copied) => {
+                let root = copied.as_ref().map_or(&*ctx.root, |copied| &copied.0);
+                let args = expand(template, tool, ctx, root, &[]);
+                run_whole(&bin, tool, &args, &tool.workdir(root), ctx)
+            }
+            Err(why) => Err(why),
+        }
     };
     match ran {
         Ok((outcome, output)) => done(outcome, matched.len(), output),
@@ -498,7 +744,7 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &[String], slots: &Slots) -> Done {
 }
 
 /// Starts `work` on a thread of its own within `s`, or gives the system's
-/// reason for granting none. Both callers then do the work themselves.
+/// reason for granting none. Each caller then does the work itself.
 fn start_thread<'scope, T: Send + 'scope>(
     s: &'scope std::thread::Scope<'scope, '_>,
     work: impl FnOnce() -> T + Send + 'scope,
@@ -510,15 +756,26 @@ fn start_thread<'scope, T: Send + 'scope>(
     std::thread::Builder::new().spawn_scoped(s, work)
 }
 
-/// The project's files that tools may be given: those under `root`, or only
-/// the `staged` ones, inside the manifest's `include` when it has one, outside
-/// its `exclude`. Paths are relative to `root`, so a manifest below the
-/// repository's top works.
+/// The project's files that `tools` may be given: those under `root`, or only
+/// the `staged` ones, under one of `paths` when there are any, inside the
+/// manifest's `include` when it has one, outside its `exclude`. Paths are
+/// relative to `root`, so a manifest below the repository's top works.
 fn scope(
     project: &Project,
+    tools: &[&Tool],
     root: &Path,
     staged: Option<Vec<String>>,
-) -> Result<Vec<String>, String> {
+    paths: &[String],
+) -> Result<Scope, String> {
+    // A tool without `files` is given none, and a run of such tools alone
+    // asks git nothing.
+    if tools.iter().all(|t| t.files.is_empty()) {
+        return Ok(Scope::default());
+    }
+    let under = |f: &str, dir: &String| {
+        let rest = f.strip_prefix(dir.as_str());
+        dir.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     // A symlink, or a file below one, is not given to a tool: a fixer
     // would write through it, possibly outside the project.
     // `check-symlinks` reads them from the index.
@@ -528,32 +785,89 @@ fn scope(
         None => git::paths(root, ALL)?,
     };
     for f in listed {
-        if (project.include.is_empty() || project.include.is_match(&f))
+        if (paths.is_empty() || paths.iter().any(|dir| under(&f, dir)))
+            && (project.include.is_empty() || project.include.is_match(&f))
             && !project.exclude.is_match(&f)
             && regular(root, &f, &mut real)?
         {
             files.push(f);
         }
     }
-    Ok(files)
+    // A script is known by its first line, which is read of the files that
+    // may be run, and only for a tool that takes scripts.
+    let mut scripts = HashMap::new();
+    if tools.iter().any(|t| !t.shebang.is_empty()) {
+        for f in &files {
+            let path = root.join(f);
+            if let Some(program) = Some(&path)
+                .filter(|p| executable(p))
+                .and_then(|p| interpreter(p))
+            {
+                scripts.insert(f.clone(), program);
+            }
+        }
+    }
+    Ok(Scope { files, scripts })
 }
 
 /// The files of `scope` that `tool` is given, in path order.
-fn files_for(scope: &[String], tool: &Tool) -> Vec<String> {
-    let given = |f: &&String| tool.files.is_match(f) && !tool.exclude.is_match(f);
-    scope.iter().filter(given).cloned().collect()
+fn files_for(scope: &Scope, tool: &Tool) -> Vec<String> {
+    let script = |f: &String| {
+        scope
+            .scripts
+            .get(f)
+            .is_some_and(|s| tool.shebang.contains(s))
+    };
+    let given = |f: &&String| (tool.files.is_match(f) || script(f)) && !tool.exclude.is_match(f);
+    scope.files.iter().filter(given).cloned().collect()
 }
 
-/// Whether `tool` is given its files, in batches, when it checks or when it
-/// fixes: it has `files`, and that command holds `{files}`. Any other
-/// command runs once, for the whole project; `files` then say which files
-/// make it run.
-fn batched(tool: &Tool, fix: bool) -> bool {
-    let command = if fix { &tool.fix } else { &tool.check };
-    !tool.files.is_empty() && command.iter().flatten().any(|a| a == "{files}")
+/// Of `files`, those the compile database in `build_dir` holds. For any
+/// other a tool that reads the database makes up a command from a
+/// neighbour's, and reports on a compile the build does not make. An entry
+/// is taken as the system resolves it, since a build may have been
+/// configured through a link; `root` and the files under it already are.
+/// An error when the database cannot be read, or holds no file of this
+/// project: it is then another tree's, and leaving every file out would
+/// read as a pass.
+fn compiled(root: &Path, build_dir: &Path, files: Vec<String>) -> Result<Vec<String>, String> {
+    let db = build_dir.join("compile_commands.json");
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", db.display());
+    let text = std::fs::read(&db).map_err(|e| failed(&e))?;
+    let entries: Vec<Compiled> = serde_json::from_slice(&text).map_err(|e| failed(&e))?;
+    let held: HashSet<PathBuf> = entries
+        .iter()
+        .filter_map(|e| e.directory.join(&e.file).canonicalize().ok())
+        .filter(|path| path.starts_with(root))
+        .collect();
+    if held.is_empty() {
+        return Err(format!("{} holds no file of this project", db.display()));
+    }
+    let given = |f: &String| held.contains(&root.join(f));
+    Ok(files.into_iter().filter(given).collect())
 }
 
 /* ----------------------------- API ----------------------------- */
+
+/// What `work` gives for each of `items`, in their order, every one on a
+/// thread of its own. An item the system grants no thread is worked on here.
+pub fn at_once<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|s| {
+        let work = &work;
+        let started: Vec<_> = items
+            .iter()
+            .map(|item| start_thread(s, move || work(item)))
+            .collect();
+        let ended = items
+            .iter()
+            .zip(started)
+            .map(|(item, thread)| match thread {
+                Ok(thread) => thread.join().expect("no item's thread panics"),
+                Err(_) => work(item),
+            });
+        ended.collect()
+    })
+}
 
 /// Write `bytes` to `stream`, which a failure's message calls `name`. A
 /// reader that has gone, such as `head`, is no failure. Any other is, and
@@ -663,17 +977,36 @@ pub fn version_ok(wanted: &str, found: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// The usable binary for `tool`, or why it cannot be run here.
-pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let missing = |bin: &str| format!("`{bin}` is not installed, or not executable");
+/// Why the program `bin` cannot be started.
+fn missing(bin: &str) -> String {
+    format!("`{bin}` is not installed, or not executable")
+}
+
+/// The executable of `tool` itself, at the wanted version when one is
+/// wanted, or why there is none here. It is what a build calls.
+pub fn installed(tool: &Tool, root: &Path) -> Result<PathBuf, String> {
     let bin = tool.locate(root).ok_or_else(|| missing(&tool.bin))?;
+    if let Place::Dir(dir) = &tool.place
+        && !root.join(dir).is_dir()
+    {
+        return Err(format!("its `dir` {dir} is not a directory here"));
+    }
     if let Some(wanted) = tool.version.as_deref() {
-        match tool.installed_version(&bin) {
+        match tool.installed_version(&bin, root) {
             Some(found) if version_ok(wanted, &found) => {}
             Some(found) => return Err(format!("installed {found}, wanted {wanted}")),
             None => return Err("version unknown".to_owned()),
         }
     }
+    match tool.lacks(&bin) {
+        Some(package) => Err(format!("`{package}` is not installed beside it")),
+        None => Ok(bin),
+    }
+}
+
+/// The usable binary for `tool`, or why it cannot be run here.
+pub fn usable(tool: &Tool, root: &Path, build_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let bin = installed(tool, root)?;
     let db = build_dir.map(|d| d.join("compile_commands.json"));
     if tool.needs_compile_db && !db.is_some_and(|p| p.is_file()) {
         return Err("needs compile_commands.json: pass --build-dir".to_owned());
@@ -704,10 +1037,31 @@ impl Tool {
             .or_else(|| which(&self.bin, root))
     }
 
+    /// The first `with` package the Python environment of the installed
+    /// binary says it does not hold. A linter runs without its plugin and
+    /// passes what the plugin would have found. An executable that is no
+    /// Python script has no environment to ask, and then none is missing.
+    pub fn lacks(&self, bin: &Path) -> Option<String> {
+        let names: Vec<&str> = match self.recipe {
+            Recipe::Pip(_) => self.with.iter().filter_map(|p| package_name(p)).collect(),
+            _ => Vec::new(),
+        };
+        if names.is_empty() {
+            return None;
+        }
+        let code = "import importlib.metadata as m, sys\n\
+                    have = {d.metadata['Name'].lower().replace('_', '-').replace('.', '-') \
+                    for d in m.distributions() if d.metadata['Name']}\n\
+                    print(*(n for n in sys.argv[1:] \
+                    if n.lower().replace('_', '-').replace('.', '-') not in have))";
+        let said = ask_python(bin, code, &names)?;
+        said.split_whitespace().next().map(str::to_owned)
+    }
+
     /// The version the installed binary reports, when it reports one. A
     /// query that fails says nothing about the version, whatever it prints.
-    pub fn installed_version(&self, bin: &Path) -> Option<String> {
-        if let (true, Recipe::Pip(package)) = (self.probe_pip, &self.recipe) {
+    pub fn installed_version(&self, bin: &Path, root: &Path) -> Option<String> {
+        if let (true, Recipe::Pip(package)) = (self.version_args.is_empty(), &self.recipe) {
             return pip_version(bin, package);
         }
         let reporter = match &self.version_bin {
@@ -717,6 +1071,7 @@ impl Tool {
         let query = output(
             Command::new(reporter)
                 .args(&self.version_args)
+                .current_dir(self.workdir(root))
                 .stdin(Stdio::null()),
         );
         let out = query.ok().filter(|o| o.status.success())?;
@@ -753,45 +1108,46 @@ pub fn partly_staged(root: &Path, staged: &[String]) -> Result<Vec<String>, Stri
 /// code: 0 clean, 1 a failing tool had findings, 2 a tool could not be run
 /// or output could not be delivered.
 ///
-/// The tools that read files run at the same time when checking, sharing
-/// `ctx.jobs` processes, and one at a time when fixing, since two fixers may
-/// write the same file. Their output is shown in the order of their names.
-/// The tools without a file list then run one at a time with the terminal
-/// attached.
+/// The tools that read files run at the same time, sharing `ctx.jobs`
+/// processes, and their output is shown in the order of their names. The
+/// tools without a file list then run one at a time with the terminal
+/// attached. A run that fixes starts with the tools that have a fix mode,
+/// one at a time, since two may write the same file; the others then check
+/// what those left.
 pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, String> {
     let start = Instant::now();
-    let (reading, whole): (Vec<usize>, Vec<usize>) =
-        (0..tools.len()).partition(|&i| batched(tools[i], ctx.fix));
-    let scope = if tools.iter().all(|t| t.files.is_empty()) {
-        Vec::new()
-    } else {
-        scope(project, &ctx.root, ctx.staged.clone())?
-    };
+    let scope = scope(project, tools, &ctx.root, ctx.staged.clone(), &ctx.paths)?;
     let slots = Slots::new(ctx.jobs);
 
     let mut done: Vec<Option<Done>> = tools.iter().map(|_| None).collect();
-    std::thread::scope(|s| {
-        let (scope, slots) = (&*scope, &slots);
-        // Fixing, a tool starts when the one before has ended. Waiting for
-        // the tools in their order shows their output in that order.
-        for group in reading.chunks(if ctx.fix { 1 } else { usize::MAX }) {
-            let workers: Vec<_> = group
-                .iter()
-                .map(|&i| start_thread(s, move || run_tool(tools[i], ctx, scope, slots)))
-                .collect();
-            for (&i, worker) in group.iter().zip(workers) {
-                // A tool the system grants no thread runs on this one.
-                let result = match worker {
-                    Ok(worker) => worker.join().expect("no tool's thread panics"),
-                    Err(_) => run_tool(tools[i], ctx, scope, slots),
-                };
-                deliver("standard output", std::io::stdout(), &result.output);
-                done[i] = Some(result);
+    let (fixing, checking): (Vec<usize>, Vec<usize>) =
+        (0..tools.len()).partition(|&i| ctx.fix && tools[i].fix.is_some());
+    for (group, at_once) in [(fixing, 1), (checking, usize::MAX)] {
+        let (reading, whole): (Vec<usize>, Vec<usize>) =
+            group.into_iter().partition(|&i| tools[i].batched(ctx.fix));
+        std::thread::scope(|s| {
+            let (scope, slots) = (&scope, &slots);
+            // Waiting for the tools in their order shows their output in
+            // that order.
+            for group in reading.chunks(at_once) {
+                let workers: Vec<_> = group
+                    .iter()
+                    .map(|&i| start_thread(s, move || run_tool(tools[i], ctx, scope, slots)))
+                    .collect();
+                for (&i, worker) in group.iter().zip(workers) {
+                    // A tool the system grants no thread runs on this one.
+                    let result = match worker {
+                        Ok(worker) => worker.join().expect("no tool's thread panics"),
+                        Err(_) => run_tool(tools[i], ctx, scope, slots),
+                    };
+                    deliver("standard output", std::io::stdout(), &result.output);
+                    done[i] = Some(result);
+                }
             }
+        });
+        for i in whole {
+            done[i] = Some(run_tool(tools[i], ctx, &scope, &slots));
         }
-    });
-    for i in whole {
-        done[i] = Some(run_tool(tools[i], ctx, &scope, &slots));
     }
 
     let mut code = 0u8;
@@ -800,9 +1156,10 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
     let mut entries = Vec::with_capacity(tools.len());
     for (tool, d) in tools.iter().zip(done) {
         let d = d.expect("every tool was run");
+        let on_finding = ctx.on_finding.unwrap_or(tool.on_finding);
         let (result, reason, label) = match &d.outcome {
             Outcome::Pass => ("pass", None, "pass".to_owned()),
-            Outcome::Findings if tool.on_finding == OnFinding::Report => {
+            Outcome::Findings if on_finding == OnFinding::Report => {
                 ("reported", None, "findings (reported)".to_owned())
             }
             Outcome::Findings => {
@@ -812,6 +1169,12 @@ pub fn run(project: &Project, tools: &[&Tool], ctx: &Ctx) -> Result<Report, Stri
             Outcome::Unusable(why) => {
                 code = 2;
                 ("unusable", Some(why.clone()), format!("UNUSABLE: {why}"))
+            }
+            // A tool the build calls has no check a run could have made.
+            Outcome::Skipped(why) if ctx.idle == Idle::Fails && *why != PROVIDED => {
+                code = 2;
+                let label = format!("SKIPPED: {why}");
+                ("skipped", Some((*why).to_owned()), label)
             }
             Outcome::Skipped(why) => (
                 "skipped",
@@ -865,9 +1228,10 @@ pub fn files(
     tools: &[&Tool],
     root: &Path,
     staged: bool,
+    paths: &[String],
 ) -> Result<String, String> {
     let staged = staged.then(|| self::staged(root)).transpose()?;
-    let scope = scope(project, root, staged)?;
+    let scope = scope(project, tools, root, staged, paths)?;
     let mut out = String::new();
     for tool in tools.iter().filter(|t| !t.files.is_empty()) {
         for f in files_for(&scope, tool) {
@@ -883,7 +1247,7 @@ pub fn files(
 mod tests {
     use std::cell::Cell;
 
-    use super::{Ctx, batched, run, version_in, version_ok};
+    use super::{Ctx, at_once, interpreter, package_name, run, version_in, version_ok};
     use crate::manifest::Project;
 
     thread_local! {
@@ -925,8 +1289,12 @@ mod tests {
             build_dir: None,
             fix: false,
             staged: Some(names),
+            paths: Vec::new(),
             extra: Vec::new(),
             capture: false,
+            on_finding: None,
+            verbose: false,
+            idle: super::Idle::Skips,
             jobs: 4,
         };
         let tools: Vec<_> = project.tools.iter().collect();
@@ -941,6 +1309,29 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let results = report.entries.iter().map(|e| (e.result, e.files));
         (logged, results.collect())
+    }
+
+    /// @test A script's interpreter is the program its first line starts,
+    /// through `env` or not, and a file without that line has none.
+    #[test]
+    fn a_first_line_names_the_interpreter() {
+        let dir = std::env::temp_dir().join(format!("toolkeeper-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |text: &str| {
+            let path = dir.join("script");
+            std::fs::write(&path, text).unwrap();
+            interpreter(&path)
+        };
+        assert_eq!(named("#!/bin/sh\necho\n").as_deref(), Some("sh"));
+        assert_eq!(named("#! /usr/bin/env bash\n").as_deref(), Some("bash"));
+        assert_eq!(
+            named("#!/usr/bin/env -S A=b python3 -u\n").as_deref(),
+            Some("python3")
+        );
+        assert_eq!(named("#!/usr/bin/env\n"), None);
+        assert_eq!(named("echo\n#!/bin/sh\n"), None);
+        assert_eq!(named(""), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// @test Where the system grants no thread, for a tool or for a batch,
@@ -960,6 +1351,17 @@ mod tests {
         assert_eq!(refused.0, [once("one.log"), once("two.log")].concat());
     }
 
+    /// @test What is worked on at once comes back in the order asked, where
+    /// the system grants threads and where it grants none.
+    #[test]
+    fn at_once_keeps_the_order_with_threads_and_without() {
+        let double = || at_once(&[1, 2, 3], |n| n * 2);
+        assert_eq!(double(), [2, 4, 6]);
+        REFUSED.set(Some(0));
+        assert_eq!(double(), [2, 4, 6]);
+        assert_eq!(REFUSED.take(), Some(3));
+    }
+
     /// @test A tool is given its files only where it has some and the
     /// command asks for them; its check and its fix are each read alone.
     #[test]
@@ -970,9 +1372,9 @@ mod tests {
         )
         .unwrap();
         let tool = |name: &str| project.tools.iter().find(|t| t.name == name).unwrap();
-        assert!(batched(tool("each"), false));
-        assert!(!batched(tool("each"), true));
-        assert!(!batched(tool("whole"), false));
+        assert!(tool("each").batched(false));
+        assert!(!tool("each").batched(true));
+        assert!(!tool("whole").batched(false));
     }
 
     /// @test The first dotted number of a version banner is the version.
@@ -996,5 +1398,23 @@ mod tests {
         assert!(version_ok("21.1.8", "21.1.8"));
         assert!(!version_ok("2", "21.1.8"));
         assert!(!version_ok("21.2", "21.1.8"));
+    }
+
+    /// @test The name is what a requirement begins with. One with a marker,
+    /// an address and a path are not asked after.
+    #[test]
+    fn a_requirement_names_its_package() {
+        for (package, name) in [
+            ("flake8-bugbear", Some("flake8-bugbear")),
+            ("flake8_bugbear==24.12.12", Some("flake8_bugbear")),
+            ("black[d]", Some("black")),
+            ("setuptools<81", Some("setuptools")),
+            ("plugin @ https://example.org/p.whl", Some("plugin")),
+            ("tomli; python_version < '3.11'", None),
+            ("git+https://example.org/p", None),
+            ("./plugin", None),
+        ] {
+            assert_eq!(package_name(package), name, "{package}");
+        }
     }
 }

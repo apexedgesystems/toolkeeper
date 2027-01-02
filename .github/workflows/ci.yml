@@ -70,6 +70,25 @@ jobs:
           tier: format
           compose-file: ${{ runner.temp }}/compose.yml
 
+  # The example is built in an image of its own that copies the share of
+  # its tools image, with the toolkeeper built here in both, and checks
+  # there what each tool the build called did.
+  share:
+    name: Build example (image that copies the share)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --release --locked
+      - name: Put the toolkeeper just built in an image
+        run: docker build -f dist.Dockerfile -t toolkeeper:dev .
+      - name: Run the share tier
+        run: target/release/toolkeeper run --tier share --summary "$GITHUB_STEP_SUMMARY"
+
   audit:
     name: Dependency advisories
     runs-on: ubuntu-24.04
