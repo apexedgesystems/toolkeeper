@@ -137,6 +137,8 @@ struct ToolEntry {
     dir: Option<String>,
     /// Run the tool in a directory that holds a copy of its files alone.
     copy: bool,
+    /// A run passes over the tool where it is not installed.
+    optional: bool,
 }
 
 /// One catalogue entry.
@@ -311,6 +313,17 @@ pub struct Tool {
     pub with: Vec<String>,
     /// The tools image leaves the tool out: the stage `full` installs it.
     pub full_only: bool,
+    pub absent: Absent,
+}
+
+/// What a run makes of a tool that is not installed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Absent {
+    /// It cannot be run, and the run fails.
+    #[default]
+    Unusable,
+    /// It is skipped, and the run says so: the manifest's `optional`.
+    Skipped,
 }
 
 impl Tool {
@@ -626,6 +639,7 @@ fn resolve(
         recipe,
         with: entry.with,
         full_only: false,
+        absent: [Absent::Unusable, Absent::Skipped][usize::from(entry.optional)],
         name,
     };
     agree(&tool)?;
@@ -635,6 +649,14 @@ fn resolve(
 /// Refuse a key that would do nothing for what `tool` turned out to be.
 fn agree(tool: &Tool) -> Result<(), String> {
     let name = &tool.name;
+    // A catalogue tool is one the image installs, and a check that reads
+    // nothing where its tool is missing would pass for it.
+    if tool.absent == Absent::Skipped && tool.recipe != Recipe::Project {
+        return Err(format!(
+            "tool `{name}`: `optional` is for a project command; toolkeeper installs a \
+             catalogue tool"
+        ));
+    }
     // No run calls a provided tool, so a tier that named it would check
     // nothing.
     if tool.check.is_none() && !tool.tiers.is_empty() {

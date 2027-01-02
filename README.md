@@ -232,7 +232,7 @@ an option ahead of it is refused.
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | No tool was unusable, and no tool whose `on_finding` is `fail` had findings.                                                                                                                                                                                                                             |
 | 1    | A tool whose `on_finding` is `fail` had findings; `image --check` found a stale file; the tool a [build command](#build-commands) ran failed, or warned under `--warnings-as-errors`; or a coverage figure is under its `--floor`.                                                                       |
-| 2    | A tool was unusable, or under `--no-skip` had no file to read, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, a staged file that also has unstaged changes, a path that is not UTF-8, or output toolkeeper could not write. |
+| 2    | A tool was unusable, or under `--no-skip` had no file to read, `doctor` found one, or the command stopped: a wrong command line or manifest, a lock file that does not match the manifest, unstaged changes that could not be set aside, a path that is not UTF-8, or output toolkeeper could not write. |
 
 A run in which every selected tool was `skipped` for want of matching
 files exits 0, as a commit that stages none of the tools' files must. A
@@ -299,22 +299,23 @@ args    = ["--best"]
 
 The keys of a `[tool.<name>]` table:
 
-| Key          | Meaning                                                                                                                                                 | Default                                                                                                               |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                                                       | The manifest's `default_tiers`. Without those, no tiers: a plain `run` includes the tool, a named tier leaves it out. |
-| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`. A Rust tool's comes from [`rust-toolchain.toml`](#cargo-projects).         | Any version.                                                                                                          |
-| `on_finding` | `fail` or `report`.                                                                                                                                     | `fail`                                                                                                                |
-| `config`     | A config file, passed with the tool's config flag, and as `{config}`. Refused for a catalogue tool without such a flag, unless `args` names `{config}`. | None.                                                                                                                 |
-| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                            | None.                                                                                                                 |
-| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                                | The catalogue's; none for a project tool.                                                                             |
-| `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                          | The project root.                                                                                                     |
-| `copy`       | `true`: a tool that runs once does so in a temporary copy of its `files`, every project file by default, and not in the tree.                           | `false`                                                                                                               |
-| `exclude`    | Globs of files this tool is not given.                                                                                                                  | None.                                                                                                                 |
-| `run`        | The command, executable first: a list, or one string split on whitespace.                                                                               | The catalogue's; required for any other name.                                                                         |
-| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                               | The catalogue's; else `--fix` runs the tool's check.                                                                  |
-| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root.                              | The catalogue's, or `run`'s first word.                                                                               |
-| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                           | The catalogue's.                                                                                                      |
-| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                             | None.                                                                                                                 |
+| Key          | Meaning                                                                                                                                                     | Default                                                                                                               |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `tiers`      | The tiers the tool runs in; each is in `[tiers]`.                                                                                                           | The manifest's `default_tiers`. Without those, no tiers: a plain `run` includes the tool, a named tier leaves it out. |
+| `version`    | The wanted version, a prefix on a component boundary: `21` accepts `21.1.8`. A Rust tool's comes from [`rust-toolchain.toml`](#cargo-projects).             | Any version.                                                                                                          |
+| `on_finding` | `fail` or `report`.                                                                                                                                         | `fail`                                                                                                                |
+| `config`     | A config file, passed with the tool's config flag, and as `{config}`. Refused for a catalogue tool without such a flag, unless `args` names `{config}`.     | None.                                                                                                                 |
+| `args`       | Arguments added ahead of the file list, and ahead of a build function's own.                                                                                | None.                                                                                                                 |
+| `files`      | Globs of the files the tool is given, or, without `{files}`, is run for.                                                                                    | The catalogue's; none for a project tool.                                                                             |
+| `dir`        | The directory under the root the tool runs in, for a tool that runs once, without a file list.                                                              | The project root.                                                                                                     |
+| `copy`       | `true`: a tool that runs once does so in a temporary copy of its `files`, every project file by default, and not in the tree.                               | `false`                                                                                                               |
+| `optional`   | `true`: a project command whose program is not installed is skipped, and the run says so: `skipped: not installed`, never a pass. Not for a catalogue tool. | `false`                                                                                                               |
+| `exclude`    | Globs of files this tool is not given.                                                                                                                      | None.                                                                                                                 |
+| `run`        | The command, executable first: a list, or one string split on whitespace.                                                                                   | The catalogue's; required for any other name.                                                                         |
+| `fix`        | The arguments that replace `run`'s under `--fix`, without the executable.                                                                                   | The catalogue's; else `--fix` runs the tool's check.                                                                  |
+| `bin`        | The executable, in place of the catalogue's or of `run`'s first word; a [path](#a-projects-own-packages) is from the root.                                  | The catalogue's, or `run`'s first word.                                                                               |
+| `needs`      | `"compile-db"`: the tool is unusable unless `--build-dir` holds the database.                                                                               | The catalogue's.                                                                                                      |
+| `with`       | Packages the image installs beside a pip or node tool, such as its plugins.                                                                                 | None.                                                                                                                 |
 
 - A glob is matched against the whole path from the root, and its `*` and
   `?` match a `/` too: `*.py` is a file at any depth, `src/*.py` one at any
@@ -828,7 +829,7 @@ as `head`, is no such failure.
 are written when tools have findings or are unusable too, and with either
 option a whole-project tool's output is captured as well as shown.
 
-A run that stops, as at a staged file with unstaged changes or a failure
+A run that stops, as at a tool that rewrote a staged file or a failure
 of git, writes both as well, so that neither is left saying what an
 earlier run found: the exit code is 2, `stopped` is the reason, which
 heads the summary too after `stopped:`, and `tools` holds the results the
@@ -855,17 +856,29 @@ from, and fails with a message when that is gone.
 
 - The commit hook gives the tools the staged files only, and checks without
   fixing: run `toolkeeper run --fix` and stage the result.
-- The tools read the working copy. When a staged file also has unstaged
-  changes the hook stops and names the files: stage or stash the changes,
-  then commit again. It stops in the same way after the tools have run
-  when one of them has rewritten a staged file, as a formatter given as
-  the check does: stage the files it names, then commit again.
-  `run --staged --fix` goes ahead in both cases, since it writes the
-  working copy for the caller to stage.
+- The tools read the working copy, so a check of the staged files first
+  sets the unstaged changes to tracked files aside: it saves them as a
+  patch in the git directory, says where, and takes them out of the
+  working copy. Every tool then reads what the commit records, a partly
+  staged file as it is staged, and the changes are put back when the run
+  ends, also when it is interrupted or killed. Untracked files stay.
+- A patch found in the git directory stops the run, which names it: a
+  run is going on, or one was stopped before it could put the changes
+  back, as by a power cut. `git apply` the patch and remove it.
+- The run stops after the tools when one of them has rewritten a staged
+  file, as a formatter given as the check does: stage the files it
+  names, then commit again. Where the unstaged changes no longer apply
+  over what the tool wrote, that is undone and the changes are put back.
+- `run --staged --fix` sets nothing aside: it writes the working copy for
+  the caller to stage.
 - A hook script is toolkeeper's when its second line begins with the mark
-  toolkeeper writes there. Any other file, or a symlink, is never
-  overwritten or removed. `remove-hooks` removes both hooks' scripts
-  whatever `[hooks]` holds now.
+  toolkeeper writes there. `install-hooks` also replaces the script
+  pre-commit generates, which a project that moves from that manager has
+  in every checkout, unless a `.legacy` hook beside it shows that it runs
+  a hook of someone's own first. Any other file, or a symlink, is never
+  overwritten or removed, and an install that cannot write every hook
+  writes none. `remove-hooks` removes both hooks' scripts whatever
+  `[hooks]` holds now.
 - A commit from a subdirectory or another worktree finds the manifest and
   the root at the same place relative to the top of its own tree.
 
@@ -878,9 +891,12 @@ docker and neither toolkeeper nor a tool:
 - `git commit -a` and `git commit <path>` stage into a temporary index;
   the script passes it on, so the image checks what that commit records.
 - The image is given the project root and nothing above it, so `--image`
-  is refused unless that root is the top of the repository, and in a
-  linked worktree (whose git directory is elsewhere) the hook stops and
-  says so.
+  is refused unless that root is the top of the repository. In a linked
+  worktree, whose git directory is in the repository it belongs to, the
+  script gives the image that directory as well.
+- A container ends with its first process, so a run that is interrupted
+  there may not get to put the unstaged changes back. The script waits
+  for the container to end and puts back what such a run left.
 
 ### CMake
 
@@ -1922,8 +1938,8 @@ The [examples](#examples) show a job.
   gives the hook only what differs from the commit it replaces.
 - The hook reads the manifest of the tree being committed. On a branch
   that holds none it stops every commit and names the missing file.
-- A check reads the working file and the commit records the index. A
-  partly staged file is refused; two other differences are not seen. A
+- A check reads the working file and the commit records the index.
+  Unstaged changes are set aside; two other differences are not seen. A
   clean filter, or an `eol` or `working-tree-encoding` attribute, stores
   other bytes than the file holds: a UTF-16 working file is passed over
   as binary. A file marked `assume-unchanged` or `skip-worktree` is not
@@ -1934,7 +1950,8 @@ The [examples](#examples) show a job.
   tree, are in no list: run toolkeeper in that repository. Nor is a file
   the index holds and the working tree does not, as outside a sparse
   checkout. A staged submodule whose own checkout is at another commit,
-  or holds modified files, is refused as a file with unstaged changes.
+  or holds modified files, is not set aside, and stops a check of the
+  staged files as a file with unstaged changes.
 - The oldest git toolkeeper has been run with is 2.34.
 - toolkeeper is built in the image on Debian 11, so the base needs glibc
   2.31 or newer.

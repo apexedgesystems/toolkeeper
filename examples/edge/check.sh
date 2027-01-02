@@ -334,16 +334,17 @@ fresh
 expect "a run that passes writes exit code 0, with no output lost and no stop" 0 $? '"schema": 1, .*"exit_code": 0, "output_error": null, "stopped": null,' "$(tr -s '\n ' ' ' <r.json)"
 printf 'good\n' >p.txt
 git add p.txt
-printf 'bad   \n' >p.txt
+printf 'left\n' >.git/toolkeeper-unstaged.patch
 out=$("$TK" run --tier commit --staged --report r.json --summary s.md 2>&1)
-expect "a second run that stops early says why" 2 $? "^toolkeeper: 1 staged file(s) also have unstaged changes" "$out"
+expect "a second run that stops early says why" 2 $? "^toolkeeper: .*/toolkeeper-unstaged.patch holds unstaged changes that a run set aside" "$out"
 expect "and leaves a report that says 2 and why it stopped, with no tools and no output lost" 0 0 \
-	'"exit_code": 2, "output_error": null, "stopped": "1 staged file(s) also have unstaged changes.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
+	'"exit_code": 2, "output_error": null, "stopped": ".*/toolkeeper-unstaged.patch holds unstaged changes that a run set aside.*"tools": \[ \]' "$(tr -s '\n ' ' ' <r.json)"
 expect "and a summary whose last heading says so" 0 0 \
-	'^### toolkeeper: tier .commit.: stopped: 1 staged file(s) also have unstaged changes' "$(grep '^### ' s.md | tail -n 1)"
+	'^### toolkeeper: tier .commit.: stopped: .*/toolkeeper-unstaged.patch holds unstaged changes that a run set aside' "$(grep '^### ' s.md | tail -n 1)"
 "$TK" run --tier commit --staged --report r.json --summary /dev/full >/dev/null 2>&1
 expect "a run that stops and cannot write its summary reports each in its own field" 2 $? \
-	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: .*", "stopped": "1 staged file(s) also have unstaged changes' "$(tr -s '\n ' ' ' <r.json)"
+	'"exit_code": 2, "output_error": "could not write the summary: /dev/full: .*", "stopped": ".*/toolkeeper-unstaged.patch holds unstaged changes that a run set aside' "$(tr -s '\n ' ' ' <r.json)"
+rm .git/toolkeeper-unstaged.patch
 
 # --- staged files, and a manifest below the repository top --------------------
 fresh
@@ -463,17 +464,29 @@ started --tool once --staged
 expect "one staged file of its own does, and the command is not given its name" 0 $rc "^1 once.sh whole;once  *1 files .* pass$" "$said$(printf '%s' "$out" | grep once)"
 
 # --- staged content that differs from the working copy -------------------------
+# The tools read the working copy, so what is not staged is taken out of it
+# while they run, and put back after.
 fresh
 printf 'good\n' >p.txt
 git add p.txt
 printf 'bad   \n' >p.txt
 out=$("$TK" run --hook pre-commit 2>&1)
-expect "a staged file whose working copy differs: refused, and named" 2 $? "1 staged file(s) also have unstaged changes.*: p.txt. Stage or stash" "$out"
+expect "a staged file whose working copy differs is checked as it is staged, and the run says where the rest is kept" 0 $? \
+	"^toolkeeper: unstaged changes are set aside while the checks run, in .*/repo/.git/toolkeeper-unstaged.patch$" "$out"
+expect "the working copy is afterwards what it was" 0 "$(code cmp p.txt <(printf 'bad   \n'))"
+expect "and no patch is left in the git directory" 1 "$(code test -e .git/toolkeeper-unstaged.patch)"
 out=$("$TK" run --tier commit --staged --fix 2>&1)
-expect "a fixing run of the staged files goes ahead, the tool with no fix mode checking" 0 $? "^echo .* pass$" "$out"
+expect "a fixing run of the staged files reads the working copy, the tool with no fix mode checking" 0 $? "^echo .* pass$" "$out"
 expect "and leaves exactly the line without its whitespace" 0 "$(code cmp p.txt <(printf 'bad\n'))"
 staged=$(git show :p.txt)
 expect "and what was staged as it was: staging the fix is the caller's" 0 $? '^good$' "$staged"
+fresh
+printf 'bad   \n' >p.txt
+git add p.txt
+printf 'good\n' >p.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a finding in what is staged is one, whatever the working copy holds" 1 $? "^p.txt: trailing whitespace$" "$out"
+expect "and the working copy is afterwards what it was" 0 "$(code cmp p.txt <(printf 'good\n'))"
 fresh
 printf 'good\n' >p.txt
 git add p.txt
@@ -481,24 +494,188 @@ printf 'bad   \n' >loose.txt
 printf 'edit\n' >>a.txt
 out=$("$TK" run --hook pre-commit 2>&1)
 expect "unstaged changes to other files do not stop the hook" 0 $? "1 files" "$out"
+expect "and are afterwards what they were, an untracked file never having moved" 0 "$(code cmp <(cat a.txt loose.txt) <(printf 'clean\nedit\nbad   \n'))"
 fresh
 printf 'good\n' >p.txt
 git add p.txt
 rm p.txt
 out=$("$TK" run --hook pre-commit 2>&1)
-expect "a staged file deleted from the working copy is refused" 2 $? "p.txt" "$out"
+expect "a staged file deleted from the working copy is checked as it is staged" 0 $? "trailing-whitespace  *1 files .* pass$" "$out"
+expect "and is afterwards deleted still" 1 "$(code test -e p.txt)"
 fresh
 printf 'good\n' >':odd.txt'
+printf 'good\n' >'two words.txt'
 git add -A
 printf 'bad   \n' >':odd.txt'
+printf 'bad   \n' >'two words.txt'
 out=$("$TK" run --hook pre-commit 2>&1)
-expect "a name git could read as a pattern is asked about as a name, and refused when it differs" 2 $? "unstaged changes.*: :odd.txt. Stage or stash" "$out"
+expect "a name git could read as a pattern, and one of two words, are set aside as names" 0 $? "trailing-whitespace  *2 files .* pass$" "$out"
+expect "and put back" 0 "$(code cmp <(cat ':odd.txt' 'two words.txt') <(printf 'bad   \nbad   \n'))"
 fresh
 for i in $(seq 1 17); do printf 'good\n' >"p$i.txt"; done
 git add -A
 printf 'bad   \n' >p9.txt
 out=$("$TK" run --hook pre-commit 2>&1)
-expect "with more staged files than git is asked about by name, one that differs is refused" 2 $? "1 staged file(s) also have unstaged changes.*: p9.txt. Stage or stash" "$out"
+expect "with more staged files than git is asked about by name, one that differs is checked as staged" 0 $? "trailing-whitespace  *17 files .* pass$" "$out"
+expect "and put back" 0 "$(code cmp p9.txt <(printf 'bad   \n'))"
+# A submodule's checkout is another repository's, and is not set aside.
+fresh
+git init -q -b main inner
+git -C inner commit -q --allow-empty -m first
+git add inner 2>/dev/null
+git -C inner commit -q --allow-empty -m second
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a staged submodule whose checkout is at another commit stops the run, and is named" 2 $? \
+	"^toolkeeper: 1 staged file(s) have unstaged changes that are not set aside, and the checks read the working copy: inner. Stage or stash those changes, then commit again$" "$out"
+expect "setup: and nothing was set aside for it" 1 "$(code grep -q 'set aside while' <<<"$out")"
+# What a patch of text lines would not carry.
+fresh
+printf '\000\001' >bin.dat
+printf 'x\n' >mode.txt
+git add -A
+git commit -q -m more
+printf '\002\003' >>bin.dat
+chmod +x mode.txt
+printf 'new   \n' >intended.txt
+git add -N intended.txt
+printf 's\n' >s.txt
+git add s.txt
+state() {
+	sha256sum bin.dat intended.txt
+	stat -c %a mode.txt
+	git status --short
+}
+before=$(state)
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a binary file, a changed mode and a file git only intends to add are set aside" 0 $? "trailing-whitespace  *1 files .* pass$" "$out"
+expect "and put back: the bytes, the mode and the index are what they were" 0 0 '^same$' "$([ "$before" = "$(state)" ] && echo same)"
+# The project below the repository's top.
+fresh
+mkdir sub
+manifest sub/toolkeeper.toml
+printf 'x\n' >sub/s.txt
+git add -A
+git commit -q -m sub
+printf 'y\n' >>sub/s.txt
+git add sub/s.txt
+printf 'bad   \n' >>sub/s.txt
+printf 'above   \n' >>a.txt
+out=$(cd sub && "$TK" run --hook pre-commit 2>&1)
+expect "with the project below the repository's top, its unstaged changes are set aside, in the git directory at the top" 0 $? \
+	"set aside while the checks run, in $PWD/.git/toolkeeper-unstaged.patch\$" "$out"
+expect "and put back, a change above the project being as it was" 0 "$(code cmp <(cat sub/s.txt a.txt) <(printf 'x\ny\nbad   \nclean\nabove   \n'))"
+# A tool that runs once reads the project, and no file is given to it.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+commit = "at commit"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.whole]
+run   = ["sh", "-c", "! grep -q unstaged a.txt"]
+tiers = ["commit"]
+T
+git add -A
+git commit -q -m whole
+printf 'unstaged\n' >>a.txt
+printf 'n\n' >n.txt
+git add n.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a tool that runs once does not read an unstaged edit to a file of the project" 0 $? "^whole .* pass$" "$out"
+git add a.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "setup: and the same tool refuses the edit once it is staged" 1 $? "^whole .* FINDINGS$" "$out"
+# Actual commits of part of a file.
+fresh
+"$TK" install-hooks >/dev/null
+printf 'one\n' >p.txt
+git add p.txt
+printf 'one\ntwo   \n' >p.txt
+printf 'edit   \n' >>a.txt
+out=$(git commit -m part 2>&1)
+expect "a commit of part of a file goes through on what is staged" 0 $? "trailing-whitespace  *1 files .* pass$" "$out"
+expect "records the staged bytes" 0 "$(code cmp <(git show HEAD:p.txt) <(printf 'one\n'))"
+expect "and leaves the rest in the working copy, unstaged" 0 "$(code cmp <(
+	git status --short
+	cat p.txt a.txt
+) <(printf ' M a.txt\n M p.txt\none\ntwo   \nclean\nedit   \n'))"
+git add p.txt
+printf 'one\ntwo\n' >p.txt
+head=$(git rev-parse HEAD)
+out=$(git commit -m refused 2>&1)
+expect "a commit whose staged part has a finding is refused, though the working copy has none" 1 $? "^p.txt: trailing whitespace$" "$out"
+expect "and nothing moved: the commit, the index and the working copy" 0 "$(code cmp <(
+	git rev-parse HEAD
+	git show :p.txt
+	cat p.txt
+	git status --short
+) <(printf '%s\none\ntwo   \none\ntwo\n M a.txt\nMM p.txt\n' "$head"))"
+# A tool of a check that writes, over a file with unstaged changes.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+commit = "at commit"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.rewrite]
+run   = ["sed", "-i", "s/old/new/", "{files}"]
+files = ["*.txt"]
+tiers = ["commit"]
+T
+printf 'old\n' >p.txt
+git add -A
+printf 'old\nunstaged\n' >p.txt
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a tool that rewrites a file with unstaged changes stops the run, and what it wrote is undone" 2 $? \
+	"did not apply over what a tool wrote, so that was undone .*1 staged file(s) were changed by a tool during the run" "$(printf '%s' "$out" | tr '\n' ' ')"
+expect "the working copy is what it was" 0 "$(code cmp p.txt <(printf 'old\nunstaged\n'))"
+expect "and no patch is left" 1 "$(code test -e .git/toolkeeper-unstaged.patch)"
+# A run that does not reach its end.
+fresh
+cat >toolkeeper.toml <<'T'
+[tiers]
+commit = "at commit"
+
+[hooks]
+pre-commit = "commit"
+
+[tool.slow]
+run   = ["sh", "-c", "touch started; exec sleep 3"]
+tiers = ["commit"]
+T
+git add -A
+git commit -q -m slow
+printf 'good\n' >p.txt
+git add p.txt
+printf 'mine\n' >p.txt
+# Waits until a file is there, or is not: what a run in the background does.
+until_file() { # <test option> <file>
+	for _ in $(seq 100); do
+		test "$1" "$2" && return
+		sleep 0.05
+	done
+}
+"$TK" run --hook pre-commit >/dev/null 2>&1 &
+run=$!
+until_file -e started
+expect "setup: while the tools run the working copy holds what is staged" 0 "$(code cmp p.txt <(printf 'good\n'))"
+kill -9 $run
+wait $run 2>/dev/null
+until_file ! .git/toolkeeper-unstaged.patch
+expect "a run that is killed leaves the working copy as it found it" 0 "$(code cmp p.txt <(printf 'mine\n'))"
+rm started
+timeout -s INT 1 "$TK" run --hook pre-commit >/dev/null 2>&1
+expect "setup: an interrupt that reaches every process of a run ends it" 124 $?
+until_file ! .git/toolkeeper-unstaged.patch
+expect "and so does one that is interrupted" 0 "$(code cmp p.txt <(printf 'mine\n'))"
+printf 'left\n' >.git/toolkeeper-unstaged.patch
+out=$("$TK" run --hook pre-commit 2>&1)
+expect "a patch that an earlier run left stops the next, which names it" 2 $? "/.git/toolkeeper-unstaged.patch holds unstaged changes that a run set aside" "$out"
+expect "and touches neither it nor the working copy" 0 "$(code cmp <(cat .git/toolkeeper-unstaged.patch p.txt) <(printf 'left\nmine\n'))"
 # A tool of the hook's tier that writes a file it is given leaves the index
 # as it was: the commit would record what the tool did not leave behind.
 fresh
@@ -566,12 +743,13 @@ printf '\n[image]\ndir = "ci"\n' >>toolkeeper.toml
 out=$("$TK" install-hooks --image 2>&1)
 expect "then it is written" 0 $? "in the tools image" "$out"
 # The hook is run with a stand-in for docker that records what it is given.
+# It also waits for the container, which the stand-in does not record.
 mkdir "$W/stub"
-stand_in "$W/stub/docker" "" "$record_args"
+stand_in "$W/stub/docker" "" "[ \"\$1\" = wait ] || $record_args"
 printf 'more\n' >>a.txt
 ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m image >/dev/null 2>&1
-expect "commit -a: the hook gives docker the compose file, the index git names as a path in the tree, and the hook's run" 0 $? \
-	"ci/docker-compose.toolkeeper.yml run .* GIT_INDEX_FILE=.git/index.lock toolkeeper run --manifest toolkeeper.toml --root . --hook pre-commit$" \
+expect "commit -a: the hook gives docker the compose file, a name for the container, the index git names as a path in the tree, and the hook's run" 0 $? \
+	"ci/docker-compose.toolkeeper.yml run --rm -T --name toolkeeper-hook-[0-9]* -e GIT_INDEX_FILE=.git/index.lock toolkeeper run --manifest toolkeeper.toml --root . --hook pre-commit$" \
 	"$(tr '\n' ' ' <"$W/args" | sed 's/ $//')"
 # The service runs as the caller: where the caller's ids cannot be read the
 # hook stops, and does not start the service as nobody.
@@ -582,9 +760,33 @@ ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -a -m ids >/dev/null 2>&1
 expect "where the caller's ids cannot be read the hook refuses the commit, and docker is not started" 1 $? '^none$' "$([ -e "$W/args" ] && echo started || echo none)"
 git reset -q --hard
 rm -r "$W/stub"
+# A linked worktree's git directory is in the repository it belongs to, so
+# the image is given that directory as well, where the worktree names it.
+git add -A
+git commit -q -m image-files --no-verify
 git worktree add -q "$W/wt2" -b wt2 2>/dev/null
-out=$(cd "$W/wt2" && printf 'x\n' >x.txt && git add x.txt && git commit -m x 2>&1)
-expect "in a linked worktree the image hook stops and says why" 1 $? "commit from the main working tree" "$out"
+mkdir "$W/stub"
+stand_in "$W/stub/docker" "" "[ \"\$1\" = wait ] || $record_args"
+(cd "$W/wt2" && printf 'x\n' >x.txt && git add x.txt && ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -m x >/dev/null 2>&1)
+expect "in a linked worktree the image hook gives docker the repository's git directory at its own path, and the worktree's index there" 0 $? \
+	"ci/docker-compose.toolkeeper.yml run --rm -T --name toolkeeper-hook-[0-9]* -v $PWD/.git:$PWD/.git -e GIT_INDEX_FILE=$PWD/.git/worktrees/wt2/index toolkeeper run --manifest toolkeeper.toml --root . --hook pre-commit\$" \
+	"$(tr '\n' ' ' <"$W/args" | sed 's/ $//')"
+rm "$W/args"
+printf 'y\n' >y.txt && git add y.txt && ARGS="$W/args" PATH="$W/stub:$PATH" git commit -q -m y >/dev/null 2>&1
+expect "in the main working tree it gives the tree alone, and the index as a path in it" 0 $? \
+	"run --rm -T --name toolkeeper-hook-[0-9]* -e GIT_INDEX_FILE=.git/index toolkeeper run " "$(tr '\n' ' ' <"$W/args")"
+# A run whose container ended before it put the unstaged changes back
+# leaves their patch, which the script applies once the container is gone.
+printf 'kept\n' >>a.txt
+git diff >"$W/left.patch"
+git checkout -q a.txt
+stand_in "$W/stub/docker" "" "[ \"\$1\" = wait ] || { cp '$W/left.patch' .git/toolkeeper-unstaged.patch; exit 130; }"
+printf 'z\n' >z.txt && git add z.txt
+PATH="$W/stub:$PATH" git commit -q -m z >/dev/null 2>&1
+expect "the script puts back the unstaged changes that a run in the image left, and refuses the commit as the run did" 1 $? \
+	'^ M a.txt$' "$(git status --short a.txt)"
+expect "and removes the patch" 1 "$(code test -e .git/toolkeeper-unstaged.patch)"
+rm -r "$W/stub" "$W/args" "$W/left.patch"
 git worktree remove --force "$W/wt2" 2>/dev/null
 mkdir -p sub2 && cp toolkeeper.toml sub2/ && out=$(cd sub2 && "$TK" install-hooks --image 2>&1)
 expect "the image hook is refused for a manifest below the repository top" 2 $? "top of the repository" "$out"
@@ -595,6 +797,14 @@ fresh
 git worktree add -q "$W/wt" -b wt 2>/dev/null
 out=$(cd "$W/wt" && printf 'bad   \n' >w.txt && git add w.txt && git commit -q -m w 2>&1)
 expect "a second worktree's commit is checked against its own files" 1 $? "^w.txt: trailing whitespace$" "$out"
+out=$(cd "$W/wt" && printf 'good\n' >w.txt && git add w.txt && printf 'good\nbad   \n' >w.txt && git commit -m part 2>&1)
+expect "and a commit of part of a file there goes through on what is staged, the rest kept in that worktree's git directory meanwhile" 0 $? \
+	"set aside while the checks run, in .*/repo/.git/worktrees/wt/toolkeeper-unstaged.patch$" "$out"
+expect "which records the staged bytes and leaves the rest unstaged" 0 "$(code cmp <(
+	git -C "$W/wt" show HEAD:w.txt
+	cat "$W/wt/w.txt"
+	git -C "$W/wt" status --short
+) <(printf 'good\ngood\nbad   \n M w.txt\n'))"
 git worktree remove --force "$W/wt" 2>/dev/null
 sed -i "s|^tk=.*|tk='/no/such/toolkeeper'|" .git/hooks/pre-commit
 printf 'c\n' >c.txt
@@ -806,6 +1016,37 @@ out=$("$TK" doctor --manifest m3.toml --tool probe-other 2>&1)
 expect "doctor: another version than the wanted one is named" 2 $? "wanted 7.2 .*found 7.1.1 .*WRONG VERSION" "$out"
 out=$("$TK" run --manifest m3.toml --tool probe-other 2>&1)
 expect "and a run with it is unusable" 2 $? "UNUSABLE: installed 7.1.1, wanted 7.2" "$out"
+
+# A project command that a host may lack: skipped there, and never a pass.
+fresh
+cat >>toolkeeper.toml <<'T'
+
+[tool.maybe]
+run      = ["no-such-formatter", "--check", "{files}"]
+fix      = ["{files}"]
+files    = ["*.txt"]
+tiers    = ["commit"]
+optional = true
+T
+out=$("$TK" run --tier commit 2>&1)
+expect "an optional project command whose program is not installed is skipped, and the run says so" 0 $? "^maybe .* - files .* skipped: not installed$" "$out"
+out=$("$TK" run --tier commit --fix 2>&1)
+expect "and so is its fix" 0 $? "^maybe .* skipped: not installed$" "$out"
+out=$("$TK" run --tool maybe --no-skip 2>&1)
+expect "a run that may skip nothing fails on it" 2 $? "^maybe .* SKIPPED: not installed$" "$out"
+"$TK" run --tier commit --report "$W/maybe.json" >/dev/null 2>&1
+expect "a report holds it as skipped, with the reason" 0 $? '"name": "maybe", "result": "skipped", "reason": "not installed"' "$(tr -s '\n ' ' ' <"$W/maybe.json")"
+out=$("$TK" doctor 2>&1)
+expect "doctor shows it as absent, and the project as usable" 0 $? "^maybe .* absent " "$out"
+mkdir bin
+stand_in bin/no-such-formatter "" 'echo "would reformat"; exit 1'
+out=$(PATH="$PWD/bin:$PATH" "$TK" run --tier commit 2>&1)
+expect "where the program is installed the command runs, and its findings count" 1 $? "^maybe .* 1 files .* FINDINGS$" "$out"
+sed -i '/^optional = true$/d' toolkeeper.toml
+out=$("$TK" run --tier commit 2>&1)
+expect "without the key the same command cannot be run, and the run fails" 2 $? "^maybe .* UNUSABLE: " "$out"
+bad_manifest "optional on a catalogue tool" '.optional. is for a project command; toolkeeper installs a catalogue tool' '[tool.shellcheck]
+optional = true'
 
 # --- built-in checks that do not complete ----------------------------------------
 fresh
@@ -1062,6 +1303,50 @@ out=$("$TK" install-hooks 2>&1)
 expect "a script that only quotes the mark is not toolkeeper's, and is not overwritten" 2 $? "not written by toolkeeper" "$out"
 "$TK" remove-hooks >/dev/null 2>&1
 expect "nor removed" 0 "$(code test -f .git/hooks/pre-commit)"
+# The hook pre-commit generates is in every checkout of a project that used
+# that manager, and is replaced. A hook of someone's own is not, nor is a
+# generated one that runs such a hook first.
+fresh
+generated() { # <file>: the script pre-commit writes, which here refuses every commit
+	printf '#!/usr/bin/env bash\n# File generated by pre-commit: https://pre-commit.com\n# ID: 138fd403232d2ddd5efb44317e38bf03\nexit 1\n' >"$1"
+	chmod 750 "$1"
+}
+kept() { # the hooks directory's files: their names, modes and bytes
+	(cd .git/hooks && for f in pre-commit pre-commit.legacy pre-push; do [ -e $f ] && stat -c '%n %a' $f && sha256sum <$f; done)
+}
+generated .git/hooks/pre-commit
+printf '#!/bin/sh\n# mine\n' >.git/hooks/pre-commit.legacy
+chmod 700 .git/hooks/pre-commit.legacy
+before=$(kept)
+out=$("$TK" install-hooks 2>&1)
+expect "a generated hook that runs a .legacy hook first is not replaced, and both are named" 2 $? \
+	"/pre-commit was written by pre-commit and runs .*/pre-commit.legacy first; remove or move both" "$out"
+expect "both are what they were, bytes and mode" 0 0 '^same$' "$([ "$before" = "$(kept)" ] && echo same)"
+rm .git/hooks/pre-commit.legacy
+before=$(kept)
+cp toolkeeper.toml "$W/good.toml"
+printf 'nonsense = 1\n' >>toolkeeper.toml
+out=$("$TK" install-hooks 2>&1)
+expect "a manifest that cannot be read: nothing is installed" 2 $? "nonsense" "$out"
+expect "and the generated hook is what it was" 0 0 '^same$' "$([ "$before" = "$(kept)" ] && echo same)"
+cp "$W/good.toml" toolkeeper.toml
+out=$("$TK" install-hooks --image 2>&1)
+expect "an image hook whose compose file is missing: nothing is installed" 2 $? "run .toolkeeper image. first" "$out"
+expect "and the generated hook is what it was" 0 0 '^same$' "$([ "$before" = "$(kept)" ] && echo same)"
+sed -i 's/^pre-commit = "commit"$/pre-commit = "commit"\npre-push = "commit"/' toolkeeper.toml
+printf '#!/bin/sh\n# mine\n' >.git/hooks/pre-push
+before=$(kept)
+out=$("$TK" install-hooks 2>&1)
+expect "with a second hook that is someone's own, neither is written" 2 $? "/pre-push exists and was not written by toolkeeper" "$out"
+expect "and both are what they were" 0 0 '^same$' "$([ "$before" = "$(kept)" ] && echo same)"
+cp "$W/good.toml" toolkeeper.toml
+out=$("$TK" install-hooks 2>&1)
+expect "the hook pre-commit generated is replaced" 0 $? "^wrote .*/pre-commit (tier .commit.)$" "$out"
+expect "by toolkeeper's, which can be run" 0 0 '^# Installed by toolkeeper. .* 755$' "$(sed -n 2p .git/hooks/pre-commit) $(stat -c %a .git/hooks/pre-commit)"
+out=$("$TK" install-hooks 2>&1 && git commit --allow-empty -m replaced 2>&1)
+expect "a second install succeeds, and a commit runs the tier" 0 $? "trailing-whitespace .* skipped: no matching files" "$out"
+expect "the hook of someone's own having stayed" 0 "$(code cmp .git/hooks/pre-push <(printf '#!/bin/sh\n# mine\n'))"
+rm "$W/good.toml"
 # Each of two installs at once finds the other's script whole or not yet
 # there, and never one it would take for someone else's.
 fresh
@@ -4187,21 +4472,21 @@ expect "the report records the toolkeeper, the manifest, the root and what was a
 # --- the files a run is given -----------------------------------------------------
 # The files a run is given, and where its tools run.
 fresh
+printf '\n[tool.rewrite]\nrun = ["sed", "-i", "s/x/y/", "{files}"]\nfiles = ["p*.txt"]\ntiers = ["commit"]\n' >>toolkeeper.toml
 for i in $(seq 10 21); do printf 'x\n' >"p$i.txt"; done
 git add p1*.txt p2*.txt
-for i in $(seq 10 21); do printf 'y\n' >>"p$i.txt"; done
 out=$("$TK" run --hook pre-commit 2>&1)
-expect "twelve staged files with unstaged changes: ten are named and the rest counted" 2 $? \
-	"^toolkeeper: 12 staged file(s) .*: p10.txt, .*, p19.txt and 2 more\. Stage" "$out"
+expect "twelve staged files that a tool rewrote: ten are named and the rest counted" 2 $? \
+	"^toolkeeper: 12 staged file(s) were changed by a tool .*: p10.txt, .*, p19.txt and 2 more\. Stage them" "$out"
 fresh
 mkdir sub
 manifest sub/toolkeeper.toml
-printf 'good\n' >sub/p.txt
+printf '\n[tool.rewrite]\nrun = ["sed", "-i", "s/x/y/", "{files}"]\nfiles = ["p*.txt"]\ntiers = ["commit"]\n' >>sub/toolkeeper.toml
+printf 'x\n' >sub/p.txt
 git add sub
-printf 'bad   \n' >sub/p.txt
 out=$(cd sub && "$TK" run --hook pre-commit 2>&1)
-expect "below the repository top too, a staged file whose working copy differs is refused, by its path from the root" 2 $? \
-	"1 staged file(s) .*: p.txt\. Stage" "$out"
+expect "below the repository top too, a staged file that a tool rewrote is named by its path from the root" 2 $? \
+	"1 staged file(s) were changed by a tool .*: p.txt\. Stage them" "$out"
 fresh
 git mv a.txt renamed.txt
 out=$("$TK" files --staged --tool trailing-whitespace 2>&1)

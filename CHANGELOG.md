@@ -135,6 +135,10 @@ entry that begins with **Breaking:**.
   file to read is exit status 2, for a gate that must have checked
   something.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `optional` in a tool's table: a project command whose program is not
+  installed is skipped, and the run says so, where it could only be written
+  to pass.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 
 ### Changed
 
@@ -227,6 +231,16 @@ entry that begins with **Breaking:**.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - `cmake-format` lays out a call of the CMake module's functions by its
   keywords: run `--fix` once where a project declared none of them.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper run --staged` and the commit hook set the unstaged changes
+  aside while the tools run and put them back after, where they refused a
+  partly staged file: a commit of part of a file is checked as it is staged.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- `toolkeeper install-hooks` replaces the hook that pre-commit generates,
+  where it stopped at it, and writes no hook when it cannot write each.
+  ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
+- The image hook runs in a linked worktree, where it stopped. Run
+  `toolkeeper install-hooks --image` again.
   ([#3](https://github.com/apexedgesystems/toolkeeper/pull/3))
 - The CMake module is `Toolkeeper.cmake` and one file beside it for each
   tool a build calls, which it includes: a project that copied the one

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::manifest::{OnFinding, Project, Recipe, Tool};
+use crate::manifest::{Absent, OnFinding, Project, Recipe, Tool};
 use crate::run::{at_once, installed, version_ok, which};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -990,6 +990,7 @@ fn examined(t: &Tool, width: usize, root: &Path, build_dir: Option<&Path>) -> (S
     let no_db =
         t.needs_compile_db && build_dir.is_some_and(|d| !d.join("compile_commands.json").is_file());
     let verdict = match (&path, wanted, found.as_deref()) {
+        (None, _, _) if t.absent == Absent::Skipped => "absent",
         (None, _, _) => "MISSING",
         _ if !t.workdir(root).is_dir() => "NO DIRECTORY",
         (Some(_), Some(w), Some(f)) if !version_ok(w, f) => "WRONG VERSION",
@@ -1007,7 +1008,7 @@ fn examined(t: &Tool, width: usize, root: &Path, build_dir: Option<&Path>) -> (S
         path.as_deref()
             .map_or_else(|| "-".into(), |p| p.display().to_string())
     );
-    (line, verdict == "ok")
+    (line, ["ok", "absent"].contains(&verdict))
 }
 
 /// Check that each tool is installed at the wanted version, and when a

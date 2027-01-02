@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::git;
-use crate::manifest::{OnFinding, Place, Project, Recipe, Tool};
+use crate::manifest::{Absent, OnFinding, Place, Project, Recipe, Tool};
 use crate::report::{Entry, Report};
 
 /* ----------------------------- Constants ----------------------------- */
@@ -688,6 +688,9 @@ fn run_tool(tool: &Tool, ctx: &Ctx, scope: &Scope, slots: &Slots) -> Done {
     let matched = files_for(scope, tool);
     if !tool.files.is_empty() && matched.is_empty() {
         return done(Outcome::Skipped("no matching files"), 0, Vec::new());
+    }
+    if tool.absent == Absent::Skipped && tool.locate(&ctx.root).is_none() {
+        return done(Outcome::Skipped("not installed"), 0, Vec::new());
     }
     // Asking a tool its version starts a process too, so it takes a slot.
     let bin = match slots.hold(|| usable(tool, &ctx.root, ctx.build_dir.as_deref())) {

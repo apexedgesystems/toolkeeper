@@ -2,6 +2,7 @@
 //! those its build calls.
 
 mod api;
+mod aside;
 mod build;
 mod builtin;
 mod covmap;
@@ -629,6 +630,75 @@ fn under(root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
     paths.iter().map(from_root).collect()
 }
 
+/// An error that names the staged files whose working copy differs from
+/// what is staged, none in a run that fixes or has nothing staged: with
+/// nothing staged no file can differ, and git, given no name, would
+/// compare every file of the project.
+fn same_as_staged(ctx: &run::Ctx, found: &str, to_do: &str) -> Result<(), String> {
+    let (Some(staged), false) = (ctx.staged.as_ref().filter(|s| !s.is_empty()), ctx.fix) else {
+        return Ok(());
+    };
+    let partly = run::partly_staged(&ctx.root, staged)?;
+    if partly.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
+    let more = partly.len() - shown.len();
+    Err(format!(
+        "{} staged file(s) {found}: {}{}. {to_do}, then commit again",
+        partly.len(),
+        shown.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    ))
+}
+
+/// Run `tools` into `report`, a check of the staged files on what is staged.
+///
+/// Such a check reads the working copy, which holds what is staged while
+/// the run lasts: the unstaged changes are set aside before the tools run.
+/// Where a staged file differs all the same, a check would pass or refuse
+/// content the commit does not record, so the run stops: before the tools
+/// run, at a difference that is not set aside, as a submodule's is not, and
+/// after them, when one has written a file it was given to check. A fixing
+/// run writes the working copy and is restaged by the caller, so it reads
+/// that copy as it is.
+fn run_as_staged(
+    project: &Project,
+    tools: &[&manifest::Tool],
+    ctx: &run::Ctx,
+    report: &mut report::Report,
+) -> Result<(), String> {
+    let aside = match &ctx.staged {
+        Some(staged) if !ctx.fix && !staged.is_empty() => aside::set_aside(&ctx.root)?,
+        _ => None,
+    };
+    if let Some(aside) = &aside {
+        complain(&format!(
+            "unstaged changes are set aside while the checks run, in {}",
+            aside.patch().display()
+        ));
+    }
+    let checked = same_as_staged(
+        ctx,
+        "have unstaged changes that are not set aside, and the checks read the working copy",
+        "Stage or stash those changes",
+    )
+    .and_then(|()| run::run(project, tools, ctx))
+    .and_then(|ran| {
+        *report = ran;
+        same_as_staged(
+            ctx,
+            "were changed by a tool during the run, and the commit would record them as staged",
+            "Stage them",
+        )
+    });
+    aside.map_or(Ok(()), aside::Aside::put_back).and(checked)
+}
+
 /// The `run` command: run `tools`, write the report and the summary when
 /// asked, and return the exit code.
 fn run_tools(
@@ -662,35 +732,7 @@ fn run_tools(
     {
         return Err("--report and --summary name the same file".to_owned());
     }
-    // A check of the staged files reads the working copy. Where the two
-    // differ it would pass or refuse content the commit does not record, so
-    // the run stops instead: before the tools run, and after them, when one
-    // has written a file it was given to check. A fixing run writes the
-    // working copy and is restaged by the caller, so it goes ahead.
     let fix = o.on("--fix");
-    let same_as_staged = |root: &Path, staged: &Option<Vec<String>>, found: &str, to_do: &str| {
-        // With nothing staged no file can differ, and git, given no name,
-        // would compare every file of the project.
-        let (Some(staged), false) = (staged.as_ref().filter(|s| !s.is_empty()), fix) else {
-            return Ok(());
-        };
-        let partly = run::partly_staged(root, staged)?;
-        if partly.is_empty() {
-            return Ok(());
-        }
-        let shown: Vec<&str> = partly.iter().take(10).map(String::as_str).collect();
-        let more = partly.len() - shown.len();
-        Err(format!(
-            "{} staged file(s) {found}: {}{}. {to_do}, then commit again",
-            partly.len(),
-            shown.join(", "),
-            if more > 0 {
-                format!(" and {more} more")
-            } else {
-                String::new()
-            }
-        ))
-    };
     let mut ctx = run::Ctx {
         jobs: jobs(&o),
         paths: under(&root, &o.paths)?,
@@ -715,19 +757,7 @@ fn run_tools(
     };
     let ran = (|| {
         ctx.staged = staged.then(|| run::staged(&ctx.root)).transpose()?;
-        same_as_staged(
-            &ctx.root,
-            &ctx.staged,
-            "also have unstaged changes, and the checks read the working copy",
-            "Stage or stash those changes",
-        )?;
-        report = run::run(project, tools, &ctx)?;
-        same_as_staged(
-            &ctx.root,
-            &ctx.staged,
-            "were changed by a tool during the run, and the commit would record them as staged",
-            "Stage them",
-        )
+        run_as_staged(project, tools, &ctx, &mut report)
     })();
     if let Err(why) = &ran {
         report.code = 2;
