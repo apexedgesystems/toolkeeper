@@ -839,7 +839,7 @@ fn cmake_word(text: &str) -> Result<String, String> {
 /// global property, which is what the module's functions call. The command
 /// is the path, what the catalogue places ahead of a `config`, and the
 /// manifest's `args`. Otherwise the property says why the tool is not usable,
-/// and the configure step says so too.
+/// for the function that asks for the tool to say.
 ///
 /// An ordinary variable of the cache variable's name hides the entry from
 /// the scope that set it and from every scope below, and nothing written
@@ -888,9 +888,8 @@ fn build_entry(t: &Tool, root: &Path, doctor: &str) -> Result<String, String> {
                    message(FATAL_ERROR \"{hidden}, and the manifest's {} is not usable here: \
                    remove that set(); {doctor} says why\")\n\
                  endif()\n\
-                 set_property(GLOBAL PROPERTY {key}_UNUSABLE \"{why}\")\n\
-                 message(STATUS \"toolkeeper: {} is not usable here: {why}\")",
-                t.name, t.name
+                 set_property(GLOBAL PROPERTY {key}_UNUSABLE \"{why}\")",
+                t.name
             )
         }
     };

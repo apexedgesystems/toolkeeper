@@ -2137,7 +2137,7 @@ out=$(PATH="$PWD/pbin:$PATH" "$TK" run --tool upx --fix 2>&1)
 expect "one selected by name alone is refused: a run of provided tools only would pass having checked nothing" 2 $? '^toolkeeper: no tool selected has a check; .toolkeeper list --catalogue. prints what a build calls$' "$out"
 out=$(PATH="$PWD/pbin" "$TK" cmake 2>&1)
 expect "cmake: no target for a provided tool; its path in a cache variable when it is found at the wanted version, and no variable when not" 0 $? \
-	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_CCACHE_UNUSABLE \".ccache. is not installed, or not executable\") message(STATUS \"toolkeeper: ccache is not usable here: .ccache. is not installed, or not executable\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_DOXYGEN_UNUSABLE \"installed 1.10.0, wanted 1.9\") message(STATUS \"toolkeeper: doxygen is not usable here: installed 1.10.0, wanted 1.9\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE) set_property(GLOBAL PROPERTY TOOLKEEPER_UPX_COMMAND \"$PWD/pbin/upx\")$" "$(printf '%s' "$out" | tr '\n' ' ')"
+	"ITEMS quick) .*unset(TOOLKEEPER_CCACHE_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_CCACHE_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_CCACHE_UNUSABLE \".ccache. is not installed, or not executable\") unset(TOOLKEEPER_DOXYGEN_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_DOXYGEN_EXECUTABLE) .* endif() set_property(GLOBAL PROPERTY TOOLKEEPER_DOXYGEN_UNUSABLE \"installed 1.10.0, wanted 1.9\") unset(TOOLKEEPER_UPX_EXECUTABLE CACHE) if(DEFINED TOOLKEEPER_UPX_EXECUTABLE AND NOT .* STREQUAL \"$PWD/pbin/upx\") .* endif() set(TOOLKEEPER_UPX_EXECUTABLE \"$PWD/pbin/upx\" CACHE FILEPATH .* FORCE) set_property(GLOBAL PROPERTY TOOLKEEPER_UPX_COMMAND \"$PWD/pbin/upx\")$" "$(printf '%s' "$out" | tr '\n' ' ')"
 PATH="$PWD/p;bin" "$TK" cmake >out 2>err
 expect "cmake: a provided tool's path that holds a semicolon is refused, and nothing is written" 2 $? "^0 toolkeeper: .* holds .* fragment cannot carry$" "$(wc -c <out) $(cat err)"
 out=$("$TK" make 2>&1)
@@ -3579,8 +3579,12 @@ if(TARGET docs OR TARGET more)
 endif()'
 rm -rf build
 out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
-expect "doxygen: a Doxygen at another version than the manifest wants makes no target, and the configure step says so once" 0 $? '^1$' \
-	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no documentation target is made: doxygen is not usable here: installed 1.9.8, wanted 1.14$')"
+expect "doxygen: a Doxygen at another version than the manifest wants makes no target, and the configure step says so in one line" 0 $? '^1 1$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no documentation target is made: doxygen is not usable here: installed 1.9.8, wanted 1.14$') $(printf '%s\n' "$out" | grep -c 'is not usable')"
+doxygen_project ''
+rm -rf build
+out=$(cmake -S . -B build -DTOOLKEEPER_EXECUTABLE="$TK" 2>&1)
+expect "doxygen: where no function asks for it, the configure step says nothing of the one it cannot use" 0 $? '^0$' "$(printf '%s\n' "$out" | grep -c 'is not usable')"
 doxygen_refused "with REQUIRED the configure step stops there instead" 'toolkeeper: doxygen is REQUIRED and not usable here: installed 1.9.8, wanted 1.14' 'toolkeeper_doxygen(docs INPUT src REQUIRED)'
 
 # --- the coverage command and the coverage functions, with stand-ins for LLVM's tools ---
@@ -4187,8 +4191,8 @@ toolkeeper_clang_tidy()' 'toolkeeper_clang_tidy_cuda(app FILES k.cu)'
 out=$(beside_build)
 expect "ccache: one that is not installed starts no compiler, the build goes on, and the configure step says so" 0 $? '^1 ccache=0 own=0 clang-tidy=0$' \
 	"$(printf '%s\n' "$out" | grep -c "^-- toolkeeper: the compiler is not cached: ccache is not usable here: .$P/old/ccache. is not installed, or not executable\$") $(printf '%s\n' "$out" | tail -n 1)"
-expect "clang-tidy: one at another version checks nothing, and the configure step says so once for both functions" 0 0 '^1$' \
-	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no source is checked beside its compile: clang-tidy is not usable here: installed 18.1.3, wanted 21$')"
+expect "clang-tidy: one at another version checks nothing, and the configure step says so in one line for both functions" 0 0 '^1 1$' \
+	"$(printf '%s\n' "$out" | grep -c '^-- toolkeeper: no source is checked beside its compile: clang-tidy is not usable here: installed 18.1.3, wanted 21$') $(printf '%s\n' "$out" | grep -c 'clang-tidy is not usable')"
 beside_refused "ccache: with REQUIRED the configure step stops there instead" "toolkeeper: ccache is REQUIRED and not usable here: .$P/old/ccache. is not installed, or not executable" 'toolkeeper_ccache(REQUIRED)'
 beside_refused "clang-tidy: and so for clang-tidy beside the compile" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' 'toolkeeper_clang_tidy(REQUIRED)'
 beside_refused "clang-tidy: and on the CUDA sources" 'toolkeeper: clang-tidy is REQUIRED and not usable here: installed 18.1.3, wanted 21' "$toolkit" 'toolkeeper_clang_tidy_cuda(app FILES k.cu REQUIRED)'
