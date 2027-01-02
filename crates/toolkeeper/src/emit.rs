@@ -914,6 +914,11 @@ fn usages(text: &str) -> Vec<(&str, &str)> {
 /// What cmake-format is told of a function that takes `usage`, in which a
 /// value is `<...>`, `...` after it says there may be several, and every
 /// other word is a keyword.
+///
+/// A function with a flag and no value ahead of its keywords is declared to
+/// take any number of leading words, not none: cmake-format 0.6.13 stops
+/// with "parsed an empty subtree" at a flag of a function declared with
+/// none, and formats the call as it stands under the wider declaration.
 fn declaration(usage: &str) -> serde_json::Value {
     // Every second part is a value's name, and the one after it begins with
     // what follows the value.
@@ -939,6 +944,9 @@ fn declaration(usage: &str) -> serde_json::Value {
         }
     }
     flags.extend(open);
+    if first == 0 && !flags.is_empty() {
+        first = "*".into();
+    }
     serde_json::json!({"pargs": first, "flags": flags, "kwargs": keywords})
 }
 
@@ -1358,7 +1366,14 @@ mod tests {
         assert_eq!(told.len(), functions);
         assert_eq!(told["toolkeeper_upx"]["pargs"], 1);
         assert_eq!(told["toolkeeper_sanitizers"]["pargs"], "*");
-        assert_eq!(told["toolkeeper_init"]["pargs"], 0);
+        // A flag of a function declared with no leading word stops
+        // cmake-format 0.6.13, so none that has a flag is declared so.
+        for (name, entry) in told {
+            let flags = entry["flags"].as_array().unwrap();
+            assert!(flags.is_empty() || entry["pargs"] != 0, "{name}");
+        }
+        assert_eq!(told["toolkeeper_init"]["pargs"], "*");
+        assert_eq!(told["toolkeeper_ccache"]["pargs"], "*");
     }
 
     /// @test The hash agrees with the published FNV-1a test vectors.
